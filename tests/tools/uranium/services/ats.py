@@ -1137,7 +1137,9 @@ class ATS:
             for option in entry.get("options", []):
                 line += f" {self.replace_placeholders(option)}"
             remap_lines.append(line)
-        (config_dir / "remap.config").write_text("\n".join(remap_lines) + ("\n" if remap_lines else ""))
+        # An empty remap.config next to remap.yaml would make Traffic Server warn that remap.config is ignored.
+        if remap_lines or not (config_dir / "remap.yaml").exists():
+            (config_dir / "remap.config").write_text("\n".join(remap_lines) + ("\n" if remap_lines else ""))
 
         for value in config.get("copy_to_config_dir", []):
             if isinstance(value, Mapping):

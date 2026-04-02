@@ -84,23 +84,36 @@ UrlRewrite::get_acl_behavior_policy(ACLBehaviorPolicy &policy)
 bool
 UrlRewrite::load(ConfigContext ctx)
 {
-  ats_scoped_str config_file_path;
+  ats_scoped_str yaml_path{RecConfigReadConfigPath("proxy.config.url_remap_yaml.filename", ts::filename::REMAP_YAML)};
+  ats_scoped_str legacy_path{RecConfigReadConfigPath("proxy.config.url_remap.filename", ts::filename::REMAP)};
+  bool const     yaml_exists   = yaml_path && swoc::file::exists(swoc::file::path(yaml_path.get()));
+  bool const     legacy_exists = legacy_path && swoc::file::exists(swoc::file::path(legacy_path.get()));
 
-  // Try remap.yaml first
-  config_file_path  = RecConfigReadConfigPath("proxy.config.url_remap_yaml.filename", ts::filename::REMAP_YAML);
-  this->_remap_yaml = true;
-
-  if (!config_file_path || !swoc::file::exists(swoc::file::path(config_file_path))) {
-    CfgLoadLog(ctx, DL_Note, "%s failed to load, fall back to %s", ts::filename::REMAP_YAML, ts::filename::REMAP);
-    // Fall back to remap.config if remap.yaml not found
+  // remap.yaml takes precedence. remap.config is still read when it is the only remap file so that
+  // operators can convert at their own pace, but both cases warn so a stale or unconverted file is noticed.
+  char const *config_file_path = nullptr;
+  if (yaml_exists) {
+    this->_remap_yaml = true;
+    config_file_path  = yaml_path.get();
+    if (legacy_exists) {
+      CfgLoadLog(ctx, DL_Warning, "%s is ignored because %s exists; remove %s to silence this warning", legacy_path.get(),
+                 yaml_path.get(), legacy_path.get());
+    }
+  } else {
     this->_remap_yaml = false;
-    config_file_path  = RecConfigReadConfigPath("proxy.config.url_remap.filename", ts::filename::REMAP);
-    if (!config_file_path) {
+    if (!legacy_path) {
       CfgLoadLog(ctx, DL_Warning, "%s Unable to locate %s. No remappings in effect", modulePrefix, ts::filename::REMAP);
       return false;
     }
+    config_file_path = legacy_path.get();
+    if (legacy_exists) {
+      CfgLoadLog(ctx, DL_Warning, "%s is deprecated; convert it with: traffic_ctl config convert remap %s %s", legacy_path.get(),
+                 legacy_path.get(), yaml_path ? yaml_path.get() : ts::filename::REMAP_YAML);
+    }
   }
-  return load_table(std::string(config_file_path.get()), nullptr, ctx);
+
+  Note("%s loading ...", config_file_path);
+  return load_table(std::string(config_file_path), nullptr, ctx);
 }
 
 bool
@@ -819,14 +832,10 @@ UrlRewrite::BuildTable(const char *path, YAML::Node const *remap_node, ConfigCon
   forward_mappings_with_recv_port.hash_lookup.reset(new URLTable);
 
   bool parse_success;
-  if (is_remap_yaml()) {
-    if (remap_node) {
-      parse_success = remap_parse_yaml(remap_node, this, ctx);
-    } else {
-      parse_success = remap_parse_yaml(path, this, ctx);
-    }
+  if (remap_node) {
+    parse_success = remap_parse_yaml(remap_node, this, ctx);
   } else {
-    parse_success = remap_parse_config(path, this, ctx);
+    parse_success = remap_parse_yaml(path, this, ctx);
   }
 
   if (!parse_success) {
@@ -1087,18 +1096,15 @@ UrlRewrite::_destroyList(RegexMappingList &mappings)
  * Convert a YAML rule type string to a mapping_type enum.
  */
 mapping_type
-get_mapping_type(const char *type_str, BUILD_TABLE_INFO *bti)
+get_mapping_type(const char *type_str)
 {
   // Check to see whether is a reverse or forward mapping
   if (!strcasecmp("reverse_map", type_str)) {
     Dbg(dbg_ctl_url_rewrite, "[BuildTable] - mapping_type::REVERSE_MAP");
     return mapping_type::REVERSE_MAP;
   } else if (!strcasecmp("map", type_str)) {
-    Dbg(dbg_ctl_url_rewrite, "[BuildTable] - %s",
-        ((bti->remap_optflg & REMAP_OPTFLG_MAP_WITH_REFERER) == 0) ? "mapping_type::FORWARD_MAP" :
-                                                                     "mapping_type::FORWARD_MAP_REFERER");
-    return ((bti->remap_optflg & REMAP_OPTFLG_MAP_WITH_REFERER) == 0) ? mapping_type::FORWARD_MAP :
-                                                                        mapping_type::FORWARD_MAP_REFERER;
+    Dbg(dbg_ctl_url_rewrite, "[BuildTable] - mapping_type::FORWARD_MAP");
+    return mapping_type::FORWARD_MAP;
   } else if (!strcasecmp("redirect", type_str)) {
     Dbg(dbg_ctl_url_rewrite, "[BuildTable] - mapping_type::PERMANENT_REDIRECT");
     return mapping_type::PERMANENT_REDIRECT;
