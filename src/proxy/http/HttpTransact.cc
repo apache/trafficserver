@@ -2226,6 +2226,11 @@ HttpTransact::HandleRequestAuthorized(State *s)
 void
 HttpTransact::DecideCacheLookup(State *s)
 {
+  s->cache_info.freshness_limit                   = -1;
+  s->cache_info.pending_write_freshness_limit     = -1;
+  s->cache_info.pending_transform_freshness_limit = -1;
+  s->cache_info.current_age                       = -1;
+
   // Check if a client request is lookupable.
   if (s->redirect_info.redirect_in_process) {
     // for redirect, we want to skip cache lookup and write into
@@ -3195,6 +3200,7 @@ HttpTransact::build_response_from_cache(State *s, HTTPWarningCode warning_code)
     // by the cached response.  Send back a NOT MODIFIED response.
     TxnDbg(dbg_ctl_http_trans, "Not modified");
     SET_VIA_STRING(VIA_DETAIL_CACHE_LOOKUP, VIA_DETAIL_HIT_CONDITIONAL);
+    set_cache_freshness_info(s, cached_response, s->request_sent_time, s->response_received_time, true);
 
     build_response(s, cached_response, &s->hdr_info.client_response, s->client_info.http_version, client_response_code);
     s->cache_info.action = CacheAction_t::NO_ACTION;
@@ -3252,6 +3258,7 @@ HttpTransact::build_response_from_cache(State *s, HTTPWarningCode warning_code)
         }
       }
 
+      set_cache_freshness_info(s, cached_response, s->request_sent_time, s->response_received_time, true);
       if (s->state_machine->do_transform_open()) {
         set_header_for_transform(s, cached_response);
         to_warn = &s->hdr_info.transform_response;
@@ -3264,6 +3271,7 @@ HttpTransact::build_response_from_cache(State *s, HTTPWarningCode warning_code)
     else if (s->method == HTTP_WKSIDX_HEAD) {
       TxnDbg(dbg_ctl_http_trans, "Match! Serving header only.");
 
+      set_cache_freshness_info(s, cached_response, s->request_sent_time, s->response_received_time, true);
       build_response(s, cached_response, &s->hdr_info.client_response, s->client_info.http_version);
       s->cache_info.action = CacheAction_t::NO_ACTION;
       s->next_action       = StateMachineAction_t::INTERNAL_CACHE_NOOP;
@@ -4730,6 +4738,7 @@ HttpTransact::handle_cache_operation_on_forward_server_response(State *s)
         // documents so that an invalidated document needs to be
         // revalidated again.
         base_response->unset_cooked_cc_need_revalidate_once();
+        set_cache_freshness_info(s, base_response, s->request_sent_time, s->response_received_time, true);
 
         if (is_request_conditional(&s->hdr_info.client_request) &&
             HttpTransactCache::match_response_to_request_conditionals(&s->hdr_info.client_request,
@@ -4973,6 +4982,10 @@ HttpTransact::handle_cache_operation_on_forward_server_response(State *s)
     // unset warning revalidation failed header if it set
     // (potentially added by negative revalidating)
     delete_warning_value(base_response, HTTPWarningCode::REVALIDATION_FAILED);
+    set_cache_freshness_info(s, base_response, s->request_sent_time, s->response_received_time, true);
+  } else if ((s->cache_info.action == CacheAction_t::SERVE) || (s->cache_info.action == CacheAction_t::SERVE_AND_DELETE)) {
+    // These actions serve the cached object as read, so base_response is that object rather than a merged update.
+    set_cache_freshness_info(s, base_response, s->request_sent_time, s->response_received_time, true);
   }
   ink_assert(base_response->valid());
 
@@ -5413,6 +5426,13 @@ HttpTransact::set_headers_for_cache_write(State *s, HTTPInfo *cache_info, HTTPHd
   if (s->txn_conf->cache_ignore_auth) {
     cache_info->response_get()->field_delete(static_cast<std::string_view>(MIME_FIELD_WWW_AUTHENTICATE));
   }
+
+  ink_assert(cache_info == &s->cache_info.object_store || cache_info == &s->cache_info.transform_store);
+  HTTPHdr *cached_response       = cache_info->response_get();
+  int     &write_freshness_limit = cache_info == &s->cache_info.transform_store ? s->cache_info.pending_transform_freshness_limit :
+                                                                                  s->cache_info.pending_write_freshness_limit;
+
+  write_freshness_limit = calculate_effective_freshness_limit(s, cached_response);
 
   dump_header(dbg_ctl_http_hdrs, cache_info->request_get(), s->state_machine_id(), "Cached Request Hdr");
 }
@@ -7854,6 +7874,37 @@ HttpTransact::calculate_document_freshness_limit(State *s, HTTPHdr *response, ti
   TxnDbg(dbg_ctl_http_match, "final freshness_limit = %d", freshness_limit);
 
   return (freshness_limit);
+}
+
+int
+HttpTransact::calculate_effective_freshness_limit(State *s, HTTPHdr *response)
+{
+  // Mirror the precedence in what_is_document_freshness(): cache.config ttl-in-cache wins except for negatively cached
+  // responses, and cache.config revalidate replaces the header-derived limit.
+  if (s->cache_control.ttl_in_cache > 0) {
+    auto const status = static_cast<int>(response->status_get());
+    if (!s->txn_conf->negative_caching_enabled || !s->txn_conf->negative_caching_list.contains(status)) {
+      return s->cache_control.ttl_in_cache;
+    }
+  }
+  if (s->cache_control.revalidate_after >= 0) {
+    return s->cache_control.revalidate_after;
+  }
+
+  bool heuristic = false;
+
+  return calculate_document_freshness_limit(s, response, response->get_date(), &heuristic);
+}
+
+void
+HttpTransact::set_cache_freshness_info(State *s, HTTPHdr *response, ink_time_t request_time, ink_time_t response_time,
+                                       bool include_current_age)
+{
+  s->cache_info.freshness_limit = calculate_effective_freshness_limit(s, response);
+  if (include_current_age) {
+    s->cache_info.current_age =
+      HttpTransactCache::calculate_document_age(request_time, response_time, response, response->get_date(), s->current.now);
+  }
 }
 
 //////////////////////////////////////////////////////////////////////////////
