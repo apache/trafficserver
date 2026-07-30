@@ -651,6 +651,14 @@ class ATS:
 
         self._config["logging_yaml"] = dict(document)
 
+    def set_cache_yaml(self, document: Mapping[str, object]) -> None:
+        """Write structured, first-match cache rules when ATS starts.
+
+        :param document: Parsed cache.yaml document to serialize.
+        """
+
+        self._config["cache_yaml"] = dict(document)
+
     def set_ssl_multicert_yaml(self, document: Mapping[str, object]) -> None:
         """Write structured TLS certificate configuration without defaults.
 
@@ -884,6 +892,8 @@ class ATS:
             records.setdefault("plugin", {})["compiler_path"] = str(compiler)
 
         configured_records = self.replace_placeholders(config.get("records_config", {}))
+        if "cache_config" in config and "cache_yaml" not in config:
+            configured_records.setdefault("proxy.config.cache.control.filename", "cache.config")
         records_path = paths["config"] / "records.yaml"
         write_yaml(records_path, merge_flat_records(configured_records, records))
         for document in config.get("records_documents", []):
@@ -1108,6 +1118,7 @@ class ATS:
             (config_dir / filename).write_text("\n".join(lines) + ("\n" if lines else ""))
         if "logging_yaml" in config:
             write_yaml(config_dir / "logging.yaml", config["logging_yaml"])
+        write_yaml(config_dir / "cache.yaml", self.replace_placeholders(config.get("cache_yaml", {"cache": []})))
         if "storage_yaml" in config:
             write_yaml(config_dir / "storage.yaml", config["storage_yaml"])
         if "storage_lines" in config:
