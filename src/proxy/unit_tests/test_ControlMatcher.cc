@@ -23,11 +23,14 @@
 
 #include "proxy/CacheControl.h"
 #include "proxy/ControlMatcher.h"
+#include "proxy/hdrs/HTTP.h"
 #include "tscore/MatcherUtils.h"
+#include "tscore/ink_inet.h"
 #include "tscore/ink_memory.h"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <string>
 #include <string_view>
 
 namespace
@@ -90,10 +93,12 @@ TEST_CASE("UrlMatcher does not insert invalid records", "[ControlMatcher]")
 
   matcher.AllocateSpace(1);
   parse_line(config, line, 1);
+  line.config_file_path = "/etc/trafficserver/cache.config";
 
   Result result = matcher.NewEntry(&line);
 
   CHECK(result.failed());
+  CHECK(std::string_view{result.message()}.find("/etc/trafficserver/cache.config") != std::string_view::npos);
   CHECK(matcher.num_el == 0);
 }
 
@@ -145,4 +150,152 @@ TEST_CASE("RegexMatcher rejects a bad pattern at a reused slot", "[ControlMatche
 
   matcher.Match(&request, &result);
   CHECK_FALSE(result.never_cache);
+}
+
+TEST_CASE("Yaml cache rules distinguish internal and external requests", "[ControlMatcher]")
+{
+  for (bool const internal : {false, true}) {
+    UrlMatcher<CacheControlRecord, CacheControlResult> matcher{"CacheControl", "cache.yaml"};
+    std::string                                        config =
+      std::string{"url=http://example.com/exact internal="} + (internal ? "true" : "false") + " yaml_rule=true yaml_cache=never";
+    matcher_line line;
+
+    matcher.AllocateSpace(1);
+    parse_line(config.data(), line, 1);
+
+    Result result = matcher.NewEntry(&line);
+
+    REQUIRE_FALSE(result.failed());
+    for (bool const internal_request : {false, true}) {
+      TestRequestData    request{"http://example.com/exact"};
+      HTTPHdr            request_header;
+      CacheControlResult cache_result;
+
+      request.hdr          = &request_header;
+      request.internal_txn = internal_request;
+      matcher.Match(&request, &cache_result);
+      CHECK(cache_result.never_cache == (internal_request == internal));
+    }
+  }
+}
+
+namespace
+{
+using CacheControlTable = ControlMatcher<CacheControlRecord, CacheControlResult>;
+
+constexpr int LEGACY_TABLE_FLAGS = ALLOW_URL_TABLE | ALLOW_IP_TABLE | DONT_BUILD_TABLE;
+constexpr int YAML_TABLE_FLAGS   = LEGACY_TABLE_FLAGS | KEEP_ALL_CANDIDATES;
+
+/// Builds a cache control table from matcher lines, as cache.config or cache.yaml loading would.
+void
+build_table(CacheControlTable &table, std::string config)
+{
+  table.BuildTableFromString(config.data());
+}
+
+/// Looks up the cache control result for a request to @a url at @a dest_ip.
+CacheControlResult
+match(CacheControlTable const &table, std::string_view url, char const *dest_ip, bool internal = false)
+{
+  TestRequestData    request{url};
+  HTTPHdr            request_header;
+  CacheControlResult result;
+
+  request.hdr          = &request_header;
+  request.internal_txn = internal;
+  REQUIRE(ats_ip_pton(dest_ip, &request.dest_ip) == 0);
+  table.Match(&request, &result);
+  return result;
+}
+} // namespace
+
+TEST_CASE("Yaml cache rules with the same url apply the first match", "[ControlMatcher]")
+{
+  CacheControlTable table{"proxy.config.cache.control.filename", "CacheControl", &http_dest_tags, YAML_TABLE_FLAGS};
+
+  build_table(table, "url=http://example.com/exact internal=true yaml_rule=true yaml_cache=never\n"
+                     "url=http://example.com/exact yaml_rule=true yaml_revalidate=1h\n"
+                     "url=http://example.com/exact yaml_rule=true yaml_pin_in_cache=2h\n");
+
+  auto const internal_result = match(table, "http://example.com/exact", "10.0.0.1", true);
+  CHECK(internal_result.never_cache);
+  CHECK(internal_result.revalidate_after == CC_UNSET_TIME);
+  CHECK(internal_result.matched_rule_line == 1);
+
+  auto const external_result = match(table, "http://example.com/exact", "10.0.0.1");
+  CHECK_FALSE(external_result.never_cache);
+  CHECK(external_result.revalidate_after == 3600);
+  CHECK(external_result.pin_in_cache_for == CC_UNSET_TIME);
+  CHECK(external_result.matched_rule_line == 2);
+}
+
+TEST_CASE("Legacy cache rules reject a repeated url", "[ControlMatcher]")
+{
+  CacheControlTable table{"proxy.config.cache.control.filename", "CacheControl", &http_dest_tags, LEGACY_TABLE_FLAGS};
+
+  build_table(table, "url=http://example.com/exact internal=true action=never-cache\n"
+                     "url=http://example.com/exact revalidate=1h\n");
+
+  auto const external_result = match(table, "http://example.com/exact", "10.0.0.1");
+  CHECK_FALSE(external_result.never_cache);
+  CHECK(external_result.revalidate_after == CC_UNSET_TIME);
+}
+
+TEST_CASE("Yaml cache rules with overlapping dest_ip ranges apply the first match", "[ControlMatcher]")
+{
+  CacheControlTable table{"proxy.config.cache.control.filename", "CacheControl", &http_dest_tags, YAML_TABLE_FLAGS};
+
+  SECTION("specific range before general range")
+  {
+    build_table(table, "dest_ip=10.0.0.5 yaml_rule=true yaml_cache=never\n"
+                       "dest_ip=10.0.0.0-10.0.0.255 yaml_rule=true yaml_revalidate=1h\n");
+
+    auto const specific_result = match(table, "http://example.com/", "10.0.0.5");
+    CHECK(specific_result.never_cache);
+    CHECK(specific_result.revalidate_after == CC_UNSET_TIME);
+    CHECK(specific_result.matched_rule_line == 1);
+
+    auto const general_result = match(table, "http://example.com/", "10.0.0.9");
+    CHECK_FALSE(general_result.never_cache);
+    CHECK(general_result.revalidate_after == 3600);
+    CHECK(general_result.matched_rule_line == 2);
+  }
+
+  SECTION("general range before specific range")
+  {
+    build_table(table, "dest_ip=10.0.0.0-10.0.0.255 yaml_rule=true yaml_revalidate=1h\n"
+                       "dest_ip=10.0.0.5 yaml_rule=true yaml_cache=never\n");
+
+    auto const specific_result = match(table, "http://example.com/", "10.0.0.5");
+    CHECK_FALSE(specific_result.never_cache);
+    CHECK(specific_result.revalidate_after == 3600);
+    CHECK(specific_result.matched_rule_line == 1);
+  }
+
+  SECTION("an earlier rule that does not match the request leaves the later rule")
+  {
+    build_table(table, "dest_ip=10.0.0.5 internal=true yaml_rule=true yaml_cache=never\n"
+                       "dest_ip=10.0.0.0-10.0.0.255 yaml_rule=true yaml_revalidate=1h\n");
+
+    auto const external_result = match(table, "http://example.com/", "10.0.0.5");
+    CHECK_FALSE(external_result.never_cache);
+    CHECK(external_result.revalidate_after == 3600);
+    CHECK(external_result.matched_rule_line == 2);
+
+    auto const internal_result = match(table, "http://example.com/", "10.0.0.5", true);
+    CHECK(internal_result.never_cache);
+    CHECK(internal_result.matched_rule_line == 1);
+  }
+}
+
+TEST_CASE("Legacy cache rules with overlapping dest_ip ranges use the later range", "[ControlMatcher]")
+{
+  CacheControlTable table{"proxy.config.cache.control.filename", "CacheControl", &http_dest_tags, LEGACY_TABLE_FLAGS};
+
+  build_table(table, "dest_ip=10.0.0.5 action=never-cache\n"
+                     "dest_ip=10.0.0.0-10.0.0.255 revalidate=1h\n");
+
+  auto const result = match(table, "http://example.com/", "10.0.0.5");
+  CHECK_FALSE(result.never_cache);
+  CHECK(result.revalidate_after == 3600);
 }
