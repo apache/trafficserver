@@ -363,10 +363,11 @@ Cache::open_read(Continuation *cont, const CacheKey *key, CacheFragType type, st
   ink_assert(caches[type] == this);
 
   StripeSM     *stripe = key_to_stripe(key, hostname);
-  Dir           result, *last_collision = nullptr;
-  ProxyMutex   *mutex = cont->mutex.get();
-  OpenDirEntry *od    = nullptr;
-  CacheVC      *c     = nullptr;
+  Dir           result;
+  const Dir    *last_collision = nullptr;
+  ProxyMutex   *mutex          = cont->mutex.get();
+  OpenDirEntry *od             = nullptr;
+  CacheVC      *c              = nullptr;
   // Counted before the try-lock to keep gauge updates out from under the stripe mutex; see the HTTP Cache::open_read.
   ts::Metrics::Gauge::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].active);
   ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].active);
@@ -568,11 +569,12 @@ Cache::open_read(Continuation *cont, const CacheKey *key, CacheHTTPHdr *request,
   ink_assert(caches[type] == this);
 
   StripeSM     *stripe = key_to_stripe(key, hostname, volume_host_rec);
-  Dir           result, *last_collision = nullptr;
-  ProxyMutex   *mutex      = cont->mutex.get();
-  OpenDirEntry *od         = nullptr;
-  CacheVC      *c          = nullptr;
-  bool          handed_off = false;
+  Dir           result;
+  const Dir    *last_collision = nullptr;
+  ProxyMutex   *mutex          = cont->mutex.get();
+  OpenDirEntry *od             = nullptr;
+  CacheVC      *c              = nullptr;
+  bool          handed_off     = false;
 
   // Counted before the try-lock so the gauges are not updated under the stripe mutex. Every path that creates a CacheVC
   // hands it the count, and free_CacheVC releases it. Lmiss creates none, so it undoes it.

@@ -349,8 +349,8 @@ vary_on_two_lines(HTTPInfo &info)
 }
 
 struct Entry {
-  Dir  dir;
-  Dir *last_collision = nullptr;
+  Dir        dir;
+  Dir const *last_collision = nullptr;
 };
 
 /** The first cache block past the aggregation window: where the hit evacuation window starts. */
@@ -391,8 +391,8 @@ int64_t
 probe_offset(StripeSM *stripe, CacheKey const &key)
 {
   SCOPED_MUTEX_LOCK(lock, stripe->mutex, this_ethread());
-  Dir  dir;
-  Dir *last_collision = nullptr;
+  Dir        dir;
+  Dir const *last_collision = nullptr;
   dir_clear(&dir);
   if (!stripe->directory.probe(&key, stripe, &dir, &last_collision)) {
     return 0;
@@ -1133,8 +1133,8 @@ OpenReadStartHeadTest::add_cases()
       [=] {
         StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key->hash, key->hostname);
         SCOPED_MUTEX_LOCK(lock, stripe->mutex, this_ethread());
-        Dir  dir;
-        Dir *last_collision = nullptr;
+        Dir        dir;
+        Dir const *last_collision = nullptr;
         dir_clear(&dir);
         return stripe->directory.probe(&key->hash, stripe, &dir, &last_collision) && !stripe->dir_agg_buf_valid(&dir);
       },
