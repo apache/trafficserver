@@ -31,8 +31,10 @@ urtest:
     records_config:
       proxy.config.diags.debug.enabled: 1
       proxy.config.diags.debug.tags: "http|plugin_esi"
+    copy_to_config_dir:
+      - "esi_http_header_case.conf"
     plugin_config:
-      - "esi.so"
+      - "esi.so --handler-filename esi_http_header_case.conf"
     remap_config:
       - from: "/"
         to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
