@@ -225,9 +225,10 @@ validate_hostname(X509 *x, std::string_view hostname, bool is_ip, char **peernam
 {
   GENERAL_NAMES *gens = nullptr;
   int            i;
-  bool           retval        = false;
-  auto const    *hostname_data = reinterpret_cast<const unsigned char *>(hostname.data());
-  size_t         hostname_len  = hostname.length();
+  bool           retval         = false;
+  bool           found_alt_name = false;
+  auto const    *hostname_data  = reinterpret_cast<const unsigned char *>(hostname.data());
+  size_t         hostname_len   = hostname.length();
 
   if (hostname.empty()) {
     return false;
@@ -236,35 +237,44 @@ validate_hostname(X509 *x, std::string_view hostname, bool is_ip, char **peernam
   equal_fn const equal = is_ip ? equal_case : equal_wildcard;
 
   // Check SANs for a match.
-  if (is_ip) {
-    if (is_ip_address_size(hostname.size()) && has_ip_san(x, hostname)) {
-      if (peername) {
-        *peername = ats_strndup(hostname.data(), hostname.size());
+  gens = static_cast<GENERAL_NAMES *>(X509_get_ext_d2i(x, NID_subject_alt_name, nullptr, nullptr));
+  if (gens) {
+    // BoringSSL has sk_GENERAL_NAME_num() return size_t.
+    for (i = 0; i < static_cast<int>(sk_GENERAL_NAME_num(gens)); i++) {
+      GENERAL_NAME *gen = sk_GENERAL_NAME_value(gens, i);
+
+      if (gen->type != GEN_DNS && gen->type != GEN_IPADD) {
+        continue;
       }
-      return true;
+      // Any dNSName or iPAddress binds the identity, even one the requested type cannot compare against.
+      found_alt_name = true;
+
+      if (!is_ip && gen->type == GEN_DNS &&
+          (retval = do_check_string(gen->d.dNSName, V_ASN1_IA5STRING, equal_wildcard, hostname_data, hostname_len, peername))) {
+        break;
+      }
     }
-  } else {
-    gens = static_cast<GENERAL_NAMES *>(X509_get_ext_d2i(x, NID_subject_alt_name, nullptr, nullptr));
-    if (gens) {
-      // BoringSSL has sk_GENERAL_NAME_num() return size_t.
-      for (i = 0; i < static_cast<int>(sk_GENERAL_NAME_num(gens)); i++) {
-        GENERAL_NAME *gen = sk_GENERAL_NAME_value(gens, i);
-        if (gen->type == GEN_DNS &&
-            (retval = do_check_string(gen->d.dNSName, V_ASN1_IA5STRING, equal_wildcard, hostname_data, hostname_len, peername))) {
-          break;
-        }
-      }
-      GENERAL_NAMES_free(gens);
-      if (retval) {
-        return retval;
-      }
+    GENERAL_NAMES_free(gens);
+    if (retval) {
+      return retval;
     }
   }
-  // No SAN match -- check the subject
-  i          = -1;
+  if (is_ip && is_ip_address_size(hostname.size()) && has_ip_san(x, hostname)) {
+    if (peername) {
+      *peername = ats_strndup(hostname.data(), hostname.size());
+    }
+    return true;
+  }
+  // RFC 9525: a presented dNSName or iPAddress binds the identity -- no CN fallback.
+  if (found_alt_name) {
+    return false;
+  }
+  // No SAN to bind the identity -- check the subject
   auto *name = X509_get_subject_name(x);
 
-  while ((i = X509_NAME_get_index_by_NID(name, NID_commonName, i)) >= 0) {
+  // Only the first Common Name is examined; a subject with more is not a shape worth honoring.
+  i = X509_NAME_get_index_by_NID(name, NID_commonName, -1);
+  if (i >= 0) {
     const ASN1_STRING *str;
     int                astrlen;
     unsigned char     *astr;
@@ -273,6 +283,7 @@ validate_hostname(X509 *x, std::string_view hostname, bool is_ip, char **peernam
     astrlen = ASN1_STRING_to_UTF8(&astr, str);
 
     if (astrlen < 0) {
+      // An undecodable CN cannot be shown to match the requested name.
       return false;
     }
     retval = equal(astr, astrlen, hostname_data, hostname_len);
