@@ -43,14 +43,33 @@ enum REFlags {
   /// that does not span [0, subject.size()) is reported as @c RE_ERROR_NOMATCH. Implemented
   /// as a post-match length check so JIT remains eligible on all supported PCRE2 versions.
   RE_FULL_MATCH = 0x10000000u,
+  /// Refuse a pattern that turns on UTF mode with a leading @c (*UTF) verb.
+  ///
+  /// In UTF mode pcre2 validates each subject as UTF-8 before matching it, so a subject holding a
+  /// byte that is not valid UTF-8 returns @c PCRE2_ERROR_UTF8_ERR* rather than a match verdict.
+  /// A caller that supplies only the pattern can therefore change the outcome for subjects it does
+  /// not match, which is worth refusing where the pattern is untrusted and the subjects are known
+  /// to be plain bytes. It is not worth refusing for a pattern an operator wrote in a configuration
+  /// file: @c (*UTF) is documented for those (admin-guide/configuration/regex-best-practices), so
+  /// this is opt-in rather than applied to every compile.
+  ///
+  /// @note This does not keep matching on the JIT. Measured against PCRE2 10.47, a @c (*UTF)
+  /// pattern JIT-compiles and runs there like any other; the verb that does force the interpreter
+  /// is @c (*NO_JIT), which pcre2 offers no way to refuse.
+  RE_NEVER_UTF = 0x00001000u,
 };
 
 /// @brief Error codes returned by regular expression operations.
 ///
 /// @internal As with REFlags, these values are copied from pcre2.h, to avoid having to include it.
 enum REErrors {
-  RE_ERROR_NOMATCH = -1, ///< No match found.
-  RE_ERROR_NULL    = -51 ///< NULL code or subject was passed.
+  RE_ERROR_NOMATCH    = -1,  ///< No match found.
+  RE_ERROR_MATCHLIMIT = -47, ///< Match limit exhausted; the match has no verdict.
+  /// Nothing was matched, because something the match needs was missing -- for example no
+  /// compiled pattern or no match data. Checking compile() does not rule this code out.
+  /// RecLookupMatchingRecords folds it into its undecided count rather than special-casing it,
+  /// because the record was not evaluated and so must be reported, not dropped silently.
+  RE_ERROR_NULL = -51
 };
 
 /// @brief Wrapper for PCRE2 match data.
@@ -111,6 +130,20 @@ public:
   struct Options {
     /// Limits the amount of backtracking that can take place. An @c exec that exceeds it returns
     /// PCRE2_ERROR_MATCHLIMIT (-47).
+    ///
+    /// This bounds the step @b count only. It does not bound the cost of a step, which is a property
+    /// of the pattern, so it is not a bound on the work a match can do. A pattern can stay inside this
+    /// limit and still be expensive, and it can be expensive while returning an ordinary verdict.
+    ///
+    /// Nor does exceeding it reliably report @c RE_ERROR_MATCHLIMIT. PCRE2 returns whichever resource
+    /// it exhausted first, and which one that is depends on the pattern: a recursive pattern can
+    /// exhaust the JIT stack instead and report @c PCRE2_ERROR_JIT_STACKLIMIT (-46), or
+    /// @c PCRE2_ERROR_RECURSELOOP (-52) where JIT is unavailable. Depth and heap limits have their own
+    /// codes again.
+    ///
+    /// So a caller that wants to know whether a match reached a verdict must treat every negative code
+    /// other than @c RE_ERROR_NOMATCH as "no verdict", rather than testing for any particular one. A
+    /// caller that wants to bound work needs something other than this limit.
     uint32_t match_limit = 0;
 
     bool operator==(Options const &) const = default;
