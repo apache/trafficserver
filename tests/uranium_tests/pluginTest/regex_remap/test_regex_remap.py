@@ -38,7 +38,9 @@ REGEX_REMAP_UPDATED_RULE = "^/cache-generation$ https://updated.example/ @status
 JIT_STACK_EXHAUSTING_QUERY_LENGTH = 64000
 
 # The error the exhaustion check expects on a JIT build, where PCRE2 reports the stack bound as -46.
-ALPHA_BRAVO_RESOURCE_ERROR = r'ERROR: \[regex_remap\] Bad regular expression result -46 .* from "\^/alpha/bravo/'
+# It is the per-match debug line: the diags.log error is throttled, so an earlier match error can
+# suppress it.
+ALPHA_BRAVO_RESOURCE_ERROR = r'\(regex_remap\) Regex match error -46 .* from "\^/alpha/bravo/'
 
 REGEX_REMAP_ORIGINAL_RULES = (
     "# regex_remap configuration",
@@ -194,6 +196,7 @@ def run_matching_checks(*, _ats: ATS, _curl: Curl, _transactions: list[dict[str,
     )
     assert "HTTP/1.1 200 OK" in output and "uuid: 180" in output
     wait_for_file_lines(_ats.diags_log, r"ERROR: .regex_remap. Bad regular expression result -47", 1)
+    wait_for_file_lines(_ats.traffic_out, r"\(regex_remap\) Regex match error -47", 1)
     run_jit_stack_exhaustion_check(_ats=_ats, _curl=_curl)
 
 
@@ -210,7 +213,7 @@ def run_jit_stack_exhaustion_check(*, _ats: ATS, _curl: Curl) -> None:
     :param _curl: Test-local curl configured by the test.
     """
 
-    errors_before = len(re.findall(ALPHA_BRAVO_RESOURCE_ERROR, _ats.diags_log.read_text(errors="replace"), re.MULTILINE))
+    errors_before = len(re.findall(ALPHA_BRAVO_RESOURCE_ERROR, _ats.traffic_out.read_text(errors="replace"), re.MULTILINE))
     query = "action=newsfed;" + "x" * JIT_STACK_EXHAUSTING_QUERY_LENGTH
     output = _request(f"http://example.one/alpha/bravo/?{query}", "180", _ats=_ats, _curl=_curl)
     if not _ats.has_feature("TS_HAS_PCRE2_JIT"):
@@ -218,7 +221,7 @@ def run_jit_stack_exhaustion_check(*, _ats: ATS, _curl: Curl) -> None:
         return
     assert "HTTP/1.1 200 OK" in output and "uuid: 180" in output, output
     assert "Location: https://redirect.com/" not in output, output
-    wait_for_file_lines(_ats.diags_log, ALPHA_BRAVO_RESOURCE_ERROR, errors_before + 1)
+    wait_for_file_lines(_ats.traffic_out, ALPHA_BRAVO_RESOURCE_ERROR, errors_before + 1)
 
 
 def reload_rules(*, _ats: ATS) -> None:
