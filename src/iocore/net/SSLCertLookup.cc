@@ -445,16 +445,10 @@ SSLCertLookup::get(unsigned i, SSLCertContextType ctxType) const
 }
 
 void
-SSLCertLookup::register_cert_secrets(std::vector<std::string> const &cert_secrets, std::set<std::string> &lookup_names)
+SSLCertLookup::register_cert_secrets(std::vector<std::string> const &cert_secrets, const shared_SSLMultiCertConfigParams &policy)
 {
-  for (auto &secret : cert_secrets) {
-    auto iter = cert_secret_registry.find(secret);
-    if (iter == cert_secret_registry.end()) {
-      std::vector<std::string> add_names;
-      cert_secret_registry.insert(std::make_pair(secret, add_names));
-      iter = cert_secret_registry.find(secret);
-    }
-    iter->second.insert(iter->second.end(), lookup_names.begin(), lookup_names.end());
+  for (auto const &secret : cert_secrets) {
+    cert_secret_registry[secret].insert(policy);
   }
 }
 
@@ -463,12 +457,7 @@ SSLCertLookup::getPolicies(const std::string &secret_name, std::set<shared_SSLMu
 {
   auto iter = cert_secret_registry.find(secret_name);
   if (iter != cert_secret_registry.end()) {
-    for (auto const &name : iter->second) {
-      SSLCertContext *cc = this->find(name);
-      if (cc) {
-        policies.insert(cc->userconfig);
-      }
-    }
+    policies.insert(iter->second.begin(), iter->second.end());
   }
 }
 

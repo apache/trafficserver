@@ -2598,9 +2598,7 @@ SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSL
         Warning("(%s) Failed to insert SSL_CTX", this->_debug_tag());
       }
     } else {
-      if (!common_names.empty()) {
-        lookup->register_cert_secrets(data.cert_names_list, common_names);
-      }
+      lookup->register_cert_secrets(data.cert_names_list, sslMultCertSettings);
     }
   }
 
@@ -2621,7 +2619,7 @@ SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSL
                                        loadingctx.ctx_type, iter->second)) {
         retval = false;
       } else {
-        lookup->register_cert_secrets(data.cert_names_list, iter->second);
+        lookup->register_cert_secrets(data.cert_names_list, sslMultCertSettings);
       }
     }
   }

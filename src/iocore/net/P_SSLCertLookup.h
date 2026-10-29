@@ -181,7 +181,7 @@ struct SSLCertLookup : public ConfigInfo {
   unsigned        count(SSLCertContextType ctxType = SSLCertContextType::GENERIC) const;
   SSLCertContext *get(unsigned i, SSLCertContextType ctxType = SSLCertContextType::GENERIC) const;
 
-  void register_cert_secrets(std::vector<std::string> const &cert_secrets, std::set<std::string> &lookup_names);
+  void register_cert_secrets(std::vector<std::string> const &cert_secrets, const shared_SSLMultiCertConfigParams &policy);
   void getPolicies(const std::string &secret_name, std::set<shared_SSLMultiCertConfigParams> &policies) const;
 
   SSLCertLookup();
@@ -191,8 +191,8 @@ private:
   mutable ts::bravo::shared_mutex default_ctx_mutex;
   mutable shared_SSL_CTX          ssl_default;
 
-  // Map cert_secret name to lookup keys
-  std::unordered_map<std::string, std::vector<std::string>> cert_secret_registry;
+  // Keep the owning policies so secret updates do not use hostname or certificate-type fallback.
+  std::unordered_map<std::string, std::set<shared_SSLMultiCertConfigParams>> cert_secret_registry;
 };
 
 void                  ticket_block_free(void *ptr);
