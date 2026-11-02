@@ -861,6 +861,8 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/tsapi/log.gold \
   uranium_tests/pluginTest/tsapi/log_uds.gold \
   uranium_tests/pluginTest/tsapi/outbound_addr_keepalive.replay.yaml \
+  uranium_tests/pluginTest/tsapi/test_TSHttpSchedule.cc \
+  uranium_tests/pluginTest/tsapi/test_TSHttpSchedule.test.yaml \
   uranium_tests/pluginTest/tsapi/test_TSHttpSsnInfo_curl0.gold \
   uranium_tests/pluginTest/tsapi/test_TSHttpSsnInfo_nghttp0.gold \
   uranium_tests/pluginTest/tsapi/test_TSHttpSsnInfo_plugin_log.gold \
