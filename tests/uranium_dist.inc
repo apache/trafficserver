@@ -729,6 +729,7 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/prefetch_simple/prefetch_query_path_traversal.test.yaml \
   uranium_tests/pluginTest/prefetch_simple/prefetch_simple.gold \
   uranium_tests/pluginTest/prefetch_simple/test_prefetch_simple.py \
+  uranium_tests/pluginTest/rate_limit/test_rate_limit_iprep_args.py \
   uranium_tests/pluginTest/redirect_limit/redirect_limit.test.yaml \
   uranium_tests/pluginTest/regex_remap/gold/regex_remap_crash.gold \
   uranium_tests/pluginTest/regex_remap/gold/regex_remap_redirect.gold \
