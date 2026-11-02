@@ -45,6 +45,11 @@ ProxyTransaction::new_transaction(bool from_early_data)
   // connection re-use
 
   ink_release_assert(_proxy_ssn != nullptr);
+  // Plugins may override the outbound options per transaction, so start each
+  // one from the port's options rather than what the previous one left behind.
+  if (_proxy_ssn->accept_options != nullptr) {
+    upstream_outbound_options = *_proxy_ssn->accept_options;
+  }
   _sm = THREAD_ALLOC(httpSMAllocator, this_thread());
   _sm->init(from_early_data);
   HttpTxnDebug("[%" PRId64 "] Starting transaction %d using sm [%" PRId64 "]", _proxy_ssn->connection_id(),

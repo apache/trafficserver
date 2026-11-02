@@ -16,3 +16,6 @@
 
 noinst_LTLIBRARIES += uranium_tests/pluginTest/tsapi/test_tsapi.la
 uranium_tests_pluginTest_tsapi_test_tsapi_la_SOURCES = uranium_tests/pluginTest/tsapi/test_tsapi.cc
+
+noinst_LTLIBRARIES += uranium_tests/pluginTest/tsapi/test_TSHttpTxnOutgoingAddr.la
+uranium_tests_pluginTest_tsapi_test_TSHttpTxnOutgoingAddr_la_SOURCES = uranium_tests/pluginTest/tsapi/test_TSHttpTxnOutgoingAddr.cc

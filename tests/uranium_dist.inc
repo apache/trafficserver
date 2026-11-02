@@ -860,13 +860,16 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/tsapi/hrw_verified_addr.conf \
   uranium_tests/pluginTest/tsapi/log.gold \
   uranium_tests/pluginTest/tsapi/log_uds.gold \
+  uranium_tests/pluginTest/tsapi/outbound_addr_keepalive.replay.yaml \
   uranium_tests/pluginTest/tsapi/test_TSHttpSsnInfo_curl0.gold \
   uranium_tests/pluginTest/tsapi/test_TSHttpSsnInfo_nghttp0.gold \
   uranium_tests/pluginTest/tsapi/test_TSHttpSsnInfo_plugin_log.gold \
+  uranium_tests/pluginTest/tsapi/test_TSHttpTxnOutgoingAddr.cc \
   uranium_tests/pluginTest/tsapi/test_TSHttpTxnVerifiedAddr.cc \
   uranium_tests/pluginTest/tsapi/test_TSVConnPPInfo_curl0.gold \
   uranium_tests/pluginTest/tsapi/test_TSVConnPPInfo_curl1.gold \
   uranium_tests/pluginTest/tsapi/test_TSVConnPPInfo_plugin_log.gold \
+  uranium_tests/pluginTest/tsapi/test_outbound_addr_keepalive.py \
   uranium_tests/pluginTest/tsapi/test_tsapi.cc \
   uranium_tests/pluginTest/tsapi/test_tsapi.py \
   uranium_tests/pluginTest/uri_signing/config.json \
