@@ -394,6 +394,17 @@ static ClassAllocator<INKContInternal> INKContAllocator("INKContAllocator");
 static ClassAllocator<INKVConnInternal> INKVConnAllocator("INKVConnAllocator");
 static ClassAllocator<MIMEFieldSDKHandle> mHandleAllocator("MIMEFieldSDKHandle");
 
+// The scheduling APIs take an event count reference on the plugin continuation, which TSActionCancel has to give
+// back. The TSAction handed to the plugin is the Event pointer with a tag in its low bits saying where that
+// continuation is found, since the Event's own continuation is not always the plugin's.
+
+// The Event's continuation is the plugin's INKContInternal.
+static constexpr uintptr_t SCHEDULED_ACTION_PLUGIN_CONT = 0x1;
+// A TSHttpSchedule Event: its continuation is the HttpSM, its cookie the plugin's INKContInternal.
+static constexpr uintptr_t SCHEDULED_ACTION_HTTP_SM_CONT = 0x2;
+static constexpr uintptr_t SCHEDULED_ACTION_TAG_MASK     = 0x3;
+static_assert(alignof(Event) > SCHEDULED_ACTION_TAG_MASK, "Event alignment must leave room for the TSAction tag bits");
+
 ////////////////////////////////////////////////////////////////////
 //
 // API error logging
@@ -4920,18 +4931,19 @@ TSHttpSchedule(TSCont contp, TSHttpTxn txnp, TSHRTime timeout)
   }
 
   TSAction action;
-  Continuation *cont = (Continuation *)contp;
-  HttpSM *sm         = (HttpSM *)txnp;
+  HttpSM *sm = (HttpSM *)txnp;
 
-  sm->set_http_schedule(cont);
+  sm->set_http_schedule(i);
 
+  // The Event goes to the HttpSM, which relays it to the plugin continuation. The cookie records that continuation
+  // so TSActionCancel can return the event count reference taken above.
   if (timeout == 0) {
-    action = reinterpret_cast<TSAction>(eventProcessor.schedule_imm(sm, ET_NET));
+    action = reinterpret_cast<TSAction>(eventProcessor.schedule_imm(sm, ET_NET, EVENT_IMMEDIATE, i));
   } else {
-    action = reinterpret_cast<TSAction>(eventProcessor.schedule_in(sm, HRTIME_MSECONDS(timeout), ET_NET));
+    action = reinterpret_cast<TSAction>(eventProcessor.schedule_in(sm, HRTIME_MSECONDS(timeout), ET_NET, EVENT_INTERVAL, i));
   }
 
-  action = (TSAction)((uintptr_t)action | 0x1);
+  action = (TSAction)((uintptr_t)action | SCHEDULED_ACTION_HTTP_SM_CONT);
   return action;
 }
 
@@ -7173,25 +7185,28 @@ TSHttpConnectTransparent(sockaddr const *client_addr, sockaddr const *server_add
 void
 TSActionCancel(TSAction actionp)
 {
-  Action *thisaction;
-  INKContInternal *i;
+  uintptr_t const tag = reinterpret_cast<uintptr_t>(actionp) & SCHEDULED_ACTION_TAG_MASK;
+  Action *thisaction  = reinterpret_cast<Action *>(reinterpret_cast<uintptr_t>(actionp) & ~SCHEDULED_ACTION_TAG_MASK);
 
   // Nothing to cancel
-  if (actionp == nullptr) {
+  if (thisaction == nullptr) {
     return;
   }
 
-  /* This is a hack. Should be handled in ink_types */
-  if ((uintptr_t)actionp & 0x1) {
-    thisaction = (Action *)((uintptr_t)actionp - 1);
-    if (thisaction) {
-      i = (INKContInternal *)thisaction->continuation;
-      i->handle_event_count(EVENT_IMMEDIATE);
-    } else { // The action pointer for an INKContInternal was effectively null, just go away
-      return;
-    }
-  } else {
-    thisaction = (Action *)actionp;
+  // Release the event count reference the scheduling API took on the plugin continuation.
+  INKContInternal *i = nullptr;
+  switch (tag) {
+  case SCHEDULED_ACTION_PLUGIN_CONT:
+    i = static_cast<INKContInternal *>(thisaction->continuation);
+    break;
+  case SCHEDULED_ACTION_HTTP_SM_CONT:
+    i = static_cast<INKContInternal *>(static_cast<Event *>(thisaction)->cookie);
+    break;
+  default:
+    break;
+  }
+  if (i != nullptr) {
+    i->handle_event_count(EVENT_IMMEDIATE);
   }
 
   thisaction->cancel();
