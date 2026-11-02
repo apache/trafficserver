@@ -88,12 +88,12 @@ public:
   SieveLru(uint32_t num_buckets, uint32_t size);
   ~SieveLru()
   {
-    for (uint32_t i = 0; i <= _num_buckets + 1; ++i) { // Remember to delete the two special allow/block buckets too
-      delete _buckets[i];
+    for (auto *bucket : _buckets) { // Includes the two special allow/block buckets, and is empty if never initialized
+      delete bucket;
     }
   }
 
-  void initialize(uint32_t num_buckets = 10, uint32_t size = 15);
+  bool initialize(uint32_t num_buckets = 10, uint32_t size = 15);
 
   // Return value is the bucket (0 .. num_buckets) that the IP is in, and the
   // current count of "hits". The lookup version is similar, except it doesn't

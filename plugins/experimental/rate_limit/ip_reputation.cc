@@ -22,12 +22,14 @@
  */
 
 #include <iostream>
-#include <cmath>
 
 #include "ip_reputation.h"
 
 namespace IpReputation
 {
+// The sizing loop doubles up to 2^(MAX_SIZE + 1), which must fit in a uint32_t.
+constexpr uint32_t MAX_SIZE = 30;
+
 // These static class members are here to calculate a uint64_t hash of an IP
 uint64_t
 SieveLru::hasher(const sockaddr *sock)
@@ -80,21 +82,28 @@ SieveLru::SieveLru(uint32_t num_buckets, uint32_t size) : _lock(TSMutexCreate())
   initialize(num_buckets, size);
 }
 
-// Initialize the Sieve LRU object
-void
+// Initialize the Sieve LRU object. Returns false, leaving the object uninitialized, on invalid sizes.
+bool
 SieveLru::initialize(uint32_t num_buckets, uint32_t size)
 {
-  TSMutexLock(_lock);
-  TSAssert(!_initialized);             // Don't allow it to be initialized more than once!
-  TSReleaseAssert(size > num_buckets); // Otherwise we can't half the bucket sizes
+  TSAssert(!_initialized); // Don't allow it to be initialized more than once!
 
+  // A bucket size of 0 means "unlimited" in SieveBucket::full(), so the sizes must never underflow or wrap.
+  if (size > MAX_SIZE || num_buckets < 1 || size + 1 < num_buckets) {
+    TSError(
+      "[rate_limit] Invalid IP reputation, disabling it: size (%u) must be between buckets - 1 and %u, with buckets (%u) >= 1",
+      size, MAX_SIZE, num_buckets);
+    return false;
+  }
+
+  TSMutexLock(_lock);
   _initialized = true;
   _num_buckets = num_buckets;
   _size        = size;
 
-  uint32_t cur_size = pow(2, 1 + _size - num_buckets);
+  uint32_t cur_size = 1u << (1 + _size - _num_buckets);
 
-  _map.reserve(pow(2, size + 2));    // Allow for all the sieve LRUs, and extra room for the allow list
+  _map.reserve(1ull << (_size + 2)); // Allow for all the sieve LRUs, and extra room for the allow list
   _buckets.resize(_num_buckets + 2); // Two extra buckets, for the block list and allow list
 
   // Create the other buckets, in smaller and smaller sizes (power of 2)
@@ -106,6 +115,8 @@ SieveLru::initialize(uint32_t num_buckets, uint32_t size)
   _buckets[blockBucket()] = new SieveBucket(cur_size / 2); // Block LRU, same size as entry bucket
   _buckets[allowBucket()] = new SieveBucket(0);            // Allow LRU, this is unlimited
   TSMutexUnlock(_lock);
+
+  return true;
 }
 
 // Increment the count for an element (will be created / added if new).

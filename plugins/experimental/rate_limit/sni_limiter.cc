@@ -186,10 +186,6 @@ SniRateLimiter::initialize(int argc, const char *argv[])
       break;
     case 'B':
       this->_iprep_num_buckets = strtol(optarg, nullptr, 10);
-      if (this->_iprep_num_buckets >= 100) {
-        TSError("sni_limiter: iprep_num_buckets must be in the range 1 .. 99, IP reputation disabled");
-        this->_iprep_num_buckets = 0;
-      }
       break;
     case 'S':
       this->_iprep_size = strtol(optarg, nullptr, 10);
@@ -212,10 +208,12 @@ SniRateLimiter::initialize(int argc, const char *argv[])
     }
   }
 
-  // Enable and initialize the IP reputation if asked for
-  if (this->_iprep_num_buckets > 0 && this->_iprep_size > 0) {
+  // Enable and initialize the IP reputation if asked for; a size of 0 leaves it disabled.
+  if (this->_iprep_size > 0) {
     TSDebug(PLUGIN_NAME, "Calling and _initialized is %d\n", this->iprep.initialized());
-    this->iprep.initialize(this->_iprep_num_buckets, this->_iprep_size);
+    if (!this->iprep.initialize(this->_iprep_num_buckets, this->_iprep_size)) {
+      return true; // Already logged, IP reputation stays disabled
+    }
     TSDebug(PLUGIN_NAME, "IP-reputation enabled with %u buckets, max size is 2^%u", this->_iprep_num_buckets, this->_iprep_size);
 
     TSDebug(PLUGIN_NAME, "Called and _initialized is %d\n", this->iprep.initialized());
