@@ -39,6 +39,7 @@
 #include "tscore/ParseRules.h"
 #include "tscore/Filenames.h"
 #include "tscore/bwf_std_format.h"
+#include "tscpp/util/LocalBuffer.h"
 #include "HTTP.h"
 #include "HdrUtils.h"
 #include "logging/Log.h"
@@ -1470,7 +1471,9 @@ HttpTransact::ModifyRequest(State *s)
   }
   // Copy out buf to a hostname just in case its heap header memory is freed during coalescing
   // due to later HdrHeap operations
-  char *hostname = static_cast<char *>(alloca(hostname_len + PORT_PADDING));
+  ts::LocalBuffer<char, 256> hostname_buf(hostname_len + PORT_PADDING);
+  char *hostname = hostname_buf.data();
+
   memcpy(hostname, buf, hostname_len);
 
   // Make clang analyzer happy. hostname is non-null iff request.is_target_in_url().
@@ -8072,7 +8075,9 @@ HttpTransact::build_request(State *s, HTTPHdr *base_request, HTTPHdr *outgoing_r
     // to the default port.
     int port = url->port_get();
     if (port != url_canonicalize_port(URL_TYPE_HTTP, 0)) {
-      char *buf = static_cast<char *>(alloca(host_len + 15));
+      ts::LocalBuffer<char, 256> host_buf(host_len + 15);
+      char *buf = host_buf.data();
+
       memcpy(buf, host, host_len);
       host_len += snprintf(buf + host_len, 15, ":%d", port);
       outgoing_request->value_set(MIME_FIELD_HOST, MIME_LEN_HOST, buf, host_len);
