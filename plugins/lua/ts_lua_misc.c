@@ -499,12 +499,14 @@ ts_lua_host_lookup_handler(TSCont contp, TSEvent event, void *edata)
   char cip[128];
   lua_State *L;
   ts_lua_coroutine *crt;
+  TSMutex lmutex;
   unsigned int resume;
 
-  ai  = TSContDataGet(contp);
-  ci  = ai->cinfo;
-  crt = &ci->routine;
-  L   = crt->lua;
+  ai     = TSContDataGet(contp);
+  ci     = ai->cinfo;
+  crt    = &ci->routine;
+  L      = crt->lua;
+  lmutex = crt->mctx->mutexp;
 
   // find out if need to resume luaVM before async item cleanup
   if (ai->data != NULL) {
@@ -516,6 +518,12 @@ ts_lua_host_lookup_handler(TSCont contp, TSEvent event, void *edata)
   // async item cleanup
   ai->data = NULL;
   ts_lua_host_lookup_cleanup(ai);
+
+  // Held through the TSContCall below so the pushed result cannot be disturbed
+  // between landing on the stack and the coroutine consuming it. This matches
+  // ts_lua_fetch_multi_handler(), which guards the same mutex across its own
+  // coroutine resume.
+  TSMutexLock(lmutex);
 
   if (event != TS_EVENT_HOST_LOOKUP) {
     TSError("[ts_lua][%s] ts.host_lookup receives unknown event", __FUNCTION__);
@@ -537,6 +545,7 @@ ts_lua_host_lookup_handler(TSCont contp, TSEvent event, void *edata)
     TSContCall(ci->contp, TS_LUA_EVENT_COROUTINE_CONT, (void *)1);
   }
 
+  TSMutexUnlock(lmutex);
   return 0;
 }
 
