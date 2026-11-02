@@ -672,6 +672,7 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/header_rewrite/rules/set_status_in_if.conf \
   uranium_tests/pluginTest/header_rewrite/test_header_rewrite_session_count.py \
   uranium_tests/pluginTest/lua/client_hook.lua \
+  uranium_tests/pluginTest/lua/fetch_host_inference.lua \
   uranium_tests/pluginTest/lua/fetch_ipv6_cliaddr.lua \
   uranium_tests/pluginTest/lua/global.lua \
   uranium_tests/pluginTest/lua/global_shutdown.lua \
@@ -694,6 +695,7 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/lua/shutdown_race_client.py \
   uranium_tests/pluginTest/lua/tags.lua \
   uranium_tests/pluginTest/lua/tags.sh \
+  uranium_tests/pluginTest/lua/test_lua_fetch_host_inference.py \
   uranium_tests/pluginTest/lua/verified_addr.lua \
   uranium_tests/pluginTest/lua/watermark.lua \
   uranium_tests/pluginTest/money_trace/gold/global-log.gold \
