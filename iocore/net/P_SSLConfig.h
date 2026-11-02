@@ -111,8 +111,8 @@ struct SSLConfigParams : public ConfigInfo {
   YamlSNIConfig::Property verifyServerProperties;
   bool tls_server_connection;
   int client_verify_depth;
-  long ssl_ctx_options;
-  long ssl_client_ctx_options;
+  uint64_t ssl_ctx_options;
+  uint64_t ssl_client_ctx_options;
 
   char *server_tls13_cipher_suites;
   char *client_tls13_cipher_suites;
