@@ -700,7 +700,12 @@ EventIO::modify(int e)
     return 0;
   }
 
-  ink_assert(event_loop);
+  // stop() clears event_loop, and another thread can still reach here for the same
+  // descriptor afterwards. Read it once; nothing is registered once it is cleared.
+  EventLoop loop = event_loop;
+  if (loop == nullptr) {
+    return 0;
+  }
 #if TS_USE_EPOLL && !defined(USE_EDGE_TRIGGER)
   struct epoll_event ev;
   memset(&ev, 0, sizeof(ev));
@@ -713,11 +718,11 @@ EventIO::modify(int e)
   ev.events   = new_events;
   ev.data.ptr = this;
   if (!new_events)
-    return epoll_ctl(event_loop->epoll_fd, EPOLL_CTL_DEL, fd, &ev);
+    return epoll_ctl(loop->epoll_fd, EPOLL_CTL_DEL, fd, &ev);
   else if (!old_events)
-    return epoll_ctl(event_loop->epoll_fd, EPOLL_CTL_ADD, fd, &ev);
+    return epoll_ctl(loop->epoll_fd, EPOLL_CTL_ADD, fd, &ev);
   else
-    return epoll_ctl(event_loop->epoll_fd, EPOLL_CTL_MOD, fd, &ev);
+    return epoll_ctl(loop->epoll_fd, EPOLL_CTL_MOD, fd, &ev);
 #endif
 #if TS_USE_KQUEUE && !defined(USE_EDGE_TRIGGER)
   int n = 0;
@@ -738,7 +743,7 @@ EventIO::modify(int e)
   }
   events = ee;
   if (n)
-    return kevent(event_loop->kqueue_fd, &ev[0], n, nullptr, 0, nullptr);
+    return kevent(loop->kqueue_fd, &ev[0], n, nullptr, 0, nullptr);
   else
     return 0;
 #endif
@@ -762,11 +767,11 @@ EventIO::modify(int e)
         n++;
     }
   }
-  if (n && ne && event_loop) {
+  if (n && ne && loop) {
     events     = ne;
-    int retval = port_associate(event_loop->port_fd, PORT_SOURCE_FD, fd, events, this);
+    int retval = port_associate(loop->port_fd, PORT_SOURCE_FD, fd, events, this);
     Debug("iocore_eventio", "[EventIO::modify] e(%d), ne(%d), events(%d), %d[%s]=port_associate(%d,%d,%d,%d,%p)", e, ne, events,
-          retval, retval < 0 ? strerror(errno) : "ok", event_loop->port_fd, PORT_SOURCE_FD, fd, events, this);
+          retval, retval < 0 ? strerror(errno) : "ok", loop->port_fd, PORT_SOURCE_FD, fd, events, this);
     return retval;
   }
   return 0;
@@ -783,7 +788,12 @@ EventIO::refresh(int e)
     return 0;
   }
 
-  ink_assert(event_loop);
+  // stop() clears event_loop, and another thread can still reach here for the same
+  // descriptor afterwards. Read it once; nothing is registered once it is cleared.
+  EventLoop loop = event_loop;
+  if (loop == nullptr) {
+    return 0;
+  }
 #if TS_USE_KQUEUE && defined(USE_EDGE_TRIGGER)
   e = e & events;
   struct kevent ev[2];
@@ -793,7 +803,7 @@ EventIO::refresh(int e)
   if (e & EVENTIO_WRITE)
     EV_SET(&ev[n++], fd, EVFILT_WRITE, EV_ADD | INK_EV_EDGE_TRIGGER, 0, 0, this);
   if (n)
-    return kevent(event_loop->kqueue_fd, &ev[0], n, nullptr, 0, nullptr);
+    return kevent(loop->kqueue_fd, &ev[0], n, nullptr, 0, nullptr);
   else
     return 0;
 #endif
@@ -806,11 +816,11 @@ EventIO::refresh(int e)
       n++;
     if (e & EVENTIO_WRITE)
       n++;
-    if (n && ne && event_loop) {
+    if (n && ne && loop) {
       events     = ne;
-      int retval = port_associate(event_loop->port_fd, PORT_SOURCE_FD, fd, events, this);
+      int retval = port_associate(loop->port_fd, PORT_SOURCE_FD, fd, events, this);
       Debug("iocore_eventio", "[EventIO::refresh] e(%d), ne(%d), events(%d), %d[%s]=port_associate(%d,%d,%d,%d,%p)", e, ne, events,
-            retval, retval < 0 ? strerror(errno) : "ok", event_loop->port_fd, PORT_SOURCE_FD, fd, events, this);
+            retval, retval < 0 ? strerror(errno) : "ok", loop->port_fd, PORT_SOURCE_FD, fd, events, this);
       return retval;
     }
   }
