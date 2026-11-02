@@ -2093,13 +2093,15 @@ HttpTransact::OSDNSLookup(State *s)
   if (s->redirect_info.redirect_in_process) {
     // If dns lookup was not successful, the code below will handle the error.
     RedirectEnabled::Action action = RedirectEnabled::Action::INVALID;
-    if (true == Machine::instance()->is_self(s->host_db_info.ip())) {
+    // Classify, and check for self, by the IPv4 address a mapped IPv6 address embeds.
+    IpEndpoint const target = RedirectEnabled::classified_address(s->host_db_info.ip());
+    if (true == Machine::instance()->is_self(&target.sa)) {
       action = s->http_config_param->redirect_actions_self_action;
     } else {
       // Make sure the return value from contains is big enough for a void*.
       intptr_t x{intptr_t(RedirectEnabled::Action::INVALID)};
       ink_release_assert(s->http_config_param->redirect_actions_map != nullptr);
-      ink_release_assert(s->http_config_param->redirect_actions_map->contains(s->host_db_info.ip(), reinterpret_cast<void **>(&x)));
+      ink_release_assert(s->http_config_param->redirect_actions_map->contains(&target.sa, reinterpret_cast<void **>(&x)));
       action = static_cast<RedirectEnabled::Action>(x);
     }
 

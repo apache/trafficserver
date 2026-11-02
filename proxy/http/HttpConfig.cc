@@ -1860,6 +1860,21 @@ HttpConfig::parse_ports_list(char *ports_string)
   return (ports_list);
 }
 
+IpEndpoint
+RedirectEnabled::classified_address(sockaddr const *addr)
+{
+  IpEndpoint ep;
+
+  ep.assign(addr);
+  if (ats_is_ip6(addr) && IN6_IS_ADDR_V4MAPPED(&ats_ip6_addr_cast(addr))) {
+    in_addr_t a4;
+
+    std::memcpy(&a4, &ats_ip6_addr_cast(addr).s6_addr[12], sizeof(a4));
+    ats_ip4_set(&ep, a4, ats_ip_port_cast(addr));
+  }
+  return ep;
+}
+
 ////////////////////////////////////////////////////////////////
 //
 //  HttpConfig::parse_redirect_actions()
@@ -1941,6 +1956,11 @@ HttpConfig::parse_redirect_actions(char *input_string, RedirectEnabled::Action &
   // LOOPBACK
   action = configMapping.find(AddressClass::LOOPBACK) != configMapping.end() ? configMapping[AddressClass::LOOPBACK] :
                                                                                configMapping[AddressClass::DEFAULT];
+  // 0.0.0.0/8 is "this network": 0.0.0.0 reaches this host, so the range is classed with loopback
+  // rather than left to the routable fill.
+  min.load("0.0.0.0");
+  max.load("0.255.255.255");
+  ret->mark(min, max, reinterpret_cast<void *>(action));
   min.load("127.0.0.0");
   max.load("127.255.255.255");
   ret->mark(min, max, reinterpret_cast<void *>(action));
