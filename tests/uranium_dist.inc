@@ -410,6 +410,7 @@ EXTRA_DIST += \
   uranium_tests/headers/replays/cache-test.test.yaml \
   uranium_tests/headers/replays/cached_ims_range.test.yaml \
   uranium_tests/headers/replays/domain-blacklist-30x.test.yaml \
+  uranium_tests/headers/replays/hdrtoken_hash_collision.test.yaml \
   uranium_tests/headers/replays/hopbyhop_connection.test.yaml \
   uranium_tests/headers/replays/hsts.test.yaml \
   uranium_tests/headers/replays/invalid_range_request.test.yaml \
