@@ -1172,6 +1172,7 @@ EXTRA_DIST += \
   uranium_tests/tls/test_tls_partial_blind_tunnel.py \
   uranium_tests/tls/test_tls_resumption_scope.py \
   uranium_tests/tls/test_tls_session_reuse.py \
+  uranium_tests/tls/test_tls_sni_ca_paused_cert_hook.py \
   uranium_tests/tls/test_tls_sni_host_policy.py \
   uranium_tests/tls/test_tls_sni_yaml_reload.py \
   uranium_tests/tls/test_tls_ticket.py \
