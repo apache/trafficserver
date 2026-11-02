@@ -869,6 +869,7 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/url_sig/url_sig.config \
   uranium_tests/pluginTest/url_sig/url_sig.gold \
   uranium_tests/pluginTest/webp_transform/replay/webp_chunked_cap.test.yaml \
+  uranium_tests/pluginTest/webp_transform/replay/webp_transform_degraded_cache_label.test.yaml \
   uranium_tests/pluginTest/webp_transform/replay/webp_transform_invalid_input.test.yaml \
   uranium_tests/pluginTest/webp_transform/test_webp_transform_decode_limit.py \
   uranium_tests/pluginTest/webp_transform/test_webp_transform_max_buffer_size.py \
