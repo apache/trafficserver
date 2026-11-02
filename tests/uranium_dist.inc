@@ -682,6 +682,9 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/lua/header_table.lua \
   uranium_tests/pluginTest/lua/hello.lua \
   uranium_tests/pluginTest/lua/lifecycle_stats.sh \
+  uranium_tests/pluginTest/lua/log_object_destroy.lua \
+  uranium_tests/pluginTest/lua/log_object_destroy_no_creat.lua \
+  uranium_tests/pluginTest/lua/log_object_write.lua \
   uranium_tests/pluginTest/lua/lua_api.test.yaml \
   uranium_tests/pluginTest/lua/lua_fetch_ipv6_cliaddr.test.yaml \
   uranium_tests/pluginTest/lua/lua_set_error_response.test.yaml \
@@ -696,6 +699,8 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/lua/tags.lua \
   uranium_tests/pluginTest/lua/tags.sh \
   uranium_tests/pluginTest/lua/test_lua_fetch_host_inference.py \
+  uranium_tests/pluginTest/lua/test_lua_log_object_destroy.py \
+  uranium_tests/pluginTest/lua/test_lua_log_object_write.py \
   uranium_tests/pluginTest/lua/test_lua_shared_instance_clean.py \
   uranium_tests/pluginTest/lua/verified_addr.lua \
   uranium_tests/pluginTest/lua/watermark.lua \
