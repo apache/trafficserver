@@ -544,6 +544,7 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/cache_range_requests/test_cache_range_requests.py \
   uranium_tests/pluginTest/cache_range_requests/test_cache_range_requests_cache_complete_responses.py \
   uranium_tests/pluginTest/cache_range_requests/test_cache_range_requests_ims.py \
+  uranium_tests/pluginTest/cachekey/capture_prefix_uri_canonical.test.yaml \
   uranium_tests/pluginTest/cert_update/gold/client-cert-after.gold \
   uranium_tests/pluginTest/cert_update/gold/client-cert-pre.gold \
   uranium_tests/pluginTest/cert_update/gold/server-cert-after.gold \
