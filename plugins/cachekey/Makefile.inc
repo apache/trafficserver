@@ -21,3 +21,13 @@ cachekey_cachekey_la_SOURCES = \
   cachekey/configs.cc \
   cachekey/pattern.cc \
   cachekey/plugin.cc
+
+check_PROGRAMS += cachekey/pattern_test
+
+cachekey_pattern_test_CPPFLAGS = $(AM_CPPFLAGS) -I$(srcdir)/cachekey -I$(abs_top_srcdir)/tests/include -DCACHEKEY_UNIT_TEST
+cachekey_pattern_test_SOURCES = \
+  cachekey/unit_tests/pattern_test.cc \
+  cachekey/pattern.cc \
+  cachekey/common.cc
+
+cachekey_pattern_test_LDADD = @LIBPCRE@
