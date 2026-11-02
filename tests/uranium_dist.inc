@@ -999,6 +999,7 @@ EXTRA_DIST += \
   uranium_tests/remap/test_conf_remap_float.py \
   uranium_tests/remap/test_remap_acl.py \
   uranium_tests/remap/test_remap_ip_resolve.py \
+  uranium_tests/remap/test_remap_plugin_argument_limits.py \
   uranium_tests/remap/test_remap_ws.py \
   uranium_tests/runroot/test_runroot.py \
   uranium_tests/runroot/test_runroot_manager.py \
