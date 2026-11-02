@@ -31,3 +31,10 @@ cachekey_pattern_test_SOURCES = \
   cachekey/common.cc
 
 cachekey_pattern_test_LDADD = @LIBPCRE@
+
+check_PROGRAMS += cachekey/canonical_url_test
+
+cachekey_canonical_url_test_CPPFLAGS = $(AM_CPPFLAGS) -I$(srcdir)/cachekey -I$(abs_top_srcdir)/tests/include -DCACHEKEY_UNIT_TEST
+cachekey_canonical_url_test_SOURCES = \
+  cachekey/unit_tests/canonical_url_test.cc \
+  cachekey/common.cc
