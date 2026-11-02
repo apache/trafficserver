@@ -120,15 +120,21 @@ main()
   std::list<string> lines;
   lines.push_back("allowlistCookie AGE");
   lines.push_back("allowlistCookie GRADE");
+  lines.push_back("allowlistHeader X-Request-ID");
   lines.push_back("a b");
   Utils::KeyValueMap kv;
-  Utils::HeaderValueList list;
-  Utils::parseKeyValueConfig(lines, kv, list);
+  Utils::HeaderValueList cookie_allowlist;
+  Utils::HeaderValueList header_allowlist;
+  Utils::parseKeyValueConfig(lines, kv, cookie_allowlist, header_allowlist);
   assert(kv.find("a")->second == "b");
-  assert(list.back() == "GRADE");
-  list.pop_back();
-  assert(list.back() == "AGE");
-  list.pop_back();
+  assert(cookie_allowlist.back() == "GRADE");
+  cookie_allowlist.pop_back();
+  assert(cookie_allowlist.back() == "AGE");
+  cookie_allowlist.pop_back();
+  assert(cookie_allowlist.empty());
+  assert(header_allowlist.back() == "X-Request-ID");
+  header_allowlist.pop_back();
+  assert(header_allowlist.empty());
 
   cout << endl << "All tests passed!" << endl;
   return 0;

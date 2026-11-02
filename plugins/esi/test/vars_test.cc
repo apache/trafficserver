@@ -432,10 +432,12 @@ main()
   {
     cout << endl << "===================== Test 5" << endl;
     Utils::HeaderValueList allowlistCookies;
-    Variables esi_vars("vars_test", &Debug, &Error, allowlistCookies);
+    Utils::HeaderValueList allowlistHeaders{"hDr1", "hdr2", "@intenal-HDR1", "cookie"};
+    Variables esi_vars("vars_test", &Debug, &Error, allowlistCookies, allowlistHeaders);
     esi_vars.populate(HttpHeader("hdr1", -1, "hval1", -1));
     esi_vars.populate(HttpHeader("Hdr2", -1, "hval2", -1));
     esi_vars.populate(HttpHeader("@Intenal-hdr1", -1, "internal-hval1", -1));
+    esi_vars.populate(HttpHeader("Authorization", -1, "Bearer secret", -1));
     esi_vars.populate(HttpHeader("cookie", -1, "x=y", -1));
 
     assert(esi_vars.getValue("HTTP_HEADER{hdr1}") == "hval1");
@@ -443,7 +445,33 @@ main()
     assert(esi_vars.getValue("HTTP_HEADER{Hdr2}") == "hval2");
     assert(esi_vars.getValue("HTTP_HEADER{non-existent}") == "");
     assert(esi_vars.getValue("HTTP_HEADER{@Intenal-hdr1}") == "internal-hval1");
+    assert(esi_vars.getValue("HTTP_HEADER{Authorization}") == "");
     assert(esi_vars.getValue("HTTP_HEADER{cookie}") == "");
+  }
+
+  {
+    cout << endl << "===================== HTTP_HEADER denies all headers by default" << endl;
+    Utils::HeaderValueList allowlistCookies;
+    Variables esi_vars("vars_test", &Debug, &Error, allowlistCookies, {});
+
+    esi_vars.populate(HttpHeader("X-Request-ID", -1, "request-id", -1));
+    esi_vars.populate(HttpHeader("Authorization", -1, "Bearer secret", -1));
+
+    assert(esi_vars.getValue("HTTP_HEADER{X-Request-ID}") == "");
+    assert(esi_vars.getValue("HTTP_HEADER{Authorization}") == "");
+  }
+
+  {
+    cout << endl << "===================== HTTP_HEADER has no wildcard allowlist" << endl;
+    Utils::HeaderValueList allowlistCookies;
+    Utils::HeaderValueList allowlistHeaders{"*"};
+    Variables esi_vars("vars_test", &Debug, &Error, allowlistCookies, allowlistHeaders);
+
+    esi_vars.populate(HttpHeader("X-Request-ID", -1, "request-id", -1));
+    esi_vars.populate(HttpHeader("Authorization", -1, "Bearer secret", -1));
+
+    assert(esi_vars.getValue("HTTP_HEADER{X-Request-ID}") == "");
+    assert(esi_vars.getValue("HTTP_HEADER{Authorization}") == "");
   }
 
   {

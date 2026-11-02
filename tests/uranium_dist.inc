@@ -606,9 +606,12 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/cookie_remap/matrixparams.test.yaml \
   uranium_tests/pluginTest/cppapi/test_cppapi.py \
   uranium_tests/pluginTest/esi/esi_304.test.yaml \
+  uranium_tests/pluginTest/esi/esi_header_allowlist.conf \
+  uranium_tests/pluginTest/esi/esi_header_allowlist.test.yaml \
   uranium_tests/pluginTest/esi/esi_nested_html_comment.test.yaml \
   uranium_tests/pluginTest/esi/esi_nested_html_comment_reject.replay.yaml \
   uranium_tests/pluginTest/esi/esi_nested_include.test.yaml \
+  uranium_tests/pluginTest/esi/esi_ssrf_validate.conf \
   uranium_tests/pluginTest/esi/esi_ssrf_validate.test.yaml \
   uranium_tests/pluginTest/esi/gold/empty_response_body.gold \
   uranium_tests/pluginTest/esi/gold/esi_body.gold \
