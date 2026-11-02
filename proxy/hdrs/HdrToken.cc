@@ -600,8 +600,11 @@ hdrtoken_tokenize(const char *string, int string_len, const char **wks_string_ou
   uint32_t hash = hdrtoken_hash(reinterpret_cast<const unsigned char *>(string), static_cast<unsigned int>(string_len));
   uint32_t slot = hash_to_slot(hash);
 
+  // The byte compare is required: FNV-1a is not collision-free, and a name
+  // sharing a WKS's hash and length would otherwise be mistaken for that header.
   bucket = &(hdrtoken_hash_table[slot]);
-  if ((bucket->wks != nullptr) && (bucket->hash == hash) && (hdrtoken_wks_to_length(bucket->wks) == string_len)) {
+  if ((bucket->wks != nullptr) && (bucket->hash == hash) && (hdrtoken_wks_to_length(bucket->wks) == string_len) &&
+      (strncasecmp(string, bucket->wks, string_len) == 0)) {
     wks_idx = hdrtoken_wks_to_index(bucket->wks);
     if (wks_string_out) {
       *wks_string_out = bucket->wks;

@@ -24,6 +24,9 @@
 #include <cstdio>
 #include <climits>
 #include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
 
 #include "catch.hpp"
 
@@ -32,6 +35,8 @@
 #include "tscore/BaseLogFile.h"
 #include "MIME.h"
 #include "HdrHeap.h"
+#include "HdrToken.h"
+#include "tscore/HashFNV.h"
 
 using namespace std::literals;
 
@@ -85,6 +90,44 @@ TEST_CASE("Mime", "[proxy][mime]")
   }
 
   hdr.destroy();
+}
+
+TEST_CASE("HdrTokenHashCollisionRejected", "[proxy][hdrtoken]")
+{
+  // A WKS lookup confirms the match with a byte compare, not just the FNV hash
+  // and length. This name is chosen to share Transfer-Encoding's hash and
+  // length; it must not be mistaken for the WKS.
+  struct Case {
+    const char *collider;
+    const char *target;
+  };
+  static const std::vector<Case> cases = {
+    {"X-CLASH-ABAZ0E7DR", "Transfer-Encoding"},
+  };
+
+  auto name_hash = [](const char *s, int len) {
+    ATSHash32FNV1a fnv;
+
+    fnv.update(s, len, ATSHash::nocase());
+    fnv.final();
+    return fnv.get();
+  };
+
+  for (auto const &c : cases) {
+    int const collider_len = static_cast<int>(strlen(c.collider));
+    int const target_len   = static_cast<int>(strlen(c.target));
+    CAPTURE(c.collider, c.target);
+
+    // The collision precondition: equal length and equal FNV-1a name hash.
+    REQUIRE(collider_len == target_len);
+    REQUIRE(name_hash(c.collider, collider_len) == name_hash(c.target, target_len));
+
+    int const target_idx = hdrtoken_tokenize(c.target, target_len);
+    REQUIRE(target_idx >= 0);
+
+    CHECK(hdrtoken_tokenize(c.collider, collider_len) == -1);
+    CHECK(hdrtoken_string_to_wks(c.collider, collider_len) == nullptr);
+  }
 }
 
 TEST_CASE("MimeGetHostPortValues", "[proxy][mimeport]")
