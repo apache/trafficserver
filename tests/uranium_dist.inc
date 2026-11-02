@@ -356,7 +356,10 @@ EXTRA_DIST += \
   uranium_tests/h2/trickle_client.py \
   uranium_tests/h2/trickle_server.py \
   uranium_tests/h2/verify_continuation_headers.py \
+  uranium_tests/head/head_override_content_client.py \
+  uranium_tests/head/head_override_content_server.py \
   uranium_tests/head/replay/head-reject-content.test.yaml \
+  uranium_tests/head/test_head_override_content.py \
   uranium_tests/headers/cache_and_error_nobody.gold \
   uranium_tests/headers/cache_and_req_body-hit-stale-206-etag.gold \
   uranium_tests/headers/cache_and_req_body-hit-stale-206.gold \
