@@ -20,4 +20,15 @@ experimental_mp4_mp4_la_SOURCES = \
   experimental/mp4/mp4.cc \
   experimental/mp4/mp4_common.h \
   experimental/mp4/mp4_meta.cc \
-  experimental/mp4/mp4_meta.h
+  experimental/mp4/mp4_meta.h \
+  experimental/mp4/mp4_query.cc \
+  experimental/mp4/mp4_query.h
+
+check_PROGRAMS += experimental/mp4/test_mp4_query
+
+experimental_mp4_test_mp4_query_CPPFLAGS = $(AM_CPPFLAGS) -I$(abs_top_srcdir)/tests/include
+
+experimental_mp4_test_mp4_query_SOURCES = \
+  experimental/mp4/unit_tests/test_mp4_query.cc \
+  experimental/mp4/mp4_query.cc \
+  experimental/mp4/mp4_query.h
