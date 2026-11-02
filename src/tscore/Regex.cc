@@ -129,6 +129,12 @@ Regex::exec(std::string_view const &str) const
 bool
 Regex::exec(std::string_view const &str, int *ovector, int ovecsize) const
 {
+  return this->exec_rc(str, ovector, ovecsize) > 0;
+}
+
+int
+Regex::exec_rc(std::string_view const &str, int *ovector, int ovecsize) const
+{
   int rv;
 
   if (_match_limit > 0) {
@@ -148,7 +154,7 @@ Regex::exec(std::string_view const &str, int *ovector, int ovecsize) const
   } else {
     rv = pcre_exec(regex, regex_extra, str.data(), int(str.size()), 0, 0, ovector, ovecsize);
   }
-  return rv > 0;
+  return rv;
 }
 
 void

@@ -31,6 +31,11 @@
 #include "P_RecCore.h"
 #include "P_RecUtils.h"
 #include "tscore/I_Layout.h"
+#include "tscore/Regex.h"
+
+#include <algorithm>
+#include <array>
+#include <string_view>
 
 // This is needed to manage the size of the librecords record. It can't be static, because it needs to be modified
 // and used (read) from several binaries / modules.
@@ -493,15 +498,43 @@ RecLookupRecord(const char *name, void (*callback)(const RecRecord *, void *), v
   return err;
 }
 
+namespace
+{
+// Backtracking cap for matching one record name: the square of the name's length, held between
+// REGEX_MATCH_LIMIT_FLOOR and REGEX_MATCH_LIMIT. Proving that a pattern with two ambiguous parts
+// does not match a run of L characters costs about L^2/2 steps, so this leaves room for ordinary
+// patterns while keeping each name's cost proportionate. PCRE applies the cap per start position.
+constexpr uint32_t REGEX_MATCH_LIMIT       = 50000;
+constexpr uint32_t REGEX_MATCH_LIMIT_FLOOR = 1024;
+
+uint32_t
+match_limit_for(size_t name_length)
+{
+  if (name_length >= REGEX_MATCH_LIMIT) {
+    return REGEX_MATCH_LIMIT;
+  }
+  return static_cast<uint32_t>(
+    std::clamp<uint64_t>(static_cast<uint64_t>(name_length) * name_length, REGEX_MATCH_LIMIT_FLOOR, REGEX_MATCH_LIMIT));
+}
+} // namespace
+
 RecErrT
 RecLookupMatchingRecords(unsigned rec_type, const char *match, void (*callback)(const RecRecord *, void *), void *data, bool lock)
 {
   int num_records;
-  DFA regex;
+  Regex regex;
+  std::array<int, Regex::DEFAULT_GROUP_COUNT * 3> ovector;
 
-  if (!regex.compile(match, RE_CASE_INSENSITIVE | RE_UNANCHORED)) {
+  if (!regex.compile(match, RE_CASE_INSENSITIVE)) {
     return REC_ERR_FAIL;
   }
+
+  // A bounded match has three outcomes: a match, PCRE_ERROR_NOMATCH, or a code meaning PCRE gave up
+  // without deciding (the match or recursion limit, the JIT stack). A name left undecided is
+  // skipped and counted, and the count is reported once per lookup.
+  unsigned indeterminate = 0;
+  int first_error        = 0;
+  uint32_t first_cap     = 0;
 
   num_records = g_num_records;
   for (int i = 0; i < num_records; i++) {
@@ -511,13 +544,32 @@ RecLookupMatchingRecords(unsigned rec_type, const char *match, void (*callback)(
       continue;
     }
 
-    if (regex.match(r->name) < 0) {
+    std::string_view name{r->name};
+    uint32_t const cap = match_limit_for(name.size());
+
+    regex.set_match_limit(cap);
+    int const rc = regex.exec_rc(name, ovector.data(), ovector.size());
+    if (rc < 0) {
+      if (rc != PCRE_ERROR_NOMATCH) {
+        ++indeterminate;
+        if (first_error == 0) {
+          first_error = rc;
+          first_cap   = cap;
+        }
+      }
       continue;
     }
 
     rec_mutex_acquire(&(r->lock));
     callback(r, data);
     rec_mutex_release(&(r->lock));
+  }
+
+  if (indeterminate > 0) {
+    // The pattern is not echoed; the log should not carry unvalidated input.
+    SiteThrottledWarning("record lookup pattern left %u record name(s) undecided (step cap %u for the first of them, "
+                         "scaled to name length up to %u, first PCRE error: %d); results are incomplete",
+                         indeterminate, first_cap, REGEX_MATCH_LIMIT, first_error);
   }
 
   return REC_ERR_OKAY;

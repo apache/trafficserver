@@ -1260,4 +1260,5 @@ EXTRA_DIST += \
   uranium_tests/traffic_ctl/replay/hostdb_status_filter.replay.yaml \
   uranium_tests/traffic_ctl/show_ssl_multicert/gold/show_json.gold \
   uranium_tests/traffic_ctl/show_ssl_multicert/gold/show_yaml.gold \
+  uranium_tests/traffic_ctl/test_traffic_ctl_config_match_limit.py \
   uranium_tests/url/uri.test.yaml
