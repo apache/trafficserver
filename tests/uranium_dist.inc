@@ -707,6 +707,7 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/money_trace/gold/global-log.gold \
   uranium_tests/pluginTest/money_trace/gold/remap-log.gold \
   uranium_tests/pluginTest/money_trace/money_trace.test.yaml \
+  uranium_tests/pluginTest/mp4/mp4_query_rewrite.test.yaml \
   uranium_tests/pluginTest/multiplexer/replays/multiplexer_copy.replay.yaml \
   uranium_tests/pluginTest/multiplexer/replays/multiplexer_copy_skip_post.replay.yaml \
   uranium_tests/pluginTest/multiplexer/replays/multiplexer_invalid_chunk_copy.replay.yaml \
