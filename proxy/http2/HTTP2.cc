@@ -24,7 +24,10 @@
 #include "HTTP2.h"
 #include "HPACK.h"
 
+#include <algorithm>
+
 #include "tscore/ink_assert.h"
+#include "tscore/ParseRules.h"
 #include "tscpp/util/LocalBuffer.h"
 
 #include "records/P_RecCore.h"
@@ -425,6 +428,15 @@ http2_parse_window_update(IOVec iov, uint32_t &size)
   return true;
 }
 
+static bool
+http2_field_name_is_valid(const MIMEField &field)
+{
+  int len;
+  const char *name = field.name_get(&len);
+
+  return std::all_of(name, name + len, &ParseRules::is_http_field_name);
+}
+
 ParseResult
 http2_convert_header_from_2_to_1_1(HTTPHdr *headers)
 {
@@ -518,9 +530,10 @@ http2_convert_header_from_2_to_1_1(HTTPHdr *headers)
     }
   }
 
-  // Check validity of all names and values
+  // Check validity of all names and values. Names follow the same rule as the
+  // HTTP/1 parser that re-parses the printed request, so both layers agree.
   for (auto &mf : *headers) {
-    if (!mf.name_is_valid(is_control_BIT | is_ws_BIT) || !mf.value_is_valid()) {
+    if (!http2_field_name_is_valid(mf) || !mf.value_is_valid()) {
       return PARSE_RESULT_ERROR;
     }
   }
@@ -729,6 +742,10 @@ http2_decode_header_blocks(HTTPHdr *hdr, const uint8_t *buf_start, const uint32_
     expected_pseudo_header_count = 0;
   }
   for (auto &field : *hdr) {
+    // Trailers are not converted to HTTP/1.1, so this is the only check they get.
+    if (!field.value_is_valid()) {
+      return Http2ErrorCode::HTTP2_ERROR_PROTOCOL_ERROR;
+    }
     value = field.name_get(&len);
     // Pseudo headers must appear before regular headers
     if (len && value[0] == ':') {
@@ -737,6 +754,8 @@ http2_decode_header_blocks(HTTPHdr *hdr, const uint8_t *buf_start, const uint32_
         return Http2ErrorCode::HTTP2_ERROR_PROTOCOL_ERROR;
       }
     } else if (len <= 0) {
+      return Http2ErrorCode::HTTP2_ERROR_PROTOCOL_ERROR;
+    } else if (!http2_field_name_is_valid(field)) {
       return Http2ErrorCode::HTTP2_ERROR_PROTOCOL_ERROR;
     } else {
       if (pseudo_header_count != expected_pseudo_header_count) {

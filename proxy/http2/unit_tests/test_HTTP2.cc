@@ -23,6 +23,9 @@
 
 #include "catch.hpp"
 
+#include <string>
+#include <string_view>
+
 #include "HTTP2.h"
 
 #include "tscpp/util/PostScript.h"
@@ -204,5 +207,160 @@ TEST_CASE("CONTINUATION header_blocks_length overflow guard", "[HTTP2]")
     constexpr uint32_t max_frame_payload = (1u << 24) - 1u;
     CHECK(http2_continuation_length_would_overflow(UINT32_MAX - max_frame_payload + 1u, max_frame_payload));
     CHECK_FALSE(http2_continuation_length_would_overflow(UINT32_MAX - max_frame_payload, max_frame_payload));
+  }
+}
+
+namespace
+{
+std::string
+hpack_literal(std::string_view name, std::string_view value)
+{
+  std::string out;
+
+  out += '\0';
+  out += static_cast<char>(name.size());
+  out += name;
+  out += static_cast<char>(value.size());
+  out += value;
+  return out;
+}
+
+// Mirrors Http2Stream::decode_header_blocks() and send_request() up to, but not including, the HTTP/1 re-parse.
+bool
+is_rejected_before_reparse(std::string_view name, std::string_view value)
+{
+  std::string block = hpack_literal(":method", "GET") + hpack_literal(":scheme", "https") +
+                      hpack_literal(":authority", "example.com") + hpack_literal(":path", "/") + hpack_literal(name, value);
+  HpackHandle handle(HTTP2_HEADER_TABLE_SIZE);
+  HTTPHdr hdr;
+  ts::PostScript hdr_defer([&]() -> void { hdr.destroy(); });
+  bool trailing_header = false;
+
+  hdr.create(HTTP_TYPE_REQUEST);
+  if (http2_decode_header_blocks(&hdr, reinterpret_cast<const uint8_t *>(block.data()), block.size(), nullptr, handle,
+                                 trailing_header, HTTP2_HEADER_TABLE_SIZE, 131072) != Http2ErrorCode::HTTP2_ERROR_NO_ERROR) {
+    return true;
+  }
+  return http2_convert_header_from_2_to_1_1(&hdr) == PARSE_RESULT_ERROR;
+}
+
+// The HTTP/3 path converts without the HTTP/2 decode step, so the conversion must reject on its own.
+bool
+is_rejected_by_conversion(std::string_view name, std::string_view value)
+{
+  HTTPHdr hdr;
+  ts::PostScript hdr_defer([&]() -> void { hdr.destroy(); });
+
+  hdr.create(HTTP_TYPE_REQUEST);
+  http2_init_pseudo_headers(hdr);
+  hdr.value_set(HTTP2_VALUE_METHOD, HTTP2_LEN_METHOD, "GET", 3);
+  hdr.value_set(HTTP2_VALUE_SCHEME, HTTP2_LEN_SCHEME, "https", 5);
+  hdr.value_set(HTTP2_VALUE_AUTHORITY, HTTP2_LEN_AUTHORITY, "example.com", 11);
+  hdr.value_set(HTTP2_VALUE_PATH, HTTP2_LEN_PATH, "/", 1);
+
+  MIMEField *field = hdr.field_create(name.data(), name.size());
+  field->value_set(hdr.m_heap, hdr.m_mime, value.data(), value.size());
+  hdr.field_attach(field);
+
+  return http2_convert_header_from_2_to_1_1(&hdr) == PARSE_RESULT_ERROR;
+}
+
+// Trailers are not converted, so decoding is the only check they get.
+bool
+is_trailer_rejected_before_reparse(std::string_view name, std::string_view value)
+{
+  std::string block = hpack_literal(name, value);
+  HpackHandle handle(HTTP2_HEADER_TABLE_SIZE);
+  HTTPHdr hdr;
+  ts::PostScript hdr_defer([&]() -> void { hdr.destroy(); });
+  bool trailing_header = true;
+
+  hdr.create(HTTP_TYPE_REQUEST);
+  return http2_decode_header_blocks(&hdr, reinterpret_cast<const uint8_t *>(block.data()), block.size(), nullptr, handle,
+                                    trailing_header, HTTP2_HEADER_TABLE_SIZE, 131072) != Http2ErrorCode::HTTP2_ERROR_NO_ERROR;
+}
+} // namespace
+
+TEST_CASE("Malformed HTTP/2 fields are rejected before the HTTP/1 re-parse", "[HTTP2]")
+{
+  url_init();
+  mime_init();
+  http_init();
+  http2_init();
+
+  struct Field {
+    std::string_view name;
+    std::string_view value;
+  };
+
+  SECTION("clean field is accepted")
+  {
+    CHECK_FALSE(is_rejected_before_reparse("x-clean", "v"));
+    CHECK_FALSE(is_rejected_by_conversion("x-clean", "v"));
+  }
+
+  SECTION("colon in name")
+  {
+    constexpr Field fields[] = {
+      {"transfer-encoding:chunked", ""},
+      {"transfer-encoding:", "chunked"},
+      {"host:example.net", ""},
+      {"content-length:99", ""},
+      {"x:bc", "v"},
+    };
+
+    for (auto [name, value] : fields) {
+      CAPTURE(name, value);
+      CHECK(is_rejected_before_reparse(name, value));
+      CHECK(is_rejected_by_conversion(name, value));
+    }
+  }
+
+  SECTION("control or whitespace in name")
+  {
+    constexpr Field fields[] = {
+      {"x\r\ntransfer-encoding", "chunked"}, {"x\ny", "v"}, {"x\ry", "v"}, {std::string_view{"x\0y", 3}, "v"}, {"x y", "v"},
+    };
+
+    for (auto [name, value] : fields) {
+      CAPTURE(name, value);
+      CHECK(is_rejected_before_reparse(name, value));
+      CHECK(is_rejected_by_conversion(name, value));
+    }
+  }
+
+  SECTION("control character in value")
+  {
+    constexpr Field fields[] = {
+      {"x", "a\r\ntransfer-encoding: chunked"},
+      {"x", "a\nb"},
+      {"x", "a\rb"},
+      {"x", std::string_view{"a\0b", 3}},
+    };
+
+    for (auto [name, value] : fields) {
+      CAPTURE(name, value);
+      CHECK(is_rejected_before_reparse(name, value));
+      CHECK(is_rejected_by_conversion(name, value));
+    }
+  }
+
+  SECTION("clean trailer is accepted") { CHECK_FALSE(is_trailer_rejected_before_reparse("x-clean", "v")); }
+
+  SECTION("colon in trailer name") { CHECK(is_trailer_rejected_before_reparse("transfer-encoding:chunked", "")); }
+
+  SECTION("control character in trailer value")
+  {
+    constexpr Field fields[] = {
+      {"x", "a\r\ntransfer-encoding: chunked"},
+      {"x", "a\nb"},
+      {"x", "a\rb"},
+      {"x", std::string_view{"a\0b", 3}},
+    };
+
+    for (auto [name, value] : fields) {
+      CAPTURE(name, value);
+      CHECK(is_trailer_rejected_before_reparse(name, value));
+    }
   }
 }
