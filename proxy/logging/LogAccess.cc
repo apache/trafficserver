@@ -694,6 +694,32 @@ nibble(int nib)
   return nib >= 0xa ? 'a' + (nib - 0xa) : '0' + nib;
 }
 
+int
+escape_hex(char *dest, const char *buf, int len)
+{
+  int escaped_len = 0;
+
+  for (int i = 0; i < len; i++) {
+    auto c = static_cast<unsigned char>(buf[i]);
+
+    if (c < ' ' || c == '"' || c == '\\' || c >= '\x7f') {
+      if (dest) {
+        *dest++ = '\\';
+        *dest++ = 'x';
+        *dest++ = nibble(c >> 4);
+        *dest++ = nibble(c & 0x0f);
+      }
+      escaped_len += 4;
+    } else {
+      if (dest) {
+        *dest++ = c;
+      }
+      escaped_len++;
+    }
+  }
+  return escaped_len;
+}
+
 } // end anonymous namespace
 
 static int
@@ -776,6 +802,43 @@ LogAccess::unmarshal_str_json(char **buf, char *dest, int len, LogSlice *slice)
     return escaped_len;
   }
   return -1;
+}
+
+int
+LogAccess::unmarshal_str_hex(char **buf, char *dest, int len, LogSlice *slice)
+{
+  ink_assert(buf != nullptr);
+  ink_assert(*buf != nullptr);
+  ink_assert(dest != nullptr);
+
+  char *val_buf = *buf;
+  int val_len   = static_cast<int>(::strlen(val_buf));
+  int offset    = 0;
+
+  *buf += LogAccess::strlen(val_buf); // this is how it was stored
+
+  if (slice && slice->m_enable) {
+    val_len = slice->toStrOffset(val_len, &offset);
+    if (val_len <= 0) {
+      return 0;
+    }
+  }
+
+  int escaped_len = escape_hex(nullptr, val_buf + offset, val_len);
+
+  if (escaped_len < len) {
+    escape_hex(dest, val_buf + offset, val_len);
+    return escaped_len;
+  }
+  return -1;
+}
+
+// For fields whose value comes from a peer. LogField::unmarshal picks the
+// escape; called directly, the value is hex escaped.
+int
+LogAccess::unmarshal_str_untrusted(char **buf, char *dest, int len, LogSlice *slice)
+{
+  return unmarshal_str_hex(buf, dest, len, slice);
 }
 
 int
@@ -964,6 +1027,34 @@ LogAccess::unmarshal_http_text_json(char **buf, char *dest, int len, LogSlice *s
   p += res1;
   *p++     = ' ';
   int res2 = unmarshal_str_json(buf, p, len - res1 - 1, slice);
+  if (res2 < 0) {
+    return -1;
+  }
+  p += res2;
+  *p++     = ' ';
+  int res3 = unmarshal_http_version(buf, p, len - res1 - res2 - 2);
+  if (res3 < 0) {
+    return -1;
+  }
+  return res1 + res2 + res3 + 2;
+}
+
+int
+LogAccess::unmarshal_http_text_hex(char **buf, char *dest, int len, LogSlice *slice)
+{
+  ink_assert(buf != nullptr);
+  ink_assert(*buf != nullptr);
+  ink_assert(dest != nullptr);
+
+  char *p = dest;
+
+  int res1 = unmarshal_str_hex(buf, p, len);
+  if (res1 < 0) {
+    return -1;
+  }
+  p += res1;
+  *p++     = ' ';
+  int res2 = unmarshal_str_hex(buf, p, len - res1 - 1, slice);
   if (res2 < 0) {
     return -1;
   }

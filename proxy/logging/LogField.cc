@@ -595,15 +595,28 @@ unsigned
 LogField::unmarshal(char **buf, char *dest, int len, LogEscapeType escape_type)
 {
   if (!m_alias_map) {
-    if (m_unmarshal_func == reinterpret_cast<UnmarshalFunc>(LogAccess::unmarshal_str) ||
-        m_unmarshal_func == reinterpret_cast<UnmarshalFunc>(LogAccess::unmarshal_http_text)) {
-      UnmarshalFuncWithSlice func = reinterpret_cast<UnmarshalFuncWithSlice>(m_unmarshal_func);
-      if (escape_type == LOG_ESCAPE_JSON) {
-        if (m_unmarshal_func == reinterpret_cast<UnmarshalFunc>(LogAccess::unmarshal_str)) {
-          func = reinterpret_cast<UnmarshalFuncWithSlice>(LogAccess::unmarshal_str_json);
-        } else if (m_unmarshal_func == reinterpret_cast<UnmarshalFunc>(LogAccess::unmarshal_http_text)) {
-          func = reinterpret_cast<UnmarshalFuncWithSlice>(LogAccess::unmarshal_http_text_json);
-        }
+    bool const is_str       = m_unmarshal_func == reinterpret_cast<UnmarshalFunc>(LogAccess::unmarshal_str);
+    bool const is_untrusted = m_unmarshal_func == reinterpret_cast<UnmarshalFunc>(LogAccess::unmarshal_str_untrusted);
+    bool const is_http_text = m_unmarshal_func == reinterpret_cast<UnmarshalFunc>(LogAccess::unmarshal_http_text);
+
+    if (is_str || is_untrusted || is_http_text) {
+      // A value supplied by a peer is hex escaped unless the format chooses an escape.
+      if (is_untrusted) {
+        escape_type = LOG_ESCAPE_DEFAULT == escape_type ? LOG_ESCAPE_HEX : escape_type;
+      }
+
+      UnmarshalFuncWithSlice func = nullptr;
+      switch (escape_type) {
+      case LOG_ESCAPE_JSON:
+        func = is_http_text ? &LogAccess::unmarshal_http_text_json : &LogAccess::unmarshal_str_json;
+        break;
+      case LOG_ESCAPE_HEX:
+        func = is_http_text ? &LogAccess::unmarshal_http_text_hex : &LogAccess::unmarshal_str_hex;
+        break;
+      case LOG_ESCAPE_NONE:
+      case LOG_ESCAPE_DEFAULT:
+        func = is_http_text ? &LogAccess::unmarshal_http_text : &LogAccess::unmarshal_str;
+        break;
       }
       return (*func)(buf, dest, len, &m_slice);
     }

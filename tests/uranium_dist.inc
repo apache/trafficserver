@@ -480,11 +480,13 @@ EXTRA_DIST += \
   uranium_tests/logging/test_all_headers.py \
   uranium_tests/logging/test_custom_log.py \
   uranium_tests/logging/test_log_field_json.py \
+  uranium_tests/logging/test_log_field_sni_escape.py \
   uranium_tests/logging/test_log_filenames.py \
   uranium_tests/logging/test_log_pipe.py \
   uranium_tests/logging/test_log_retention.py \
   uranium_tests/logging/test_new_log_flds.py \
   uranium_tests/logging/test_sigusr2.py \
+  uranium_tests/logging/tls_sni_client.py \
   uranium_tests/logging/ts_process_handler.py \
   uranium_tests/logging/verify_milestone_fields.py \
   uranium_tests/next_hop/peer_scenario.py \
