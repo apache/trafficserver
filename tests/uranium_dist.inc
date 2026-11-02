@@ -738,6 +738,7 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/regex_remap/long_query.conf \
   uranium_tests/pluginTest/regex_remap/replay/yts-2819.replay.json \
   uranium_tests/pluginTest/regex_remap/test_regex_remap.py \
+  uranium_tests/pluginTest/regex_remap/test_regex_remap_userinfo.py \
   uranium_tests/pluginTest/regex_revalidate/gold/metrics.gold \
   uranium_tests/pluginTest/regex_revalidate/gold/metrics_miss.gold \
   uranium_tests/pluginTest/regex_revalidate/gold/regex_reval-hit.gold \
