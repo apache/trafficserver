@@ -634,6 +634,7 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/header_rewrite/header_rewrite_cond_cache.test.yaml \
   uranium_tests/pluginTest/header_rewrite/header_rewrite_cond_method.test.yaml \
   uranium_tests/pluginTest/header_rewrite/header_rewrite_l_value.test.yaml \
+  uranium_tests/pluginTest/header_rewrite/header_rewrite_set_redirect_no_reason.test.yaml \
   uranium_tests/pluginTest/header_rewrite/header_rewrite_status.test.yaml \
   uranium_tests/pluginTest/header_rewrite/header_rewrite_url.test.yaml \
   uranium_tests/pluginTest/header_rewrite/orphan_modifiers.conf \
@@ -667,6 +668,7 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/header_rewrite/rules/rule_set_header_after_ssn_txn_count.conf \
   uranium_tests/pluginTest/header_rewrite/rules/run_plugin.conf \
   uranium_tests/pluginTest/header_rewrite/rules/set_redirect.conf \
+  uranium_tests/pluginTest/header_rewrite/rules/set_redirect_no_reason.conf \
   uranium_tests/pluginTest/header_rewrite/rules/set_status_in_if.conf \
   uranium_tests/pluginTest/header_rewrite/test_header_rewrite_session_count.py \
   uranium_tests/pluginTest/lua/client_hook.lua \
