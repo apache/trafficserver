@@ -92,6 +92,19 @@ public:
    */
   bool exec(std::string_view const &str, int *ovector, int ovecsize) const;
 
+  /** Execute the regular expression and return the PCRE result code.
+   *
+   * @param str String to match against.
+   * @param ovector Capture results.
+   * @param ovecsize Number of elements in @a ovector.
+   * @return The @c pcre_exec result: non-negative on a match, @c PCRE_ERROR_NOMATCH if
+   *   @a str does not match, or another negative code if PCRE stopped without deciding,
+   *   such as @c PCRE_ERROR_MATCHLIMIT.
+   *
+   * It is safe to call this method concurrently on the same instance of @a this.
+   */
+  int exec_rc(std::string_view const &str, int *ovector, int ovecsize) const;
+
   /** Cap the PCRE match effort (backtracking) for subsequent @c exec calls.
    *
    * @param limit Maximum number of internal match-function calls; @c 0 (the
