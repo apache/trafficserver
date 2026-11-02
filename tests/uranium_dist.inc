@@ -696,6 +696,7 @@ EXTRA_DIST += \
   uranium_tests/pluginTest/lua/tags.lua \
   uranium_tests/pluginTest/lua/tags.sh \
   uranium_tests/pluginTest/lua/test_lua_fetch_host_inference.py \
+  uranium_tests/pluginTest/lua/test_lua_shared_instance_clean.py \
   uranium_tests/pluginTest/lua/verified_addr.lua \
   uranium_tests/pluginTest/lua/watermark.lua \
   uranium_tests/pluginTest/money_trace/gold/global-log.gold \
