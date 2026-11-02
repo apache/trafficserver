@@ -526,6 +526,7 @@ EXTRA_DIST += \
   uranium_tests/pipeline/test_pipeline.py \
   uranium_tests/pluginTest/CppDelayTransformation/body.gold \
   uranium_tests/pluginTest/CppDelayTransformation/delay_transformation.test.yaml \
+  uranium_tests/pluginTest/authproxy/authproxy_internal_request.test.yaml \
   uranium_tests/pluginTest/cache_range_requests/cache_range_requests_cachekey.test.yaml \
   uranium_tests/pluginTest/cache_range_requests/cache_range_requests_cachekey_global.test.yaml \
   uranium_tests/pluginTest/cache_range_requests/gold/full.stderr.gold \
