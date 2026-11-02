@@ -4963,10 +4963,29 @@ HttpSM::do_cache_lookup_and_read()
   // Changed the lookup_url to c_url which enables even
   // the new redirect url to perform a CACHE_LOOKUP
   URL *c_url;
-  if (t_state.redirect_info.redirect_in_process && !t_state.txn_conf->redirect_use_orig_cache_key) {
+  // Follow the redirect unless configured to keep the original cache key, and fall
+  // back to the current request URL whenever no lookup URL exists: a request that is
+  // not cache-lookupable (for example a POST to a dynamic-looking URL when caching of
+  // such URLs is disabled) never establishes one.
+  if (t_state.cache_info.lookup_url == nullptr ||
+      (t_state.redirect_info.redirect_in_process && !t_state.txn_conf->redirect_use_orig_cache_key)) {
     c_url = t_state.hdr_info.client_request.url_get();
   } else {
     c_url = t_state.cache_info.lookup_url;
+  }
+
+  // cache_info.lookup_url can still be null here. DecideCacheLookup takes the NO_ACTION
+  // path whenever a redirect is in process, so it never establishes one on a redirect
+  // hop, and a request that was not cache-lookupable to begin with never had one.
+  // Later hops under redirect_use_orig_cache_key, and the cache delete and cache write,
+  // address lookup_url, so point it at the URL this lookup used. An existing lookup_url
+  // is kept: whoever set it (DecideCacheLookup, a plugin, or an earlier hop) already
+  // chose what those later lookups, deletes and writes address.
+  if (t_state.cache_info.lookup_url == nullptr) {
+    // Alias, as DecideCacheLookup does with pristine_host_hdr off. c_url is the client
+    // request URL, which redirect_request rewrites in place, so lookup_url names the URL
+    // each later hop looks up.
+    t_state.cache_info.lookup_url = c_url;
   }
 
   SMDebug("http_seq", "Issuing cache lookup for URL %s", c_url->string_get(&t_state.arena));
@@ -4999,6 +5018,13 @@ HttpSM::do_cache_delete_all_alts(Continuation *cont)
 {
   // Do not delete a non-existent object.
   ink_assert(t_state.cache_info.object_read);
+
+  // Without a lookup URL there is no key to delete. Returning is safe because nothing
+  // is pending here, unlike in do_cache_prepare_action.
+  if (t_state.cache_info.lookup_url == nullptr) {
+    SMDebug("http_seq", "Skipping cache delete: no cache lookup URL was recorded");
+    return;
+  }
 
   SMDebug("http_seq", "Issuing cache delete for %s", t_state.cache_info.lookup_url->string_get_ref());
 
@@ -5084,7 +5110,11 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
     s_url->copy(c_url);
   }
 
-  ink_assert(s_url != nullptr && s_url->valid());
+  // An early return here would leave the state machine with nothing pending, since this
+  // function ends by setting pending_action from open_write, and risk a hung transaction.
+  // A release assert turns a null or invalid URL into a diagnosable crash in every build
+  // rather than a bad dereference below.
+  ink_release_assert(s_url != nullptr && s_url->valid());
   SMDebug("http_cache_write", "writing to cache with URL %s", s_url->string_get(&t_state.arena));
 
   HttpCacheKey key;

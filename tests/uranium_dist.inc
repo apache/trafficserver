@@ -963,6 +963,20 @@ EXTRA_DIST += \
   uranium_tests/redirect/gold/redirect_post.gold \
   uranium_tests/redirect/gold/redirect_stale.gold \
   uranium_tests/redirect/redirect_to_same_origin_on_cache.replay.yaml \
+  uranium_tests/redirect/replay/lookup_hops_entry_srv.replay.yaml \
+  uranium_tests/redirect/replay/lookup_hops_mid_srv.replay.yaml \
+  uranium_tests/redirect/replay/lookup_hops_target_srv.replay.yaml \
+  uranium_tests/redirect/replay/lookupnull_entry_srv.replay.yaml \
+  uranium_tests/redirect/replay/lookupnull_probe_client.replay.yaml \
+  uranium_tests/redirect/replay/lookupnull_purge_client.replay.yaml \
+  uranium_tests/redirect/replay/lookupnull_purge_entry_srv.replay.yaml \
+  uranium_tests/redirect/replay/lookupnull_purge_target_srv.replay.yaml \
+  uranium_tests/redirect/replay/lookupnull_purge_warm_client.replay.yaml \
+  uranium_tests/redirect/replay/lookupnull_target_srv.replay.yaml \
+  uranium_tests/redirect/replay/lookupnull_warm_client.replay.yaml \
+  uranium_tests/redirect/replay/redirect_orig_cache_key_null_client.replay.yaml \
+  uranium_tests/redirect/replay/redirect_orig_cache_key_null_srv1.replay.yaml \
+  uranium_tests/redirect/replay/redirect_orig_cache_key_null_srv2.replay.yaml \
   uranium_tests/redirect/replay/redirect_srv1_replay.yaml \
   uranium_tests/redirect/replay/redirect_srv2_replay.yaml \
   uranium_tests/redirect/replay/redirect_srv3_replay.yaml \
@@ -970,6 +984,7 @@ EXTRA_DIST += \
   uranium_tests/redirect/test_number_of_redirects.py \
   uranium_tests/redirect/test_redirect.py \
   uranium_tests/redirect/test_redirect_actions.py \
+  uranium_tests/redirect/test_redirect_null_lookup_url.py \
   uranium_tests/redirect/test_redirect_post.py \
   uranium_tests/redirect/test_redirect_stale.py \
   uranium_tests/redirect/wait_for_log.sh \
