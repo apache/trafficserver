@@ -344,6 +344,12 @@ SSLConfigParams::initialize()
   sk_SSL_COMP_zero(SSL_COMP_get_compression_methods());
 #endif
 
+#if defined(SSL_OP_NO_RX_CERTIFICATE_COMPRESSION) && defined(SSL_OP_NO_TX_CERTIFICATE_COMPRESSION)
+  // OpenSSL negotiates certificate compression with every algorithm it was built with unless told not to.
+  ssl_ctx_options |= SSL_OP_NO_RX_CERTIFICATE_COMPRESSION | SSL_OP_NO_TX_CERTIFICATE_COMPRESSION;
+  ssl_client_ctx_options |= SSL_OP_NO_RX_CERTIFICATE_COMPRESSION | SSL_OP_NO_TX_CERTIFICATE_COMPRESSION;
+#endif
+
 // Enable ephemeral DH parameters for the case where we use a cipher with DH forward security.
 #ifdef SSL_OP_SINGLE_DH_USE
   ssl_ctx_options |= SSL_OP_SINGLE_DH_USE;
