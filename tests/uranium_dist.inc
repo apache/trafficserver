@@ -281,6 +281,7 @@ EXTRA_DIST += \
   uranium_tests/h2/clients/h2_max_active_streams.py \
   uranium_tests/h2/clients/h2_max_settings_per_minute.py \
   uranium_tests/h2/clients/h2_settings_ack_stall.py \
+  uranium_tests/h2/clients/h2_shrinking_window_violation.py \
   uranium_tests/h2/clients/h2empty_data_frame.py \
   uranium_tests/h2/continuation_probe.py \
   uranium_tests/h2/gold/active_timeout.gold \
@@ -347,6 +348,7 @@ EXTRA_DIST += \
   uranium_tests/h2/test_h2spec.py \
   uranium_tests/h2/test_http2.py \
   uranium_tests/h2/test_http2_content_length_validation.py \
+  uranium_tests/h2/test_http2_flow_control.py \
   uranium_tests/h2/test_http2_max_active_streams.py \
   uranium_tests/h2/test_http2_priority.py \
   uranium_tests/h2/test_httpbin.py \
