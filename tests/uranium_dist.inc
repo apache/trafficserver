@@ -1164,6 +1164,7 @@ EXTRA_DIST += \
   uranium_tests/tls/test_tls_hooks_verify.py \
   uranium_tests/tls/test_tls_keepalive.py \
   uranium_tests/tls/test_tls_ocsp.py \
+  uranium_tests/tls/test_tls_ocsp_response_size.py \
   uranium_tests/tls/test_tls_origin_session_reuse.py \
   uranium_tests/tls/test_tls_partial_blind_tunnel.py \
   uranium_tests/tls/test_tls_resumption_scope.py \
