@@ -49,6 +49,24 @@ parse(const std::vector<const char *> &args)
   parsed.ok = parseConfig(args, parsed.config, parsed.error);
   return parsed;
 }
+
+double nextDraw  = 0.0;
+int    drawCount = 0;
+
+double
+fakeDraw()
+{
+  ++drawCount;
+  return nextDraw;
+}
+
+bool
+sampledWith(double samplePercent, double draw)
+{
+  nextDraw  = draw;
+  drawCount = 0;
+  return isSampled(samplePercent, fakeDraw);
+}
 } // namespace
 
 TEST_CASE("Rules without a sample setting multiplex every request", "[multiplexer][config]")
@@ -61,7 +79,7 @@ TEST_CASE("Rules without a sample setting multiplex every request", "[multiplexe
   CHECK(parsed.config.origins == std::vector<std::string>{"host1.example.com", "host2.example.com"});
 }
 
-TEST_CASE("The sample setting accepts a percentage with or without a percent sign", "[multiplexer][config]")
+TEST_CASE("The sample setting accepts whole and fractional percentages, with or without a percent sign", "[multiplexer][config]")
 {
   auto const [text, expected] = GENERATE(table<const char *, double>({
     {"proxy.config.multiplexer.sample=10%",   10.0 },
@@ -101,7 +119,9 @@ TEST_CASE("A malformed sample setting is refused instead of becoming an origin",
 
 TEST_CASE("skip_post_put takes 1 or 0", "[multiplexer][config]")
 {
-  CHECK(parse({"host1.example.com", "proxy.config.multiplexer.skip_post_put=1"}).config.skipPostPut == true);
+  auto const on = parse({"host1.example.com", "proxy.config.multiplexer.skip_post_put=1"});
+  REQUIRE(on.ok);
+  CHECK(on.config.skipPostPut == true);
 
   auto const off = parse({"host1.example.com", "proxy.config.multiplexer.skip_post_put=0"});
   REQUIRE(off.ok);
@@ -113,11 +133,26 @@ TEST_CASE("skip_post_put takes 1 or 0", "[multiplexer][config]")
 
 TEST_CASE("A misspelled multiplexer setting is refused instead of becoming an origin", "[multiplexer][config]")
 {
-  auto const parsed = parse({"host1.example.com", "proxy.config.multiplexer.sampel=10%"});
+  auto const text = GENERATE("proxy.config.multiplexer.sampel=10%", "proxy.config.multiplexer.samplex=10");
+  CAPTURE(text);
+
+  auto const parsed = parse({"host1.example.com", text});
 
   CHECK_FALSE(parsed.ok);
-  CHECK(parsed.error.find("proxy.config.multiplexer.sampel=10%") != std::string::npos);
+  CHECK(parsed.error.find(text) != std::string::npos);
   CHECK(parsed.error.find("unknown setting") != std::string::npos);
+}
+
+TEST_CASE("A setting written without its exact prefix is refused instead of becoming an origin", "[multiplexer][config]")
+{
+  auto const text =
+    GENERATE("sample=10%", "multiplexer.sample=10", "PROXY.CONFIG.MULTIPLEXER.SAMPLE=10", "proxy.config.multiplexor.sample=10");
+  CAPTURE(text);
+
+  auto const parsed = parse({"host1.example.com", text});
+
+  CHECK_FALSE(parsed.ok);
+  CHECK(parsed.error.find(text) != std::string::npos);
 }
 
 TEST_CASE("Settings may appear anywhere among the origins", "[multiplexer][config]")
@@ -131,26 +166,33 @@ TEST_CASE("Settings may appear anywhere among the origins", "[multiplexer][confi
   CHECK(parsed.config.origins == std::vector<std::string>{"host1.example.com", "host2.example.com"});
 }
 
-TEST_CASE("Sampling at 0% never multiplexes", "[multiplexer][sample]")
+TEST_CASE("Sampling at 0% never multiplexes and never draws", "[multiplexer][sample]")
 {
   auto const draw = GENERATE(0.0, 0.5, std::nextafter(1.0, 0.0));
   CAPTURE(draw);
 
-  CHECK_FALSE(isSampled(0.0, draw));
+  CHECK_FALSE(sampledWith(0.0, draw));
+  CHECK(drawCount == 0);
 }
 
-TEST_CASE("Sampling at 100% always multiplexes", "[multiplexer][sample]")
+TEST_CASE("Sampling at 100% always multiplexes and never draws", "[multiplexer][sample]")
 {
-  auto const draw = GENERATE(0.0, 0.5, std::nextafter(1.0, 0.0));
+  auto const draw = GENERATE(0.0, 0.5, 1.0);
   CAPTURE(draw);
 
-  CHECK(isSampled(100.0, draw));
+  CHECK(sampledWith(100.0, draw));
+  CHECK(drawCount == 0);
 }
 
-TEST_CASE("A draw below the sample fraction multiplexes", "[multiplexer][sample]")
+TEST_CASE("Only a draw below the sample fraction multiplexes", "[multiplexer][sample]")
 {
-  CHECK(isSampled(25.0, 0.0));
-  CHECK(isSampled(25.0, 0.2499));
-  CHECK_FALSE(isSampled(25.0, 0.25));
-  CHECK_FALSE(isSampled(25.0, 0.9));
+  CHECK(sampledWith(25.0, 0.0));
+  CHECK(drawCount == 1);
+  CHECK(sampledWith(25.0, 0.2499));
+  CHECK_FALSE(sampledWith(25.0, 0.25));
+  CHECK_FALSE(sampledWith(25.0, 0.9));
+  CHECK(sampledWith(0.5, 0.0049));
+  CHECK_FALSE(sampledWith(0.5, 0.005));
+  CHECK(sampledWith(99.9, 0.998));
+  CHECK_FALSE(sampledWith(99.9, 0.999));
 }

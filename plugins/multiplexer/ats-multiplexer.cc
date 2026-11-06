@@ -87,7 +87,6 @@ TSRemapNewInstance(int argc, char **argv, void **i, char *errbuf, int errbuf_siz
   std::string                        error;
   std::span<const char *const> const args{argv + std::min(argc, 2), argv + argc};
   if (!multiplexer_ns::parseConfig(args, config, error)) {
-    TSError("[" PLUGIN_TAG "] %s", error.c_str());
     snprintf(errbuf, errbuf_size, "[" PLUGIN_TAG "] %s", error.c_str());
     return TS_ERROR;
   }
@@ -188,8 +187,7 @@ TSRemapDoRemap(void *i, TSHttpTxn t, TSRemapRequestInfo * /* r ATS_UNUSED */)
 
   if (instance->origins.empty() || TSHttpTxnIsInternal(t)) {
     Dbg(dbg_ctl, "Skipping transaction %p", t);
-  } else if (instance->samplePercent < 100.0 && !multiplexer_ns::isSampled(instance->samplePercent, ts::Random::drandom())) {
-    // The default rule multiplexes everything, so it never pays for a random draw.
+  } else if (!multiplexer_ns::isSampled(instance->samplePercent, ts::Random::drandom)) {
     Dbg(dbg_ctl, "Skipping transaction %p: not sampled", t);
   } else {
     DoRemap(*instance, t);

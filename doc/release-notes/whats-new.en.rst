@@ -113,6 +113,9 @@ Plugins
 * ``esi``: an ``allowlistHeader`` entry in the handler configuration names a
   request header that ``$(HTTP_HEADER{...})`` may expand. No header is expanded
   without one.
+* ``multiplexer``: a remap rule can copy only a percentage of its requests with
+  ``@pparam=proxy.config.multiplexer.sample=<percent>``. See
+  :ref:`admin-plugins-multiplexer`.
 
 TS API
 ------

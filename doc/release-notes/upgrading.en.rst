@@ -705,6 +705,13 @@ The plugin creates metrics of its own, such as
 ``plugin.stats_over_http.requests`` and ``plugin.stats_over_http.renders``, so
 its output has more metrics than before, in each format.
 
+The :ref:`admin-plugins-multiplexer` plugin treats every ``pparam`` that starts
+with ``proxy.config.multiplexer.`` as a setting, and refuses a host ``pparam``
+that contains ``=``. An unknown setting, a malformed value, or such a host now
+makes :file:`remap.config` fail to load. Earlier versions took any of these as a
+host name and copied every request to it. ``skip_post_put=0`` is now accepted and
+means off.
+
 ClientHello Extension Types
 ---------------------------
 

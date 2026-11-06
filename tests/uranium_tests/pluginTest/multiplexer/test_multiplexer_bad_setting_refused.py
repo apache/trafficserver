@@ -22,10 +22,10 @@ from tools.uranium.services import ATS, ATSFactory
 
 
 def configure_ats(ats_factory: ATSFactory, setting: str) -> ATS:
-    """Configure a multiplexer rule carrying one malformed setting.
+    """Configure a multiplexer rule carrying one malformed or unknown setting.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
-    :param setting: The malformed ``pparam`` under test.
+    :param setting: The malformed or unknown ``pparam`` under test.
     """
 
     ats = ats_factory.create("ts", enable_cache=False)
@@ -34,7 +34,11 @@ def configure_ats(ats_factory: ATSFactory, setting: str) -> ATS:
     ats.remap_config.add_line(
         "map http://origin.server.com http://127.0.0.1:8080 @plugin=multiplexer.so "
         f"@pparam=copy.server.com @pparam={setting}")
-    ats.expect_start_failure(re.escape(f"invalid setting '{setting}'"), 33)
+    # The core's remap error line carries the plugin's reason, which is what an operator reloading the
+    # configuration sees.
+    ats.expect_start_failure(
+        r"failed to add remap rule at .* line 1: failed to create instance for plugin multiplexer\.so: "
+        rf"\[multiplexer\] invalid \w+ '{re.escape(setting)}'", 33)
     return ats
 
 
@@ -44,12 +48,13 @@ def configure_ats(ats_factory: ATSFactory, setting: str) -> ATS:
         "proxy.config.multiplexer.sample=ten",
         "proxy.config.multiplexer.sample=",
         "proxy.config.multiplexer.sampel=10%",
+        "sample=10%",
     ))
 def test_multiplexer_bad_setting_refused(ats_factory: ATSFactory, setting: str) -> None:
-    """A malformed multiplexer setting fails remap loading instead of being taken as an origin.
+    """A malformed or unknown multiplexer setting fails remap loading instead of being taken as an origin.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
-    :param setting: The malformed ``pparam`` under test.
+    :param setting: The malformed or unknown ``pparam`` under test.
     """
     _ats = configure_ats(ats_factory, setting)
 

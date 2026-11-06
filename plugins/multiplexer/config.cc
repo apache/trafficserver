@@ -1,6 +1,6 @@
 /** @file
 
-  Parsing of the multiplexer remap rule arguments.
+  Parsing of the multiplexer remap rule arguments, and the per-request sampling decision.
 
   @section license License
 
@@ -34,7 +34,7 @@ namespace
   constexpr std::string_view SKIP_POST_PUT{"skip_post_put"};
   constexpr std::string_view SAMPLE{"sample"};
 
-  /** Parse a percentage written as digits with at most one decimal point and an optional trailing '%'.
+  /** Parse a percentage from 0 to 100 written as digits with at most one decimal point and an optional trailing '%'.
 
       The character check runs before strtod because strtod also accepts signs, whitespace, exponents, hex, "inf" and "nan", none of
       which an operator means when writing a sample rate.
@@ -66,7 +66,7 @@ namespace
 
   /** Apply one setting, given without its prefix, to @a config.
 
-      @return nullptr on success, otherwise why the setting was rejected.
+      @return @c nullptr on success, otherwise why the setting was rejected.
    */
   const char *
   applySetting(std::string_view setting, Config &config)
@@ -93,6 +93,14 @@ parseConfig(std::span<const char *const> args, Config &config, std::string &erro
 {
   for (std::string_view const arg : args) {
     if (!arg.starts_with(SETTING_PREFIX)) {
+      // No host name contains '=', so an argument with one is a setting written without its exact prefix, such as
+      // "sample=10%" or an upper-case name. Taking it as a host would copy every request to a host that does not exist.
+      if (arg.find('=') != std::string_view::npos) {
+        error = "invalid host '";
+        error.append(arg);
+        error.append("': settings are written proxy.config.multiplexer.<name>=<value>");
+        return false;
+      }
       config.origins.emplace_back(arg);
       continue;
     }
@@ -108,8 +116,14 @@ parseConfig(std::span<const char *const> args, Config &config, std::string &erro
 }
 
 bool
-isSampled(double samplePercent, double draw)
+isSampled(double samplePercent, double (*draw)())
 {
-  return draw * 100.0 < samplePercent;
+  if (samplePercent >= 100.0) {
+    return true;
+  }
+  if (samplePercent <= 0.0) {
+    return false;
+  }
+  return draw() * 100.0 < samplePercent;
 }
 } // namespace multiplexer_ns

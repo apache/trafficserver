@@ -19,6 +19,8 @@
 .. default-domain:: cpp
 .. |Name| replace:: Multiplexer
 
+.. _admin-plugins-multiplexer:
+
 |Name|
 **********
 
@@ -100,19 +102,23 @@ Settings
 ========
 
 Each remap rule can carry these settings as ``pparam`` arguments alongside its hosts. Any ``pparam``
-that starts with ``proxy.config.multiplexer.`` is a setting, never a host, and a setting that is
-not listed here, or whose value is malformed, fails the remap rule at load time. Every other
-``pparam`` is a host.
+that starts with ``proxy.config.multiplexer.`` is a setting, never a host. Every other ``pparam`` is
+a host, and one that contains ``=`` is refused, since that is a setting written without its exact
+prefix. A refused ``pparam``, a setting not listed here, or a malformed value makes
+:file:`remap.config` fail to load: Traffic Server does not start, and a reload keeps the previous
+configuration.
 
 ``proxy.config.multiplexer.skip_post_put=<0|1>``
    When ``1``, POST and PUT requests are not multiplexed. Defaults to ``0``.
 
 ``proxy.config.multiplexer.sample=<percent>``
-   The percentage of requests to multiplex, from ``0`` to ``100``, with an optional trailing ``%``
-   and an optional fractional part (for example ``10%``, ``10`` or ``0.5%``). Defaults to ``100``.
+   The percentage of requests to multiplex, from ``0`` to ``100``: digits with at most one decimal
+   point and an optional trailing ``%`` (for example ``10%``, ``10``, ``0.5%`` or ``.25``). ``0``
+   multiplexes nothing. Defaults to ``100``.
    Each request is chosen at random and independently of others, so the share of requests
    multiplexed matches the percentage over many requests rather than exactly over a few. A request
    that is chosen is copied to every host of the rule, and one that is not is passed through
-   untouched: it gets no ``X-Multiplexer`` header and is not counted in the ``requests``
-   statistic. Sampling only narrows the requests the rule would multiplex: internal requests,
-   chunked request bodies, and POST and PUT with ``skip_post_put=1`` are still never multiplexed.
+   untouched: it gets no ``X-Multiplexer`` header and is not counted in the ``multiplexer.requests``
+   statistic. Sampling only narrows the requests the rule would multiplex: internal requests, POST
+   and PUT requests without a ``Content-Length`` (such as chunked bodies), and POST and PUT with
+   ``skip_post_put=1`` are still never multiplexed.

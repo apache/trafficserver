@@ -1,6 +1,6 @@
 /** @file
 
-  Parsing of the multiplexer remap rule arguments.
+  Parsing of the multiplexer remap rule arguments, and the per-request sampling decision.
 
   @section license License
 
@@ -41,18 +41,25 @@ struct Config {
 
 /** Fill @a config from the rule's @c pparam arguments.
 
-    An argument naming a @c proxy.config.multiplexer. setting configures the rule; any other argument is an origin.
+    An argument that starts with @c proxy.config.multiplexer. is a setting; every other argument is an origin host.
 
-    @return false, with @a error describing the offending argument, when a setting is unknown or its value is malformed. Refusing
-    the rule matters because an unrecognized argument would otherwise be taken as an origin host name and the rule would copy
+    @param[in] args The rule's arguments after its from and to URLs.
+    @param[in,out] config Receives the settings; origins are appended in rule order.
+    @param[out] error On failure, why the rule was refused, naming the offending argument.
+    @return @c true when every argument was accepted, @c false when a setting is unknown, a value is malformed, or an origin
+    contains '='. Refusing the rule keeps a mistyped setting from being taken as a host name, which would leave the rule copying
     every request.
  */
 bool parseConfig(std::span<const char *const> args, Config &config, std::string &error);
 
 /** Decide whether one request is multiplexed.
 
-    @param samplePercent The rule's sample percentage.
-    @param draw A value drawn uniformly from [0, 1).
+    Taking the random source as a function lets a rule at 0% or 100% decide without paying for a draw, and lets tests supply
+    the draw.
+
+    @param[in] samplePercent The rule's sample percentage, from 0 to 100.
+    @param[in] draw Returns a value drawn uniformly from [0, 1). Called at most once.
+    @return @c true when the request is copied, that is when the draw falls below @a samplePercent / 100.
  */
-bool isSampled(double samplePercent, double draw);
+bool isSampled(double samplePercent, double (*draw)());
 } // namespace multiplexer_ns

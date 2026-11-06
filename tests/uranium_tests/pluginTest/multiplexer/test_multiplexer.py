@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from tools.uranium.services import ATS, ATSFactory, DNSServer, ProcessService, ServiceFactory, VerifierServer
-from tools.uranium.services.service_utils import wait_for_metric
+from tools.uranium.services.service_utils import wait_for_file_lines, wait_for_metric
 
 TEST_DIRECTORY = Path(__file__).parent
 
@@ -133,9 +133,9 @@ def configure_client(services: ServiceFactory, *, _ats: ATS, _origin_replay: Pat
 def verify_server_traffic(
     *, _ats: ATS, _http_copy: VerifierServer, _https_copy: VerifierServer, _origin: VerifierServer, _variant: str
 ) -> None:
-    """Check routing coverage beyond Proxy Verifier's field assertions.
+    """Check routing coverage and the multiplexer.requests count beyond Proxy Verifier's field assertions.
 
-    :param _ats: Test-local ats configured by the test.
+    :param _ats: Traffic Server whose multiplexer.requests statistic and debug log are read.
     :param _http_copy: Test-local http copy configured by the test.
     :param _https_copy: Test-local https copy configured by the test.
     :param _origin: Test-local origin configured by the test.
@@ -147,9 +147,11 @@ def verify_server_traffic(
 
     if _variant == "sample-none":
         # The plugin counts a request as multiplexed before ATS forwards it to the origin, so once the
-        # origin has seen the last request the count is final. Without it, the empty copy listeners
-        # below could only mean the copies had not arrived yet.
+        # origin has seen the last request the count is final. Without that zero, empty copy listeners
+        # could just mean the copies had not arrived yet.
         wait_for_metric(_ats, "multiplexer.requests", 0)
+        # All five requests, the chunked POST included, reach the sampling decision before any other skip.
+        wait_for_file_lines(_ats.traffic_out, r"Skipping transaction .*: not sampled", 5)
         assert "X-Multiplexer" not in _origin.output
         assert "uuid:" not in _http_copy.output + _https_copy.output
         return
@@ -186,6 +188,8 @@ def verify_server_traffic(
         assert "uuid: POST" not in http_copy + https_copy
         assert "uuid: PUT" not in http_copy + https_copy
     if _variant == "sample-all":
+        wait_for_file_lines(_ats.traffic_out, r"sample is 100%", 1)
+        # Every request but the chunked POST, which has no Content-Length and is never multiplexed.
         wait_for_metric(_ats, "multiplexer.requests", 4)
 
 
