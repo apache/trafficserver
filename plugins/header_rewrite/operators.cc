@@ -789,12 +789,55 @@ OperatorSkipRemap::exec(const Resources &res) const
 }
 
 // OperatorRMHeader
+void
+OperatorRMHeader::initialize(Parser &p)
+{
+  OperatorHeaders::initialize(p);
+
+  // A field name is a token, which cannot contain '/', so a leading slash can
+  // only mean a pattern. Anything malformed is rejected rather than kept as a
+  // literal name that no header could ever match.
+  if (_header.empty() || _header.front() != '/') {
+    return;
+  }
+  if (_header.size() < 3 || _header.back() != '/') {
+    throw std::runtime_error("rm-header pattern must be a non-empty /regex/: " + _header);
+  }
+
+  std::string            error;
+  int                    erroffset = 0;
+  const std::string_view pattern   = std::string_view{_header}.substr(1, _header.size() - 2);
+
+  // Field names are case-insensitive, so the pattern is too.
+  if (!_name_pattern.emplace().compile(pattern, error, erroffset, RE_CASE_INSENSITIVE)) {
+    throw std::runtime_error("rm-header pattern " + _header + " does not compile: " + error + " at offset " +
+                             std::to_string(erroffset));
+  }
+}
+
 bool
 OperatorRMHeader::exec(const Resources &res) const
 {
   TSMLoc field_loc, tmp;
 
-  if (res.bufp && res.hdr_loc) {
+  if (res.bufp && res.hdr_loc && _name_pattern) {
+    Dbg(pi_dbg_ctl, "OperatorRMHeader::exec() invoked on pattern %s", _header.c_str());
+    field_loc = TSMimeHdrFieldGet(res.bufp, res.hdr_loc, 0);
+    while (field_loc) {
+      // Taken before the destroy, which detaches this field from the header.
+      tmp = TSMimeHdrFieldNext(res.bufp, res.hdr_loc, field_loc);
+
+      int         name_len = 0;
+      const char *name     = TSMimeHdrFieldNameGet(res.bufp, res.hdr_loc, field_loc, &name_len);
+
+      if (name != nullptr && _name_pattern->exec(std::string_view{name, static_cast<size_t>(name_len)})) {
+        Dbg(pi_dbg_ctl, "   Deleting header %.*s", name_len, name);
+        TSMimeHdrFieldDestroy(res.bufp, res.hdr_loc, field_loc);
+      }
+      TSHandleMLocRelease(res.bufp, res.hdr_loc, field_loc);
+      field_loc = tmp;
+    }
+  } else if (res.bufp && res.hdr_loc) {
     Dbg(pi_dbg_ctl, "OperatorRMHeader::exec() invoked on %s", _header.c_str());
     field_loc = TSMimeHdrFieldFind(res.bufp, res.hdr_loc, _header.c_str(), _header.size());
     while (field_loc) {

@@ -528,6 +528,20 @@ test_processing()
   }
 
   {
+    // rm-header recognizes a pattern by its delimiters, so they must reach the
+    // operator as part of the argument.
+    ParserTest p(R"(rm-header /^x-amz-/)");
+
+    CHECK_EQ(p.getTokens().size(), 2UL);
+    CHECK_EQ(p.get_op(), "rm-header");
+    CHECK_EQ(p.get_arg(), "/^x-amz-/");
+    CHECK_EQ(p.get_value(), "");
+    CHECK_EQ(p.is_cond(), false);
+
+    END_TEST();
+  }
+
+  {
     ParserTest p("add-header X-HeaderRewriteApplied true");
 
     CHECK_EQ(p.getTokens().size(), 3UL);

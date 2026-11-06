@@ -1,0 +1,104 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+meta:
+  version: "1.0"
+
+urtest:
+  requires: {plugins: [header_rewrite.so]}
+  description: 'Verify header_rewrite rm-header removes every header whose name matches a regular expression'
+
+  server:
+    name: 'server'
+
+  client:
+    name: 'client'
+
+  ats:
+    name: 'ts'
+
+    copy_to_config_dir:
+      - 'rm_header_regex.conf'
+
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'header_rewrite'
+
+    plugin_config:
+      - 'header_rewrite.so rm_header_regex.conf'
+
+    remap_config:
+      - from: "http://www.example.com/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+
+sessions:
+- transactions:
+
+  #############################################################################
+  # Names matching the pattern are removed in any letter case, duplicates
+  # included, while a name that only contains the family string and an
+  # exact-name rm-header in the same rule both behave as before.
+  #############################################################################
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /rm_header_regex/
+      headers:
+        fields:
+        - [ Host, www.example.com ]
+        - [ X-Internal-Trace, abc ]
+        - [ x-internal-user, bob ]
+        - [ X-Internals-Kept, yes ]
+        - [ X-Client-Kept, yes ]
+        - [ uuid, rm-header-regex ]
+
+    proxy-request:
+      headers:
+        fields:
+        - [ X-Internal-Trace, { as: absent } ]
+        - [ x-internal-user, { as: absent } ]
+        - [ X-Internals-Kept, { value: "yes", as: equal } ]
+        - [ X-Client-Kept, { value: "yes", as: equal } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, "3" ]
+        - [ X-Amz-Request-Id, 4442587FB7D0A2F9 ]
+        - [ x-amz-id-2, vlR7PnpV2Ce81l0PRw6jlUpck7Jo5ZsQjryTjKlc5aLWGVHPZLj5NeC6qMa0emYBDXOo6QBU0Wo= ]
+        - [ X-AMZ-META-COLOR, blue ]
+        - [ x-amz-meta-dup, one ]
+        - [ x-amz-meta-dup, two ]
+        - [ X-Not-Amz-Prefixed, yes ]
+        - [ X-Literal-Remove, yes ]
+        - [ X-Server-Kept, yes ]
+      content:
+        encoding: plain
+        data: xxx
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Amz-Request-Id, { as: absent } ]
+        - [ x-amz-id-2, { as: absent } ]
+        - [ X-AMZ-META-COLOR, { as: absent } ]
+        - [ x-amz-meta-dup, { as: absent } ]
+        - [ X-Not-Amz-Prefixed, { value: "yes", as: equal } ]
+        - [ X-Literal-Remove, { as: absent } ]
+        - [ X-Server-Kept, { value: "yes", as: equal } ]

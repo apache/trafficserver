@@ -24,8 +24,10 @@
 #include <string>
 #include <memory>
 #include <atomic>
+#include <optional>
 
 #include "ts/ts.h"
+#include "tsutil/Regex.h"
 
 #include "operator.h"
 #include "resources.h"
@@ -248,8 +250,15 @@ public:
   OperatorRMHeader(const OperatorRMHeader &) = delete;
   void operator=(const OperatorRMHeader &)   = delete;
 
+  void initialize(Parser &p) override;
+
 protected:
   bool exec(const Resources &res) const override;
+
+private:
+  // Set when the argument is a /regex/, in which case every field whose name
+  // matches is removed and _header is only the pattern as written.
+  std::optional<Regex> _name_pattern;
 };
 
 class OperatorAddHeader : public OperatorHeaders

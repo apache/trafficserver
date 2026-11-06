@@ -1200,8 +1200,27 @@ rm-header
 ::
 
   rm-header <name>
+  rm-header /<regex>/
 
-Removes the header ``<name>``.
+Removes the header ``<name>``, including every duplicate of it.
+
+When the argument is enclosed in slashes, every header whose name matches the
+regular expression is removed instead. This handles open-ended header families,
+such as the ``x-amz-*`` headers an S3 origin adds, without having to list each
+name, so a name the origin introduces later is removed too::
+
+  cond %{SEND_RESPONSE_HDR_HOOK}
+    rm-header /^x-amz-/
+
+Header names are case-insensitive, so the match always ignores case. Like the
+``/regex/`` condition operand the match is unanchored: ``/amz/`` removes any
+header with ``amz`` anywhere in its name, so anchor the pattern with ``^`` when
+you mean a prefix. A pattern that fails to compile, an empty ``//``, or a
+missing closing slash fails the configuration load, because no header name can
+contain ``/`` and such an argument could otherwise never remove anything.
+
+The pattern is tested against every header in the message, while a plain
+``<name>`` is a single lookup, so prefer the plain form for a known name.
 
 rm-cookie
 ~~~~~~~~~

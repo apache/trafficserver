@@ -160,6 +160,8 @@ Plugins
   from a URL
 * header_rewrite: The ``set-body-from`` operator now defers renabling the
   transaction until after the fetch of the URL providing the response body
+* header_rewrite: ``rm-header /regex/`` removes every header whose name
+  matches the regular expression
 * slice: Support unix domain socket paths
 * slice: Add configuration to limit slicing of some objects.
 * access_control: Generate a session cookie when ``exp=0`` appears in a
