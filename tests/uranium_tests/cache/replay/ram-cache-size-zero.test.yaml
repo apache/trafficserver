@@ -47,14 +47,20 @@ urtest:
             size: 256M
 
     metric_checks:
-      # The stripe count proves the cache came up, so the zero below is a
-      # sized RAM cache and not a cache that never initialized.
+      # The stripe count proves the cache came up, so the zeros below come
+      # from RAM cache sizing and not from a cache that never initialized.
       - metric: "proxy.process.cache.volume_0.stripes"
         value: 1
       - metric: "proxy.process.cache.ram_cache.total_bytes"
         value: 0
       - metric: "proxy.process.cache.volume_0.ram_cache.total_bytes"
         value: 0
+
+    log_validation:
+      diags_log:
+        contains:
+          - expression: "RAM cache disabled"
+            description: "An operator reading diags.log can tell the RAM cache is off on purpose."
 
     remap_config:
       - from: "/"

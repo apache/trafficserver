@@ -48,7 +48,6 @@ urtest:
             path: "storage"
             size: "512M"
         volumes:
-          # One 128MB stripe each, so the per-volume metrics are exact.
           - id: 1
             scheme: "http"
             size: "128M"
@@ -58,12 +57,22 @@ urtest:
             size: "128M"
 
     metric_checks:
+      # Volume 2's stripe count proves it came up, so its zero comes from RAM
+      # cache sizing and not from a missing volume.
       - metric: "proxy.process.cache.volume_2.stripes"
         value: 1
       - metric: "proxy.process.cache.volume_1.ram_cache.total_bytes"
         value: 33554432
       - metric: "proxy.process.cache.volume_2.ram_cache.total_bytes"
         value: 0
+      - metric: "proxy.process.cache.ram_cache.total_bytes"
+        value: 33554432
+
+    log_validation:
+      diags_log:
+        contains:
+          - expression: "Volume 2 gets no RAM cache"
+            description: "A volume left without RAM cache is named in diags.log, since the operator may not have meant it."
 
     remap_config:
       - from: "http://volume2.example.com/"

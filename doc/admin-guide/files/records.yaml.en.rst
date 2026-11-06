@@ -3757,13 +3757,16 @@ RAM Cache
    A positive value
       A fixed size, such as **20GB** (21474836480).
 
+   Any other negative value stops |TS| from starting.
+
    This global setting can be overridden on a per-volume basis using the
-   ``ram_cache_size`` parameter in :file:`storage.yaml`. Per-volume
-   allocations are subtracted from the total RAM cache size before
-   distributing the remainder among volumes without explicit settings. A
-   volume left with no share of the remainder gets no RAM cache. If the
-   per-volume allocations add up to more than this setting, |TS| fails to
-   start; with this setting at ``0``, any per-volume allocation does.
+   ``ram_cache_size`` parameter in :file:`storage.yaml`. When this setting
+   is ``0`` or positive, per-volume allocations are subtracted from it and
+   the remainder is shared among volumes without explicit settings. If
+   nothing remains, those volumes get no RAM cache and |TS| logs a warning
+   naming them. If the per-volume allocations add up to more than this
+   setting, |TS| fails to start, so with this setting at ``0`` any positive
+   per-volume ``ram_cache_size`` does.
 
 .. ts:cv:: CONFIG proxy.config.cache.ram_cache_cutoff INT 4194304
 
@@ -3772,8 +3775,9 @@ RAM Cache
    in memory in order to improve performance.
    **4MB** (4194304)
 
-   ``0`` removes the size limit rather than keeping objects out of the RAM
-   cache. To disable the RAM cache, set
+   ``0`` removes the size limit, so objects of any size are kept in the RAM
+   cache. A per-volume ``ram_cache_cutoff`` of ``0`` uses this global setting
+   instead. To disable the RAM cache, set
    :ts:cv:`proxy.config.cache.ram_cache.size` to ``0``.
 
    This global setting can be overridden on a per-volume basis using the

@@ -1583,6 +1583,19 @@ CacheProcessor::cacheInitialized()
               shared_pool, shared_pool / (1024 * 1024));
         }
 
+        // A RAM cache of zero bytes looks like a slow cache, not a configuration, so say so in diags.log.
+        if (cache_config_ram_cache_size == 0) {
+          Note("RAM cache disabled: proxy.config.cache.ram_cache.size is 0");
+        } else if (shared_pool == 0) {
+          for (CacheVol *cp = cp_list.head; cp; cp = cp->link.next) {
+            if (cp->ramcache_enabled && cp->ram_cache_size < 0) {
+              Warning("Volume %d gets no RAM cache: per-volume ram_cache_size allocations use all of "
+                      "proxy.config.cache.ram_cache.size",
+                      cp->vol_number);
+            }
+          }
+        }
+
         http_ram_cache_size = static_cast<int64_t>((static_cast<double>(theCache->cache_size) / total_size) * shared_pool);
 
         Dbg(dbg_ctl_cache_init, "http_ram_cache_size = %" PRId64 " = %" PRId64 "Mb", http_ram_cache_size,
@@ -1639,8 +1652,8 @@ CacheProcessor::cacheInitialized()
                   stripe->cache_vol->vol_number, i, ram_cache_bytes, ram_cache_bytes / (1024 * 1024));
             }
           } else if (cache_config_ram_cache_size == AUTO_SIZE_RAM_CACHE) {
-            // Only -1 auto-sizes. An empty shared pool, whether configured as 0 or used up by the
-            // per-volume allocations, is a limit; auto-sizing it instead can exhaust host memory.
+            // Auto-sizing follows the disk, not host memory, so it is kept for -1 alone. An empty shared
+            // pool, set to 0 or used up by per-volume allocations, is a limit and gets nothing below.
             ram_cache_bytes = stripe->dirlen() * DEFAULT_RAM_CACHE_MULTIPLIER;
           } else {
             // Use shared pool allocation - distribute only among volumes without explicit allocations

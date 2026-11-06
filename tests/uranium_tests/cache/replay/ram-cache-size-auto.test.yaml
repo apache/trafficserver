@@ -17,8 +17,9 @@
 meta:
   version: "1.0"
 
-# A ram_cache.size of -1 is the default and existing configurations rely on it
-# sizing the RAM cache from the disk cache, so it must keep allocating one.
+# -1 is the default and sizes the RAM cache from the disk cache. It is checked
+# beside the 0 case so that disabling the RAM cache for 0 cannot also disable
+# it for the default.
 urtest:
   description: "proxy.config.cache.ram_cache.size -1 sizes the RAM cache automatically"
 
@@ -50,6 +51,12 @@ urtest:
         value: 1
       - metric: "proxy.process.cache.ram_cache.total_bytes"
         value: "[1-9][0-9]*"
+
+    log_validation:
+      diags_log:
+        excludes:
+          - expression: "RAM cache disabled"
+            description: "The default configuration has a RAM cache."
 
     remap_config:
       - from: "/"

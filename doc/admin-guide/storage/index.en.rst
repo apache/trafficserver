@@ -137,7 +137,9 @@ Disabling the RAM Cache
 -----------------------
 
 To disable the RAM cache for every volume, set
-:ts:cv:`proxy.config.cache.ram_cache.size` to ``0``.
+:ts:cv:`proxy.config.cache.ram_cache.size` to ``0`` and remove any
+``ram_cache_size`` from :file:`storage.yaml`. With the global size at ``0``, a
+per-volume allocation stops |TS| from starting.
 
 To disable it for only some volumes, add the directive ``ram_cache: false``
 to those volumes in :file:`storage.yaml`. This may be desirable for volumes
