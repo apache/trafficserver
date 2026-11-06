@@ -60,8 +60,12 @@ namespace
       return false;
     }
     std::string const digits{text};
-    percent = std::strtod(digits.c_str(), nullptr);
-    return percent >= 0.0 && percent <= 100.0;
+    double const      parsed = std::strtod(digits.c_str(), nullptr);
+    if (parsed < 0.0 || parsed > 100.0) {
+      return false;
+    }
+    percent = parsed;
+    return true;
   }
 
   /** Apply one setting, given without its prefix, to @a config.

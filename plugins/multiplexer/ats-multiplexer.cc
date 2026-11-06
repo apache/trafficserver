@@ -91,7 +91,7 @@ TSRemapNewInstance(int argc, char **argv, void **i, char *errbuf, int errbuf_siz
     return TS_ERROR;
   }
 
-  Instance *instance = new Instance{std::move(config.origins), config.skipPostPut, config.samplePercent};
+  Instance *instance = new Instance{std::move(config)};
   Dbg(dbg_ctl, "skipPostPut is %s, sample is %g%%", (instance->skipPostPut ? "true" : "false"), instance->samplePercent);
 
   *i = static_cast<void *>(instance);

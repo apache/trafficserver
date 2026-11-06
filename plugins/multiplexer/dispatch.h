@@ -29,6 +29,7 @@
 #include <ts/ts.h>
 #include <vector>
 
+#include "config.h"
 #include "ts.h"
 
 #ifdef __OPTIMIZE__
@@ -82,11 +83,7 @@ struct Request {
 
 using Requests = std::vector<Request>;
 
-struct Instance {
-  Origins origins;
-  bool    skipPostPut;
-  double  samplePercent;
-};
+using Instance = multiplexer_ns::Config;
 
 extern size_t timeout;
 

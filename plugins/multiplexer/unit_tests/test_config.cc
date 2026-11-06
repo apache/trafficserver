@@ -115,6 +115,8 @@ TEST_CASE("A malformed sample setting is refused instead of becoming an origin",
 
   CHECK_FALSE(parsed.ok);
   CHECK(parsed.error.find(text) != std::string::npos);
+  // A refused value never lands in the config, so every Config the parser fills stays within 0 to 100.
+  CHECK(parsed.config.samplePercent == 100.0);
 }
 
 TEST_CASE("skip_post_put takes 1 or 0", "[multiplexer][config]")
