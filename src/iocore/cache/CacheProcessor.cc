@@ -1638,8 +1638,9 @@ CacheProcessor::cacheInitialized()
               Dbg(dbg_ctl_cache_init, "Volume %d stripe %d using private RAM allocation: %" PRId64 " bytes (%" PRId64 " MB)",
                   stripe->cache_vol->vol_number, i, ram_cache_bytes, ram_cache_bytes / (1024 * 1024));
             }
-          } else if (http_ram_cache_size == 0) {
-            // AUTO_SIZE_RAM_CACHE
+          } else if (cache_config_ram_cache_size == AUTO_SIZE_RAM_CACHE) {
+            // Only -1 auto-sizes. An empty shared pool, whether configured as 0 or used up by the
+            // per-volume allocations, is a limit; auto-sizing it instead can exhaust host memory.
             ram_cache_bytes = stripe->dirlen() * DEFAULT_RAM_CACHE_MULTIPLIER;
           } else {
             // Use shared pool allocation - distribute only among volumes without explicit allocations

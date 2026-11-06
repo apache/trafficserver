@@ -3743,15 +3743,27 @@ RAM Cache
 
 .. ts:cv:: CONFIG proxy.config.cache.ram_cache.size INT -1
 
-   By default the RAM cache size is automatically determined, based on
-   disk cache size; approximately 10 MB of RAM cache per GB of disk cache.
-   Alternatively, it can be set to a fixed value such as
-   **20GB** (21474836480)
+   The total RAM cache size, in bytes, across all cache volumes.
+
+   ``-1``
+      The default. The size is derived from the disk cache: approximately
+      10 MB of RAM cache per GB of disk cache. This scales with the disk, not
+      with the host's memory, so a large disk cache can be given more RAM
+      cache than the host has.
+
+   ``0``
+      Disables the RAM cache.
+
+   A positive value
+      A fixed size, such as **20GB** (21474836480).
 
    This global setting can be overridden on a per-volume basis using the
    ``ram_cache_size`` parameter in :file:`storage.yaml`. Per-volume
    allocations are subtracted from the total RAM cache size before
-   distributing the remainder among volumes without explicit settings.
+   distributing the remainder among volumes without explicit settings. A
+   volume left with no share of the remainder gets no RAM cache. If the
+   per-volume allocations add up to more than this setting, |TS| fails to
+   start; with this setting at ``0``, any per-volume allocation does.
 
 .. ts:cv:: CONFIG proxy.config.cache.ram_cache_cutoff INT 4194304
 
@@ -3759,6 +3771,10 @@ RAM Cache
    This should be set high enough to keep objects accessed frequently
    in memory in order to improve performance.
    **4MB** (4194304)
+
+   ``0`` removes the size limit rather than keeping objects out of the RAM
+   cache. To disable the RAM cache, set
+   :ts:cv:`proxy.config.cache.ram_cache.size` to ``0``.
 
    This global setting can be overridden on a per-volume basis using the
    ``ram_cache_cutoff`` parameter in :file:`storage.yaml`. When set,
