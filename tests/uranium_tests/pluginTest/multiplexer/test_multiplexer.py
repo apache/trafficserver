@@ -109,6 +109,14 @@ def configure_ats(
         f"map https://origin.server.com https://backend.origin.server.com:{_origin.https_port} "
         f"@plugin=multiplexer.so @pparam=nontls.server.com @pparam=tls.server.com{settings.get(_variant, '')}"
     )
+    # A later rule with the opposite sample setting, which no request matches, shows that each rule
+    # keeps its own setting: one shared value would take whichever rule loaded last.
+    opposite = {"sample-all": "0%", "sample-none": "100%"}
+    if _variant in opposite:
+        ats.remap_config.add_line(
+            f"map https://other.server.com https://backend.origin.server.com:{_origin.https_port} "
+            f"@plugin=multiplexer.so @pparam=nontls.server.com @pparam=proxy.config.multiplexer.sample={opposite[_variant]}"
+        )
     ats.remap_config.add_line(f"map http://nontls.server.com http://backend.nontls.server.com:{_http_copy.http_port}")
     ats.remap_config.add_line(f"map http://tls.server.com https://backend.tls.server.com:{_https_copy.https_port}")
     return ats
