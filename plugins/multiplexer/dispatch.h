@@ -85,6 +85,7 @@ using Requests = std::vector<Request>;
 struct Instance {
   Origins origins;
   bool    skipPostPut;
+  double  samplePercent;
 };
 
 extern size_t timeout;

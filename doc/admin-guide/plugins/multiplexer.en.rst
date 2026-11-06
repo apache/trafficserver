@@ -26,7 +26,8 @@
 duplicated and dispatched in parallel) to one or more other hosts.  The headers are copied into the
 new requests as well as request bodies specified via Content-Length. Chunk encoded request bodies
 are not supported for multiplexing, but they will pass through to the non-multiplexed origin.
-Optionally POST and PUT requests can be skipped via ``pparam=proxy.config.multiplexer.skip_post_put=1``.
+Optionally POST and PUT requests can be skipped via ``pparam=proxy.config.multiplexer.skip_post_put=1``,
+and only a percentage of requests can be multiplexed via ``pparam=proxy.config.multiplexer.sample=<percent>``.
 
 Description
 ===========
@@ -79,6 +80,7 @@ Here are some example :file:`remap.config` configuration lines::
 
     map https://www.example.com/c https://www.example.com/ @plugin=multiplexer.so @pparam=host1.example.com @pparam=host2.example.com
     map http://www.example.com/d http://www.example.com/ @plugin=multiplexer.so @pparam=host1.example.com @pparam=host2.example.com @pparam=proxy.config.multiplexer.skip_post_put=1
+    map http://www.example.com/e http://www.example.com/ @plugin=multiplexer.so @pparam=host1.example.com @pparam=proxy.config.multiplexer.sample=10%
 
 #. The first entry will multiplex requests sent to ``http://www.example.com`` with a path of ``/a``
    to ``host1.example.com``. The ``host1.example.com`` remap rule specifies that the multiplexed
@@ -91,3 +93,26 @@ Here are some example :file:`remap.config` configuration lines::
 #. The fourth entry will multiplex requests sent to ``http://www.example.com`` with a path of ``/d``
    to both ``host1.example.com`` and ``host2.example.com``, but POST and PUT requests will
    not be multiplexed.
+#. The fifth entry will multiplex about one in ten requests sent to ``http://www.example.com`` with
+   a path of ``/e`` to ``host1.example.com``.
+
+Settings
+========
+
+Each remap rule can carry these settings as ``pparam`` arguments alongside its hosts. Any ``pparam``
+that starts with ``proxy.config.multiplexer.`` is a setting, never a host, and a setting that is
+not listed here, or whose value is malformed, fails the remap rule at load time. Every other
+``pparam`` is a host.
+
+``proxy.config.multiplexer.skip_post_put=<0|1>``
+   When ``1``, POST and PUT requests are not multiplexed. Defaults to ``0``.
+
+``proxy.config.multiplexer.sample=<percent>``
+   The percentage of requests to multiplex, from ``0`` to ``100``, with an optional trailing ``%``
+   and an optional fractional part (for example ``10%``, ``10`` or ``0.5%``). Defaults to ``100``.
+   Each request is chosen at random and independently of others, so the share of requests
+   multiplexed matches the percentage over many requests rather than exactly over a few. A request
+   that is chosen is copied to every host of the rule, and one that is not is passed through
+   untouched: it gets no ``X-Multiplexer`` header and is not counted in the ``requests``
+   statistic. Sampling only narrows the requests the rule would multiplex: internal requests,
+   chunked request bodies, and POST and PUT with ``skip_post_put=1`` are still never multiplexed.

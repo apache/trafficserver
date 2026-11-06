@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from tools.uranium.services import ATS, ATSFactory, DNSServer, ProcessService, ServiceFactory, VerifierServer
+from tools.uranium.services.service_utils import wait_for_metric
 
 TEST_DIRECTORY = Path(__file__).parent
 
@@ -33,6 +34,8 @@ def select_replays(variant: str) -> tuple[Path, Path]:
         "copy-post-put": ("multiplexer_original.replay.yaml", "multiplexer_copy.replay.yaml"),
         "skip-post-put": ("multiplexer_original_skip_post.replay.yaml", "multiplexer_copy_skip_post.replay.yaml"),
         "invalid-chunk": ("multiplexer_invalid_chunk_original.replay.yaml", "multiplexer_invalid_chunk_copy.replay.yaml"),
+        "sample-all": ("multiplexer_original.replay.yaml", "multiplexer_copy.replay.yaml"),
+        "sample-none": ("multiplexer_original_unsampled.replay.yaml", "multiplexer_copy.replay.yaml"),
     }
     origin, copy = names[variant]
     return TEST_DIRECTORY / "replays" / origin, TEST_DIRECTORY / "replays" / copy
@@ -97,10 +100,14 @@ def configure_ats(
             "proxy.config.dns.resolv_conf": "NULL",
         }
     )
-    skip = " @pparam=proxy.config.multiplexer.skip_post_put=1" if _variant == "skip-post-put" else ""
+    settings = {
+        "skip-post-put": " @pparam=proxy.config.multiplexer.skip_post_put=1",
+        "sample-all": " @pparam=proxy.config.multiplexer.sample=100%",
+        "sample-none": " @pparam=proxy.config.multiplexer.sample=0%",
+    }
     ats.remap_config.add_line(
         f"map https://origin.server.com https://backend.origin.server.com:{_origin.https_port} "
-        f"@plugin=multiplexer.so @pparam=nontls.server.com @pparam=tls.server.com{skip}"
+        f"@plugin=multiplexer.so @pparam=nontls.server.com @pparam=tls.server.com{settings.get(_variant, '')}"
     )
     ats.remap_config.add_line(f"map http://nontls.server.com http://backend.nontls.server.com:{_http_copy.http_port}")
     ats.remap_config.add_line(f"map http://tls.server.com https://backend.tls.server.com:{_https_copy.https_port}")
@@ -124,10 +131,11 @@ def configure_client(services: ServiceFactory, *, _ats: ATS, _origin_replay: Pat
 
 
 def verify_server_traffic(
-    *, _http_copy: VerifierServer, _https_copy: VerifierServer, _origin: VerifierServer, _variant: str
+    *, _ats: ATS, _http_copy: VerifierServer, _https_copy: VerifierServer, _origin: VerifierServer, _variant: str
 ) -> None:
     """Check routing coverage beyond Proxy Verifier's field assertions.
 
+    :param _ats: Test-local ats configured by the test.
     :param _http_copy: Test-local http copy configured by the test.
     :param _https_copy: Test-local https copy configured by the test.
     :param _origin: Test-local origin configured by the test.
@@ -136,6 +144,16 @@ def verify_server_traffic(
 
     final_identifier = "INVALID_CHUNK" if _variant == "invalid-chunk" else "MYCUSTOMMETHOD"
     _origin.wait_for_output(rf"^uuid: {final_identifier}$")
+
+    if _variant == "sample-none":
+        # The plugin counts a request as multiplexed before ATS forwards it to the origin, so once the
+        # origin has seen the last request the count is final. Without it, the empty copy listeners
+        # below could only mean the copies had not arrived yet.
+        wait_for_metric(_ats, "multiplexer.requests", 0)
+        assert "X-Multiplexer" not in _origin.output
+        assert "uuid:" not in _http_copy.output + _https_copy.output
+        return
+
     _http_copy.wait_for_output(rf"^uuid: {final_identifier}$")
     _https_copy.wait_for_output(rf"^uuid: {final_identifier}$")
     origin = _origin.output
@@ -160,16 +178,18 @@ def verify_server_traffic(
     for output in (http_copy, https_copy):
         assert "uuid: GET" in output
         assert "uuid: MYCUSTOMMETHOD" in output
-    if _variant == "copy-post-put":
+    if _variant in ("copy-post-put", "sample-all"):
         for output in (http_copy, https_copy):
             assert "uuid: POST" in output
             assert "uuid: PUT" in output
     else:
         assert "uuid: POST" not in http_copy + https_copy
         assert "uuid: PUT" not in http_copy + https_copy
+    if _variant == "sample-all":
+        wait_for_metric(_ats, "multiplexer.requests", 4)
 
 
-@pytest.mark.parametrize("variant", ("copy-post-put", "skip-post-put", "invalid-chunk"))
+@pytest.mark.parametrize("variant", ("copy-post-put", "skip-post-put", "invalid-chunk", "sample-all", "sample-none"))
 def test_multiplexer(ats_factory: ATSFactory, services: ServiceFactory, variant: str) -> None:
     """The multiplexer plugin copies eligible requests without disrupting the original transaction.
 
@@ -189,4 +209,4 @@ def test_multiplexer(ats_factory: ATSFactory, services: ServiceFactory, variant:
     _https_copy.start()
     _ats.start()
     _client.run()
-    verify_server_traffic(_http_copy=_http_copy, _https_copy=_https_copy, _origin=_origin, _variant=variant)
+    verify_server_traffic(_ats=_ats, _http_copy=_http_copy, _https_copy=_https_copy, _origin=_origin, _variant=variant)
