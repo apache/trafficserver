@@ -32,6 +32,7 @@ urtest:
 
     copy_to_config_dir:
       - 'rm_header_regex.conf'
+      - 'rm_header_regex_remap.conf'
 
     records_config:
       proxy.config.diags.debug.enabled: 1
@@ -43,6 +44,12 @@ urtest:
     remap_config:
       - from: "http://www.example.com/"
         to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+      - from: "http://remap.example.com/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+        plugins:
+          - name: "header_rewrite.so"
+            args:
+              - "rm_header_regex_remap.conf"
 
 sessions:
 - transactions:
@@ -160,3 +167,47 @@ sessions:
         - [ x-amz-meta-18, { as: absent } ]
         - [ x-amz-meta-19, { as: absent } ]
         - [ x-amz-meta-20, { as: absent } ]
+
+  #############################################################################
+  # A pattern in a remap rule's header_rewrite configuration removes matching
+  # names from the client request at the remap hook and from the response.
+  #############################################################################
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /rm_header_regex_remap/
+      headers:
+        fields:
+        - [ Host, remap.example.com ]
+        - [ X-Remap-Internal-Trace, abc ]
+        - [ x-remap-internal-USER, bob ]
+        - [ X-Remap-Kept, yes ]
+        - [ uuid, rm-header-regex-remap ]
+
+    proxy-request:
+      headers:
+        fields:
+        - [ X-Remap-Internal-Trace, { as: absent } ]
+        - [ x-remap-internal-USER, { as: absent } ]
+        - [ X-Remap-Kept, { value: "yes", as: equal } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, "3" ]
+        - [ X-Goog-Generation, "1700000000000000" ]
+        - [ x-goog-hash, crc32c=abc ]
+        - [ X-Remap-Server-Kept, yes ]
+      content:
+        encoding: plain
+        data: xxx
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Goog-Generation, { as: absent } ]
+        - [ x-goog-hash, { as: absent } ]
+        - [ X-Remap-Server-Kept, { value: "yes", as: equal } ]
