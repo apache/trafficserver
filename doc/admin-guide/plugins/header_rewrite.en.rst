@@ -1205,22 +1205,35 @@ rm-header
 Removes the header ``<name>``, including every duplicate of it.
 
 When the argument is enclosed in slashes, every header whose name matches the
-regular expression is removed instead. This handles open-ended header families,
-such as the ``x-amz-*`` headers an S3 origin adds, without having to list each
-name, so a name the origin introduces later is removed too::
+regular expression is removed instead. Use this for an open-ended header
+family, such as the ``x-amz-*`` headers an S3 origin adds: there is no list of
+names to keep current, and a name the origin adds later is removed too::
 
   cond %{SEND_RESPONSE_HDR_HOOK}
     rm-header /^x-amz-/
 
-Header names are case-insensitive, so the match always ignores case. Like the
-``/regex/`` condition operand the match is unanchored: ``/amz/`` removes any
-header with ``amz`` anywhere in its name, so anchor the pattern with ``^`` when
-you mean a prefix. A pattern that fails to compile, an empty ``//``, or a
-missing closing slash fails the configuration load, because no header name can
-contain ``/`` and such an argument could otherwise never remove anything.
+Header names are case-insensitive, so the pattern ignores case without
+``(?i)`` or ``[NOCASE]``. Like the ``/regex/`` operand (see
+`Condition Operands`_), the match is unanchored: ``/amz/`` removes any header
+with ``amz`` anywhere in its name, so anchor the pattern with ``^`` when you
+mean a prefix. Write the pattern without quotes, since inside quotes a
+backslash is consumed before the pattern is compiled and ``\.`` becomes ``.``.
+
+An argument that starts with ``/`` is always read as a pattern, since a header
+name cannot contain ``/``. An error is logged and the rule configuration is
+rejected if the pattern is empty (``//``), has no closing slash, does not
+compile, matches the empty string (and so every header, as ``/x-amz-|/``
+would), or is followed by anything other than modifiers, or if it is given the
+``[I]`` modifier. In :file:`remap.config` that stops |TS| from starting, or
+fails the reload. In :file:`plugin.config` |TS| still starts, but the rules
+in that file do not all load, so check :file:`diags.log` after a change.
 
 The pattern is tested against every header in the message, while a plain
-``<name>`` is a single lookup, so prefer the plain form for a known name.
+``<name>`` is a single lookup, so prefer the plain form for a known name. A
+header whose name cannot be matched within the regular expression engine's
+backtracking limit is removed, so a pattern that backtracks heavily fails
+closed rather than letting a header through. ``hrw4u`` has no way to
+write the pattern form yet.
 
 rm-cookie
 ~~~~~~~~~

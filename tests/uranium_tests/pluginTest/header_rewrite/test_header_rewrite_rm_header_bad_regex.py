@@ -18,23 +18,27 @@ import pytest
 
 from tools.uranium.services import ATSFactory
 
-# Each of these would otherwise be read as a literal header name that no real
-# header can carry, so the rule would load and silently never remove anything.
+# Each argument starts with '/', so it is read as a pattern, and each is one an
+# operator could plausibly write by mistake. Loading any of them would leave a
+# rule that removes nothing, removes every header, or ignores part of what was
+# written, so each must be rejected with the reason that applies to it.
 BAD_PATTERNS = {
-    "unbalanced": "/(x-amz-/",
-    "empty": "//",
-    "unterminated": "/^x-amz-",
+    "unbalanced": ("/(x-amz-/", "does not compile"),
+    "empty": ("//", "must be a non-empty /regex/"),
+    "unterminated": ("/^x-amz-", "must be a non-empty /regex/"),
+    "matches-every-name": ("/x-amz-|/", "matches every header name"),
+    "trailing-flags": ("/^x-amz-/i", "takes nothing after the pattern"),
+    "inverted": ("/^x-amz-/ [I]", r"does not support \[I\]"),
 }
 
-BAD_PATTERN_ERROR_MARKER = "failed to initialize operator rm-header"
 
-
-@pytest.mark.parametrize("pattern", BAD_PATTERNS.values(), ids=BAD_PATTERNS.keys())
-def test_header_rewrite_rm_header_bad_regex(ats_factory: ATSFactory, pattern: str) -> None:
-    """A malformed rm-header pattern fails the configuration load.
+@pytest.mark.parametrize(("pattern", "reason"), BAD_PATTERNS.values(), ids=BAD_PATTERNS.keys())
+def test_header_rewrite_rm_header_bad_regex(ats_factory: ATSFactory, pattern: str, reason: str) -> None:
+    """A malformed rm-header pattern in a remap rule stops Traffic Server from starting.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
-    :param pattern: The malformed rm-header argument.
+    :param pattern: The malformed rm-header argument, with any modifiers.
+    :param reason: Regular expression for the error that names why it is rejected.
     """
 
     ats = ats_factory.create("ts", enable_cache=False)
@@ -43,6 +47,5 @@ def test_header_rewrite_rm_header_bad_regex(ats_factory: ATSFactory, pattern: st
     ats.write_config_file("bad_regex.conf", f"cond %{{SEND_RESPONSE_HDR_HOOK}}\n  rm-header {pattern}\n")
     ats.remap_config.add_line("map http://bad.example.com/ http://127.0.0.1/ "
                               "@plugin=header_rewrite.so @pparam=bad_regex.conf")
-    ats.expect_start_failure(BAD_PATTERN_ERROR_MARKER)
+    ats.expect_start_failure(f"failed to initialize operator rm-header: .*{reason}")
     ats.start()
-    assert BAD_PATTERN_ERROR_MARKER in ats.diags_log.read_text(errors="replace")

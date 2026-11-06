@@ -256,8 +256,9 @@ protected:
   bool exec(const Resources &res) const override;
 
 private:
-  // Set when the argument is a /regex/, in which case every field whose name
-  // matches is removed and _header is only the pattern as written.
+  // Engaged when the argument is a /regex/: every field whose name matches is
+  // removed, and _header keeps the argument as written, slashes included, for
+  // log and error messages.
   std::optional<Regex> _name_pattern;
 };
 

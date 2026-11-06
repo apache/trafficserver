@@ -795,13 +795,20 @@ OperatorRMHeader::initialize(Parser &p)
   OperatorHeaders::initialize(p);
 
   // A field name is a token, which cannot contain '/', so a leading slash can
-  // only mean a pattern. Anything malformed is rejected rather than kept as a
-  // literal name that no header could ever match.
+  // only mean a pattern. Each check below rejects a pattern rule that would
+  // otherwise load but remove nothing, remove every header, or ignore part of
+  // what the operator wrote.
   if (_header.empty() || _header.front() != '/') {
     return;
   }
   if (_header.size() < 3 || _header.back() != '/') {
     throw std::runtime_error("rm-header pattern must be a non-empty /regex/: " + _header);
+  }
+  if (!p.get_value().empty()) {
+    throw std::runtime_error("rm-header takes nothing after the pattern " + _header + ": " + p.get_value());
+  }
+  if (get_oper_modifiers() & OPER_INV) {
+    throw std::runtime_error("rm-header does not support [I]");
   }
 
   std::string            error;
@@ -813,6 +820,12 @@ OperatorRMHeader::initialize(Parser &p)
     throw std::runtime_error("rm-header pattern " + _header + " does not compile: " + error + " at offset " +
                              std::to_string(erroffset));
   }
+  // A pattern that matches the empty string matches every name, Host and the
+  // framing headers included, which is almost certainly a typo such as a
+  // trailing '|'.
+  if (_name_pattern->exec(std::string_view{""})) {
+    throw std::runtime_error("rm-header pattern " + _header + " matches every header name");
+  }
 }
 
 bool
@@ -822,16 +835,25 @@ OperatorRMHeader::exec(const Resources &res) const
 
   if (res.bufp && res.hdr_loc && _name_pattern) {
     Dbg(pi_dbg_ctl, "OperatorRMHeader::exec() invoked on pattern %s", _header.c_str());
+    RegexMatches matches;
+
     field_loc = TSMimeHdrFieldGet(res.bufp, res.hdr_loc, 0);
     while (field_loc) {
-      // Taken before the destroy, which detaches this field from the header.
+      // Must come before the destroy: TSMimeHdrFieldNext steps from this
+      // field's slot to the next live one, so once this slot is deleted it
+      // would skip the field right after it.
       tmp = TSMimeHdrFieldNext(res.bufp, res.hdr_loc, field_loc);
 
       int         name_len = 0;
       const char *name     = TSMimeHdrFieldNameGet(res.bufp, res.hdr_loc, field_loc, &name_len);
+      const int   rc       = _name_pattern->exec(std::string_view{name, static_cast<size_t>(name_len)}, matches);
 
-      if (name != nullptr && _name_pattern->exec(std::string_view{name, static_cast<size_t>(name_len)})) {
-        Dbg(pi_dbg_ctl, "   Deleting header %.*s", name_len, name);
+      // A match error, such as hitting the backtracking limit, removes the
+      // field: the rule exists to keep these headers out, and a client
+      // choosing the name must not be able to slip one past it. It is not
+      // logged as an error because the same client could then flood the log.
+      if (rc != RE_ERROR_NOMATCH) {
+        Dbg(pi_dbg_ctl, "   Deleting header %.*s (match result %d)", name_len, name, rc);
         TSMimeHdrFieldDestroy(res.bufp, res.hdr_loc, field_loc);
       }
       TSHandleMLocRelease(res.bufp, res.hdr_loc, field_loc);
