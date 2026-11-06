@@ -815,17 +815,23 @@ OperatorRMHeader::initialize(Parser &p)
   int                    erroffset = 0;
   const std::string_view pattern   = std::string_view{_header}.substr(1, _header.size() - 2);
 
+  Regex name_pattern;
+
   // Field names are case-insensitive, so the pattern is too.
-  if (!_name_pattern.emplace().compile(pattern, error, erroffset, RE_CASE_INSENSITIVE)) {
+  if (!name_pattern.compile(pattern, error, erroffset, RE_CASE_INSENSITIVE)) {
     throw std::runtime_error("rm-header pattern " + _header + " does not compile: " + error + " at offset " +
                              std::to_string(erroffset));
   }
   // A pattern that matches the empty string matches every name, Host and the
   // framing headers included, which is almost certainly a typo such as a
   // trailing '|'.
-  if (_name_pattern->exec(std::string_view{""})) {
+  if (name_pattern.exec(std::string_view{""})) {
     throw std::runtime_error("rm-header pattern " + _header + " matches every header name");
   }
+  // Engaged only once every check has passed, because exec treats any result
+  // other than a clean miss as a match, and an uncompiled Regex would then
+  // remove every field.
+  _name_pattern.emplace(std::move(name_pattern));
 }
 
 bool
@@ -833,7 +839,11 @@ OperatorRMHeader::exec(const Resources &res) const
 {
   TSMLoc field_loc, tmp;
 
-  if (res.bufp && res.hdr_loc && _name_pattern) {
+  if (!res.bufp || !res.hdr_loc) {
+    return true;
+  }
+
+  if (_name_pattern) {
     Dbg(pi_dbg_ctl, "OperatorRMHeader::exec() invoked on pattern %s", _header.c_str());
     RegexMatches matches;
 
@@ -859,7 +869,7 @@ OperatorRMHeader::exec(const Resources &res) const
       TSHandleMLocRelease(res.bufp, res.hdr_loc, field_loc);
       field_loc = tmp;
     }
-  } else if (res.bufp && res.hdr_loc) {
+  } else {
     Dbg(pi_dbg_ctl, "OperatorRMHeader::exec() invoked on %s", _header.c_str());
     field_loc = TSMimeHdrFieldFind(res.bufp, res.hdr_loc, _header.c_str(), _header.size());
     while (field_loc) {
