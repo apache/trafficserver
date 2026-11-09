@@ -179,6 +179,11 @@ private:
   // Set once a header decode failure has closed the connection. A decoder that has already failed returns the failure
   // from decode() and also reports it asynchronously, and only the first report should act.
   bool _header_decode_failed = false;
+
+  // Set when the request header block finished decoding after its frame was
+  // consumed, so the next READ_READY must signal the reader even though it
+  // finds no new bytes on the stream.
+  bool _header_decoded_unsignaled = false;
 };
 
 /**
