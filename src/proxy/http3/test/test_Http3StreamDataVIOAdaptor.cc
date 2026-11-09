@@ -104,3 +104,37 @@ TEST_CASE("Http3StreamDataVIOAdaptor delivers a multi-frame body intact", "[http
     free_MIOBuffer(fb);
   }
 }
+
+TEST_CASE("Http3StreamDataVIOAdaptor ends a read armed after the body was delivered", "[http3]")
+{
+  // HttpSM can arm its request body tunnel's read only after the stream's FIN
+  // was handled. That read gets no more bytes and must still complete.
+  constexpr uint8_t body_bytes = 10;
+
+  MIOBuffer      *sink_buffer = new_MIOBuffer(BUFFER_SIZE_INDEX_4K);
+  IOBufferReader *sink_reader = sink_buffer->alloc_reader();
+  VIO             sink_vio;
+  sink_vio.mutex = new_ProxyMutex();
+  sink_vio.set_writer(sink_buffer);
+
+  MIOBuffer *frame_buffer = new_MIOBuffer(BUFFER_SIZE_INDEX_4K);
+  {
+    Http3StreamDataVIOAdaptor adaptor(&sink_vio);
+    adaptor.handle_frame(make_data_frame(frame_buffer, body_bytes, 'A'));
+    adaptor.finalize();
+    CHECK(sink_vio.nbytes == body_bytes);
+    sink_reader->consume(sink_reader->read_avail());
+
+    // Re-arm the sink as a new read of unknown length.
+    sink_vio.nbytes = INT64_MAX;
+    sink_vio.ndone  = 0;
+
+    adaptor.finalize();
+    CHECK(sink_vio.nbytes == 0);
+    CHECK(sink_vio.ntodo() == 0);
+    CHECK(sink_reader->read_avail() == 0);
+  }
+
+  free_MIOBuffer(frame_buffer);
+  free_MIOBuffer(sink_buffer);
+}

@@ -63,11 +63,14 @@ Http3StreamDataVIOAdaptor::handle_frame(std::shared_ptr<const Http3Frame> frame,
 void
 Http3StreamDataVIOAdaptor::finalize()
 {
+  SCOPED_MUTEX_LOCK(lock, this->_sink_vio->mutex, this_ethread());
   if (this->_finalized) {
+    // The body was already delivered. A read armed on the sink since then, such as HttpSM's request body tunnel,
+    // still has to end, or it would wait for bytes that can no longer arrive.
+    this->_sink_vio->nbytes = this->_sink_vio->ndone;
     return;
   }
 
-  SCOPED_MUTEX_LOCK(lock, this->_sink_vio->mutex, this_ethread());
   MIOBuffer *writer    = this->_sink_vio->get_writer();
   int64_t    delivered = writer->write(this->_reader, this->_reader->read_avail());
   this->_reader->consume(delivered);
