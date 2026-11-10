@@ -106,6 +106,24 @@ Cache key structure and related plugin parameters
 * If any of the "Prefix" related plugin parameters are used together in the plugin configuration they are added to the `cache key` in the order shown in the diagram.
 * ``--remove-prefix=<true|false|yes|no|0|1`` (default: false) - if specified the prefix elements (host, port) are not processed nor appended to the `cache key`. All prefix related plugin parameters are ignored if this parameter is ``true``, ``yes`` or ``1``.
 * ``--canonical-prefix=true|false|yes|no|0|1`` (default: false) - impacts the input of regex operation when ``--capture-prefix`` is used and the default value if no prefix parameters are used (see the table above).
+* The host in the default prefix (``/host/port`` or ``scheme://host:port``) and in the ``scheme://host:port`` input to ``--capture-prefix`` is percent-encoded with the same escape table used for the other `cache key` elements. Strings captured by ``--capture-prefix-uri`` are percent-encoded the same way when ``--canonical-prefix`` is enabled.
+
+.. note::
+
+   The prefix encoding above changes the `cache key` for some requests compared to
+   earlier 9.2.x releases, so objects cached under the previous key are not found
+   after upgrading and are fetched again:
+
+   * Hosts that contain characters from the escape table, for example IPv6 literal
+     hosts (``[`` and ``]``), ``%`` or ``~``, in the default prefix or in the
+     ``--canonical-prefix`` input. Ordinary DNS names and IPv4 addresses are unchanged.
+   * ``--capture-prefix-uri`` together with ``--canonical-prefix``, when the captured
+     string contains characters from the escape table, for example ``%``, ``~``, ``,``
+     or a space in a captured path or query.
+
+   With an IPv6 literal host and ``--canonical-prefix``, the `cache key` as printed,
+   for example by the xdebug ``X-Cache-Key`` header, is cut short by the bytes the
+   encoding adds. Requests for different URLs still use different cache objects.
 
 
 "User-Agent" section
