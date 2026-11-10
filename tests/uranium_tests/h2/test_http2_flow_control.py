@@ -170,7 +170,8 @@ def shrinking_window_configure_ats(ats_factory: ATSFactory, *, _server: OriginSe
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.debug.tags": "http2",
             "proxy.config.http2.initial_window_size_in": 32768,
-        })
+        }
+    )
     ats.remap_config.add_line(f"map / http://127.0.0.1:{_server.port}")
     return ats
 

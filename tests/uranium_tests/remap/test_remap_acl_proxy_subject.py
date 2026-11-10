@@ -51,21 +51,17 @@ def test_remap_acl_proxy_subject(
 
     origin = services.origin("origin")
     origin.add_response(
-        {
-            "headers": f"GET /proxy_protocol HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n",
-            "body": ""
-        },
-        {
-            "headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-            "body": "ok"
-        },
+        {"headers": f"GET /proxy_protocol HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n", "body": ""},
+        {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "body": "ok"},
     )
 
     ats = ats_factory.create("ts", enable_cache=False, enable_proxy_protocol=True)
-    ats.records.update({
-        "proxy.config.acl.subjects": subjects,
-        "proxy.config.http.proxy_protocol_allowlist": "127.0.0.1",
-    })
+    ats.records.update(
+        {
+            "proxy.config.acl.subjects": subjects,
+            "proxy.config.http.proxy_protocol_allowlist": "127.0.0.1",
+        }
+    )
     ats.remap_config.add_line(f"map http://{HOST}/ http://127.0.0.1:{origin.port}/ @action=allow @src_ip=10.0.0.0/8")
 
     arguments: list[str | Path] = [

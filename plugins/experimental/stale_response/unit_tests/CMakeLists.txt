@@ -15,9 +15,8 @@
 #
 #######################
 
-add_executable(
-  test_stale_response test_DirectiveParser.cc test_BodyData.cc test_NumberToString.cc
-                      ${PROJECT_SOURCE_DIR}/DirectiveParser.cc ${PROJECT_SOURCE_DIR}/NumberToString.cc
+add_executable(test_stale_response test_DirectiveParser.cc test_BodyData.cc test_NumberToString.cc
+               ${PROJECT_SOURCE_DIR}/DirectiveParser.cc ${PROJECT_SOURCE_DIR}/NumberToString.cc
 )
 
 target_include_directories(test_stale_response PRIVATE "${PROJECT_SOURCE_DIR}")

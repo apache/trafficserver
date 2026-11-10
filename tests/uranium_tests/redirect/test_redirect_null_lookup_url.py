@@ -30,7 +30,16 @@ import time
 import pytest
 
 from tools.uranium.services import (
-    ATS, ATSFactory, CommandResult, Curl, DNSServer, ProceduralContext, ServiceFactory, VerifierServer, wait_for_file_lines)
+    ATS,
+    ATSFactory,
+    CommandResult,
+    Curl,
+    DNSServer,
+    ProceduralContext,
+    ServiceFactory,
+    VerifierServer,
+    wait_for_file_lines,
+)
 
 TEST_DIRECTORY = Path(__file__).parent
 # Large enough that the request body arrives in more than one read.
@@ -91,22 +100,21 @@ def configure_ats(ats_factory: ATSFactory, *, _dns: DNSServer, _orig_cache_key: 
             "proxy.config.http.post_copy_size": 1048576,
             "proxy.config.http.cache.try_compat_key_read": _compat_key_read,
             "proxy.config.log.max_secs_per_buffer": 1,
-        })
+        }
+    )
     ats.set_logging_yaml(
         {
-            "logging":
-                {
-                    "formats": [{
+            "logging": {
+                "formats": [
+                    {
                         "name": "lookup_url",
                         "format": "uuid=%<{uuid}cqh> cluc=%<cluc>",
-                    }],
-                    "logs": [{
-                        "filename": "lookup_url",
-                        "format": "lookup_url",
-                        "mode": "ascii"
-                    }],
-                }
-        })
+                    }
+                ],
+                "logs": [{"filename": "lookup_url", "format": "lookup_url", "mode": "ascii"}],
+            }
+        }
+    )
     return ats
 
 
@@ -123,8 +131,9 @@ def assert_no_crash(ats: ATS) -> str:
     return output
 
 
-def configure_cache_delete_origins(context: ProceduralContext, services: ServiceFactory, *, _entry: str,
-                                   _target: str) -> tuple[VerifierServer, VerifierServer]:
+def configure_cache_delete_origins(
+    context: ProceduralContext, services: ServiceFactory, *, _entry: str, _target: str
+) -> tuple[VerifierServer, VerifierServer]:
     """Create a target origin and an entry origin that redirects at it.
 
     :param context: Procedural context owning the run directory.
@@ -139,7 +148,8 @@ def configure_cache_delete_origins(context: ProceduralContext, services: Service
 
 
 def test_redirect_orig_cache_key_without_lookup_url(
-        procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory
+) -> None:
     """A redirect that reuses the original cache key falls back to the request URL.
 
     The redirected cache lookup must use the current request URL instead of the
@@ -154,12 +164,14 @@ def test_redirect_orig_cache_key_without_lookup_url(
     # The first origin answers with a 302 whose Location points at srv2 on an
     # explicit port so the redirected request resolves through DNS.
     srv1 = services.verifier_server(
-        "srv1", render_replay(procedural_context, "redirect_orig_cache_key_null_srv1.replay.yaml", vs_http_port=srv2.http_port))
+        "srv1", render_replay(procedural_context, "redirect_orig_cache_key_null_srv1.replay.yaml", vs_http_port=srv2.http_port)
+    )
     dns = configure_dns(services)
     ats = configure_ats(ats_factory, _dns=dns, _orig_cache_key=1)
     ats.remap_config.add_line(f"map http://a.test/ http://a.test:{srv1.http_port}/")
     client = services.verifier_client(
-        "client", "replay/redirect_orig_cache_key_null_client.replay.yaml", http_ports=[ats.http_port])
+        "client", "replay/redirect_orig_cache_key_null_client.replay.yaml", http_ports=[ats.http_port]
+    )
 
     dns.start()
     srv1.start()
@@ -170,7 +182,8 @@ def test_redirect_orig_cache_key_without_lookup_url(
 
 
 def test_redirect_cache_delete_without_lookup_url(
-        procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory
+) -> None:
     """A redirect hop that reaches the cache delete path deletes under the request URL.
 
     Warm a target into the cache, let it go stale, then send a conditional GET to
@@ -199,7 +212,8 @@ def test_redirect_cache_delete_without_lookup_url(
         [
             f"map http://a.test/ http://a.test:{entry.http_port}/",
             f"map http://b.test/ http://a.test:{target.http_port}/",
-        ])
+        ]
+    )
     warm = services.verifier_client("warm_client", "replay/lookupnull_warm_client.replay.yaml", http_ports=[ats.http_port])
     probe = services.verifier_client("probe_client", "replay/lookupnull_probe_client.replay.yaml", http_ports=[ats.http_port])
 
@@ -221,7 +235,8 @@ def test_redirect_cache_delete_without_lookup_url(
 
 
 def test_redirect_purge_without_lookup_url(
-        procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory, curl: Curl
+) -> None:
     """A redirected PURGE that hits a cached target deletes under the request URL.
 
     Warm a target into the cache, then send a PURGE to a dynamic looking URL that
@@ -249,7 +264,8 @@ def test_redirect_purge_without_lookup_url(
         [
             f"map http://a.test/ http://a.test:{entry.http_port}/",
             f"map http://b.test/ http://a.test:{target.http_port}/",
-        ])
+        ]
+    )
     warm = services.verifier_client("warm_client", "replay/lookupnull_purge_warm_client.replay.yaml", http_ports=[ats.http_port])
     probe = services.verifier_client("probe_client", "replay/lookupnull_purge_client.replay.yaml", http_ports=[ats.http_port])
 
@@ -298,7 +314,8 @@ def fetch(curl: Curl, ats: ATS, url: str, uuid: str, method: str = "GET") -> Res
         upload.write_bytes(b"p" * POST_BODY_SIZE)
         body = f"--data-binary @{upload} -H 'Content-Type: application/octet-stream' -H 'Expect:'"
     result = curl.run_for(
-        ats, f"-s -i -X {method} {body} -x http://127.0.0.1:{ats.http_port} -H 'uuid: {uuid}' '{url}'", timeout=15)
+        ats, f"-s -i -X {method} {body} -x http://127.0.0.1:{ats.http_port} -H 'uuid: {uuid}' '{url}'", timeout=15
+    )
     assert result.returncode == 0, result.output
     return Response(result)
 
@@ -329,14 +346,15 @@ def warm(curl: Curl, ats: ATS, url: str, uuid: str) -> None:
 
 
 def start_two_hops(
-        context: ProceduralContext,
-        ats_factory: ATSFactory,
-        services: ServiceFactory,
-        curl: Curl,
-        *,
-        method: str,
-        orig_cache_key: int,
-        compat_key_read: int = 0) -> TwoHops:
+    context: ProceduralContext,
+    ats_factory: ATSFactory,
+    services: ServiceFactory,
+    curl: Curl,
+    *,
+    method: str,
+    orig_cache_key: int,
+    compat_key_read: int = 0,
+) -> TwoHops:
     """Start entry -> 302 -> mid /m1 -> 302 -> target /t2 and warm the target into the cache.
 
     :param context: Procedural context owning the run directory.
@@ -350,9 +368,11 @@ def start_two_hops(
 
     target = services.verifier_server("target_srv", render_replay(context, "lookup_hops_target_srv.replay.yaml", method=method))
     mid = services.verifier_server(
-        "mid_srv", render_replay(context, "lookup_hops_mid_srv.replay.yaml", method=method, next_http_port=target.http_port))
+        "mid_srv", render_replay(context, "lookup_hops_mid_srv.replay.yaml", method=method, next_http_port=target.http_port)
+    )
     entry = services.verifier_server(
-        "entry_srv", render_replay(context, "lookup_hops_entry_srv.replay.yaml", method=method, next_http_port=mid.http_port))
+        "entry_srv", render_replay(context, "lookup_hops_entry_srv.replay.yaml", method=method, next_http_port=mid.http_port)
+    )
     dns = configure_dns(services)
     ats = configure_ats(ats_factory, _dns=dns, _orig_cache_key=orig_cache_key, _compat_key_read=compat_key_read)
     ats.remap_config.add_line(f"map http://a.test/ http://a.test:{entry.http_port}/")
@@ -368,8 +388,8 @@ def start_two_hops(
 
 @pytest.mark.parametrize("orig_cache_key", [0, 1])
 def test_two_hop_get_hits_warmed_target(
-        procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory, curl: Curl,
-        orig_cache_key: int) -> None:
+    procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, orig_cache_key: int
+) -> None:
     """A GET redirected twice is served from the cached target.
 
     The second hop must look up the target it is requesting, not the first hop's
@@ -398,8 +418,8 @@ def test_two_hop_get_hits_warmed_target(
 
 @pytest.mark.parametrize("orig_cache_key", [0, 1])
 def test_two_hop_post_invalidates_warmed_target(
-        procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory, curl: Curl,
-        orig_cache_key: int) -> None:
+    procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, orig_cache_key: int
+) -> None:
     """A POST redirected twice invalidates the cached target.
 
     With redirect_use_orig_cache_key=1 the second hop looks up cache_info.lookup_url,
@@ -426,8 +446,8 @@ def test_two_hop_post_invalidates_warmed_target(
 
 @pytest.mark.parametrize("orig_cache_key", [0, 1])
 def test_two_hop_post_compat_delete_names_target(
-        procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory, curl: Curl,
-        orig_cache_key: int) -> None:
+    procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, orig_cache_key: int
+) -> None:
     """With the compatibility key read on, a POST redirected twice also deletes the target's legacy key.
 
     The buffered body is replayed through tunnel_handler_for_partial_post, which
@@ -444,7 +464,8 @@ def test_two_hop_post_compat_delete_names_target(
     """
 
     hops = start_two_hops(
-        procedural_context, ats_factory, services, curl, method="POST", orig_cache_key=orig_cache_key, compat_key_read=1)
+        procedural_context, ats_factory, services, curl, method="POST", orig_cache_key=orig_cache_key, compat_key_read=1
+    )
 
     fetch(curl, hops.ats, "http://a.test/entry?x=1", "lookup-hops-probe", method="POST")
     output = assert_no_crash(hops.ats)

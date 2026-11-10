@@ -45,7 +45,8 @@ def test_forward_prefix(ats_factory: ATSFactory, services: ServiceFactory) -> No
     ats.remap_config.add_line(
         f"map http://www.example.com/ http://127.0.0.1:{origin_server.http_port}/ "
         f"@plugin=authproxy.so @pparam=--auth-transform=redirect @pparam=--auth-host=127.0.0.1 "
-        f"@pparam=--auth-port={auth_port} @pparam=--forward-header-prefix=X-Auth-")
+        f"@pparam=--auth-port={auth_port} @pparam=--forward-header-prefix=X-Auth-"
+    )
     ats.remap_config.add_line(f"map http://127.0.0.1:{auth_port}/ http://127.0.0.1:{auth_port}/")
 
     client = services.verifier_client("client", ORIGIN_REPLAY, http_ports=[ats.http_port])

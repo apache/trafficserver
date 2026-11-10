@@ -33,8 +33,8 @@ HELPER = Path(__file__).parent / "ssl_secret_update.py"
     ids=("ec_named", "rsa_named", "ec_unnamed"),
 )
 def test_tls_secret_update(
-        ats_factory: ATSFactory, services: ServiceFactory, procedural_context: ProceduralContext, key_type: str,
-        default_has_name: bool) -> None:
+    ats_factory: ATSFactory, services: ServiceFactory, procedural_context: ProceduralContext, key_type: str, default_has_name: bool
+) -> None:
     """Check the peer certificate before and after replacing plugin-backed secrets.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
@@ -67,18 +67,16 @@ def test_tls_secret_update(
             "proxy.config.ssl.server.private_key.path": str(ats.ssl_directory.parent),
             "proxy.config.exec_thread.autoconfig.enabled": 0,
             "proxy.config.exec_thread.limit": 2,
-        })
+        }
+    )
     ats.set_ssl_multicert_yaml(
-        {"ssl_multicert": [
-            {
-                "dest_ip": "*",
-                "ssl_cert_name": "default.pem"
-            },
-            {
-                "dest_ip": "",
-                "ssl_cert_name": "named.pem"
-            },
-        ]})
+        {
+            "ssl_multicert": [
+                {"dest_ip": "*", "ssl_cert_name": "default.pem"},
+                {"dest_ip": "", "ssl_cert_name": "named.pem"},
+            ]
+        }
+    )
     ats.remap_config.add_line("map / http://127.0.0.1:1")
     ats.start()
 
@@ -90,7 +88,8 @@ def test_tls_secret_update(
     for cert in ("default", "named"):
         rotation.stdout.contains(
             f"Verified updated {cert} certificate over TLS 1.2 and TLS 1.3",
-            f"The {cert} certificate was replaced through the secret API.")
+            f"The {cert} certificate was replaced through the secret API.",
+        )
     result = rotation.run(timeout=45)
     assert result.returncode == 0, result.output
 
