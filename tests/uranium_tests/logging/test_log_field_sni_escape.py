@@ -36,14 +36,8 @@ def configure_origin(services: ServiceFactory) -> OriginServer:
 
     origin = services.origin("origin")
     origin.add_response(
-        {
-            "headers": "GET /test HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n",
-            "body": ""
-        },
-        {
-            "headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-            "body": "ok"
-        },
+        {"headers": "GET /test HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n", "body": ""},
+        {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "body": "ok"},
     )
     return origin
 
@@ -67,15 +61,12 @@ def configure_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
 
     ats.set_logging_yaml(
         {
-            "logging":
-                {
-                    "formats": formats,
-                    "logs": [{
-                        "filename": f"cssn-{escape}",
-                        "format": f"cssn_{escape}"
-                    } for escape in ESCAPES],
-                }
-        })
+            "logging": {
+                "formats": formats,
+                "logs": [{"filename": f"cssn-{escape}", "format": f"cssn_{escape}"} for escape in ESCAPES],
+            }
+        }
+    )
     return ats
 
 
@@ -87,14 +78,16 @@ def configure_client(services: ServiceFactory, *, _ats: ATS) -> ProcessService:
     """
 
     return services.process(
-        "client", [
+        "client",
+        [
             sys.executable,
             TEST_DIRECTORY / "tls_sni_client.py",
             "127.0.0.1",
             str(_ats.https_port),
             SNI,
             "/test",
-        ])
+        ],
+    )
 
 
 def test_log_field_sni_escape(ats_factory: ATSFactory, services: ServiceFactory) -> None:

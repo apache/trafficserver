@@ -71,14 +71,15 @@ def verify(port: int, expected: dict[str, bytes]) -> None:
             if actual != expected[name]:
                 raise AssertionError(
                     f'{version.name}, SNI={server_name}: expected {hashlib.sha256(expected[name]).hexdigest()}, '
-                    f'got {hashlib.sha256(actual).hexdigest()}')
+                    f'got {hashlib.sha256(actual).hexdigest()}'
+                )
 
 
 def rotate(ssl_dir: Path, port: int, default_first: bool) -> None:
     expected = {name: expected_certificate(ssl_dir / f'{name}-initial.pem') for name in ('default', 'named')}
     verify(port, expected)
     print('Verified initial default and named certificates', flush=True)
-    for name in (('default', 'named') if default_first else ('named', 'default')):
+    for name in ('default', 'named') if default_first else ('named', 'default'):
         replacement = ssl_dir / f'{name}.next'
         replacement.write_bytes((ssl_dir / f'{name}-updated.pem').read_bytes())
         replacement.replace(ssl_dir / f'{name}.pem')

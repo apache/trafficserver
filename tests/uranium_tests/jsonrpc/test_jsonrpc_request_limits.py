@@ -113,7 +113,8 @@ def test_jsonrpc_request_limits_batch_and_params(ats: ATS) -> None:
     # Two messages each well inside the limit, whose params add up to one past it.
     half = MAX_PARAMS_ELEMENTS // 2
     response = send(
-        BatchRequest(Request.admin_lookup_records(lookups(half)), Request.admin_lookup_records(lookups(half + 1))), _ats=ats)
+        BatchRequest(Request.admin_lookup_records(lookups(half)), Request.admin_lookup_records(lookups(half + 1))), _ats=ats
+    )
     assert_refused(response, INVALID_PARAMS, None)
 
     # The refusals left the server answering.
@@ -135,7 +136,8 @@ def test_jsonrpc_request_limits_record_budget(ats: ATS) -> None:
     assert len(response["result"]["recordList"]) == MAX_RECORDS_PER_REQUEST, len(response["result"]["recordList"])
     assert any(
         error["code"] == RESPONSE_TRUNCATED and RESPONSE_TRUNCATED_TEXT in error["message"]
-        for error in response["result"]["errorList"]), response["result"]["errorList"]
+        for error in response["result"]["errorList"]
+    ), response["result"]["errorList"]
 
     # The budget does not touch what an operator actually types: one broad element is a whole store and well inside it.
     response = send(Request.admin_lookup_records([{"record_name_regex": ".*"}]), _ats=ats)

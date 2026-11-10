@@ -20,13 +20,14 @@ import argparse
 import socket
 import struct
 
-VERSION_2_SIGNATURE = b'\x0D\x0A\x0D\x0A\x00\x0D\x0A\x51\x55\x49\x54\x0A'
+VERSION_2_SIGNATURE = b'\x0d\x0a\x0d\x0a\x00\x0d\x0a\x51\x55\x49\x54\x0a'
 PP2_TYPE_AUTHORITY = 0x02
 
 
 def construct_header(authority: bytes) -> bytes:
-    addresses = socket.inet_pton(socket.AF_INET, '1.2.3.4') + socket.inet_pton(socket.AF_INET, '5.6.7.8') + struct.pack(
-        '!HH', 1234, 80)
+    addresses = (
+        socket.inet_pton(socket.AF_INET, '1.2.3.4') + socket.inet_pton(socket.AF_INET, '5.6.7.8') + struct.pack('!HH', 1234, 80)
+    )
     tlv = struct.pack('!BH', PP2_TYPE_AUTHORITY, len(authority)) + authority
     # Protocol version 2 + PROXY command, TCP over IPv4
     return VERSION_2_SIGNATURE + b'\x21\x11' + struct.pack('!H', len(addresses) + len(tlv)) + addresses + tlv

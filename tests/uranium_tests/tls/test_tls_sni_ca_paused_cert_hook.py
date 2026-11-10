@@ -14,6 +14,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 """Verify that per-SNI client CA certificates still apply when a cert hook pauses the handshake."""
+
 import json
 import re
 import subprocess
@@ -53,8 +54,8 @@ CLIENT_CERTS = {
 
 @pytest.mark.parametrize("hook_args", ("-i=1", "-cert=1"), ids=("immediate", "paused"))
 def test_tls_sni_ca_paused_cert_hook(
-        ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, uranium_test_runtime: runtime.TestRuntime,
-        hook_args: str) -> None:
+    ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, uranium_test_runtime: runtime.TestRuntime, hook_args: str
+) -> None:
     """The SNI client CA must apply whether or not the cert hook pauses.
 
     :param ats_factory: Proxy factory.
@@ -64,7 +65,8 @@ def test_tls_sni_ca_paused_cert_hook(
     :param hook_args: The ssl_hook_test plugin arguments: an immediate or a paused cert hook.
     """
     versions = json.loads(
-        subprocess.check_output([uranium_test_runtime.ats_bin / "traffic_layout", "info", "--versions", "--json"], text=True))
+        subprocess.check_output([uranium_test_runtime.ats_bin / "traffic_layout", "info", "--versions", "--json"], text=True)
+    )
     if version_tuple(versions["openssl_str"]) < (1, 1, 1):
         pytest.skip("OpenSSL 1.1.1 or newer is required")
     if curl.uses_uds:
@@ -72,39 +74,30 @@ def test_tls_sni_ca_paused_cert_hook(
 
     origin = services.origin("server")
     origin.add_response(
-        {
-            "headers": "GET / HTTP/1.1\r\nuuid: basic\r\n\r\n",
-            "body": ""
-        }, {
-            "headers": "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n",
-            "body": "ok"
-        })
+        {"headers": "GET / HTTP/1.1\r\nuuid: basic\r\n\r\n", "body": ""},
+        {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n", "body": "ok"},
+    )
     ats = ats_factory.create("ts", enable_tls=True)
     ats.copy_to_ssl(
-        *(SSL / f for f in ("server.pem", "server.key", "bbb-signed.pem", "bbb-signed.key", "aaa-ca.pem", "bbb-ca.pem")))
+        *(SSL / f for f in ("server.pem", "server.key", "bbb-signed.pem", "bbb-signed.key", "aaa-ca.pem", "bbb-ca.pem"))
+    )
     ats.records.update(
         {
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.debug.tags": "ssl_hook_test|ssl_load|ssl_verify",
             "proxy.config.ssl.CA.cert.filename": str(ats.ssl_directory / "aaa-ca.pem"),
-        })
+        }
+    )
     # The nonmatching dest_ip keeps bbb-signed.pem out of the "*" slot, so only server.pem's
     # context gets the handshake callbacks.
     ats.set_ssl_multicert_yaml(
         {
-            "ssl_multicert":
-                [
-                    {
-                        "dest_ip": "192.0.2.1",
-                        "ssl_cert_name": "bbb-signed.pem",
-                        "ssl_key_name": "bbb-signed.key"
-                    }, {
-                        "dest_ip": "*",
-                        "ssl_cert_name": "server.pem",
-                        "ssl_key_name": "server.key"
-                    }
-                ]
-        })
+            "ssl_multicert": [
+                {"dest_ip": "192.0.2.1", "ssl_cert_name": "bbb-signed.pem", "ssl_key_name": "bbb-signed.key"},
+                {"dest_ip": "*", "ssl_cert_name": "server.pem", "ssl_key_name": "server.key"},
+            ]
+        }
+    )
     sni_lines = ["sni:"]
     for sni in SERVER_NAMES:
         sni_lines += [
@@ -126,9 +119,11 @@ def test_tls_sni_ca_paused_cert_hook(
             for client, trusted in CLIENT_CERTS.items():
                 cert_args = f"--cert {SSL / client}.pem --key {SSL / client}.key" if client else ""
                 result = curl.run_for(
-                    ats, f"-v -k --max-time {CURL_MAX_TIME} -o /dev/null -w 'status=%{{http_code}}\\n' {version_args} "
+                    ats,
+                    f"-v -k --max-time {CURL_MAX_TIME} -o /dev/null -w 'status=%{{http_code}}\\n' {version_args} "
                     f"{cert_args} -H uuid:basic --resolve '{sni}:{port}:127.0.0.1' https://{sni}:{port}/",
-                    timeout=CURL_MAX_TIME + 5)
+                    timeout=CURL_MAX_TIME + 5,
+                )
                 if trusted:
                     passed = result.returncode == 0 and "status=200" in result.stdout
                 else:
@@ -139,7 +134,8 @@ def test_tls_sni_ca_paused_cert_hook(
                     outcome = "accepted" if trusted else "rejected"
                     failures.append(
                         f"{version}, {sni} ({context}): {cert_desc} should be {outcome}, "
-                        f"curl exit {result.returncode}:\n{result.output}")
+                        f"curl exit {result.returncode}:\n{result.output}"
+                    )
     assert not failures, "\n\n".join(failures)
     assert origin.is_running and ats.is_running
 

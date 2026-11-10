@@ -23,7 +23,16 @@ into the origin host.
 
 import pytest
 
-from tools.uranium.services import ATS, ATSFactory, Curl, DNSServer, OriginServer, ServiceFactory, wait_for_file_lines, wait_for_metric
+from tools.uranium.services import (
+    ATS,
+    ATSFactory,
+    Curl,
+    DNSServer,
+    OriginServer,
+    ServiceFactory,
+    wait_for_file_lines,
+    wait_for_metric,
+)
 
 
 def configure_origins(services: ServiceFactory) -> tuple[OriginServer, OriginServer]:
@@ -38,17 +47,11 @@ def configure_origins(services: ServiceFactory) -> tuple[OriginServer, OriginSer
     for path in ("/foo", "/thing@safe", "/@attacker/x"):
         primary.add_response(
             {"headers": f"GET {path} HTTP/1.1\r\nHost: primary\r\n\r\n"},
-            {
-                "headers": "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\n",
-                "body": "PRIMARY"
-            },
+            {"headers": "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\n", "body": "PRIMARY"},
         )
     secondary.add_response(
         {"headers": "GET /x HTTP/1.1\r\nHost: secondary\r\n\r\n"},
-        {
-            "headers": "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n",
-            "body": "SECONDARY"
-        },
+        {"headers": "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n", "body": "SECONDARY"},
     )
     return primary, secondary
 
@@ -94,7 +97,8 @@ def configure_ats(ats_factory: ATSFactory, *, _dns: DNSServer, _primary: OriginS
             f"map http://pwonly.test/ http://{origin}/ @plugin=regex_remap.so @pparam=rr_pwonly.conf",
             f"map http://chain.test/ http://{origin}/ @plugin=regex_remap.so @pparam=rr_noslash.conf "
             "@plugin=header_rewrite.so @pparam=hr_redirect.conf",
-        ))
+        )
+    )
     ats.records.update(
         {
             "proxy.config.diags.debug.enabled": 1,
@@ -102,7 +106,8 @@ def configure_ats(ats_factory: ATSFactory, *, _dns: DNSServer, _primary: OriginS
             "proxy.config.dns.nameservers": f"127.0.0.1:{_dns.port}",
             "proxy.config.dns.resolv_conf": "NULL",
             "proxy.config.url_remap.remap_required": 1,
-        })
+        }
+    )
     return ats
 
 
