@@ -184,38 +184,34 @@ TEST_CASE("RecLookupMatchingRecords installs the cap it reports", "[librecords][
 
 // Regression for a pattern that exhausts a resource other than the step count.
 //
-// A recursive pattern recurses deeper than any practical JIT stack, so under JIT it reports
-// PCRE2_ERROR_JIT_STACKLIMIT (-46) and without JIT it reports PCRE2_ERROR_RECURSELOOP (-52).
-// Neither is PCRE2_ERROR_MATCHLIMIT (-47), so counting only -47 dropped every record while leaving
-// the counter at zero: no warning, no error to the caller, and an empty result indistinguishable
-// from "nothing matched".
+// A left-recursive pattern recurses at the same position without consuming anything. On the
+// interpreter PCRE2 detects that loop and reports PCRE2_ERROR_RECURSELOOP (-52), which is not
+// PCRE2_ERROR_MATCHLIMIT (-47), so counting only -47 dropped every record while leaving the counter
+// at zero: no warning, no error to the caller, and an empty result indistinguishable from "nothing
+// matched".
 //
-// Which code appears is a property of the pattern here, not of the missing JIT stack: this one
-// reports -46 even against the 1MB stack the thread-global context assigns, and even with no match
-// limit set at all. The RPC-level counterpart is the left-recursive shape in
-// tests/uranium_tests/traffic_ctl/test_traffic_ctl_config_match_limit.py, which recurses before
-// consuming anything: measured against PCRE2 10.47 it reaches the stack in 683 steps, under the
-// 1,024 floor, so every name reports -46 whatever its length. A shape that consumes first, such as
-// a bare "^(?:[a-z.]|(?R))*[~=]", exhausts the scaled cap of a short name before the stack and
-// reports -47 instead.
+// (*NO_JIT) is what keeps the code off -47. Record lookups match under Regex::Options, which share
+// the 1 MiB JIT stack, and measured against PCRE2 10.47 a recursive pattern on the JIT does not reach
+// that stack within the 1,089 steps this 33 character name is given: it reports -47 instead, the one
+// code the pre-fix enumeration already handled, and the case would prove nothing. The verb moves the
+// match to the interpreter on every build, JIT or not, so the code is -52 whatever the cap. A caller
+// can write it as easily as this test does; pcre2 offers no way to refuse it. The RPC-level
+// counterpart, tests/uranium_tests/traffic_ctl/test_traffic_ctl_config_match_limit.py, uses the same
+// verb for the same reason.
 //
 // Recursion is confined to a named subroutine behind a literal prefix, rather than applied to the
-// whole pattern with (?R). A bare recursive pattern is expensive against every all-lowercase dotted
-// name, and some of those, including the long names the cases below register, exhaust the step count
-// and so report MATCHLIMIT. That would let the pre-fix code count those names instead and satisfy
-// this case for the wrong reason. Confining recursion keeps every name but this one a couple of
-// steps from a clean verdict, so the count is exactly one and it is reached only through the code
-// path this case exists to test.
+// whole pattern with (?R), so that every other name the store holds fails the prefix in a couple of
+// steps and reports a clean NOMATCH. The count is then exactly one and it is reached only through
+// the code path this case exists to test.
 TEST_CASE("RecLookupMatchingRecords reports resource failures other than the match limit", "[librecords][RecCore][redos]")
 {
-  static constexpr char RECURSIVE_PATTERN[] = R"(^proxy\.config\.test\.recursive\.(?<r>(?:[a-z.]|(?&r))*)[~=])";
+  static constexpr char RECURSIVE_PATTERN[] = R"((*NO_JIT)^proxy\.config\.test\.recursive\.(?<r>(?:(?&r)|[a-z.])*)[~=])";
   static constexpr char PROBE_NAME[]        = "proxy.config.test.recursive.probe";
 
   REQUIRE(RecRegisterConfigInt(RECT_CONFIG, PROBE_NAME, 0, RECU_DYNAMIC, RECC_NULL, nullptr, REC_SOURCE_NULL) == REC_ERR_OKAY);
 
   // Ask this PCRE2 build which resource the pattern actually exhausts, rather than hardcoding a
-  // code. The answer differs between a JIT and a non-JIT build, and ATS supports both: nothing in
-  // the build system requires JIT and Regex::compile discards the result of pcre2_jit_compile.
+  // code, so that a future PCRE2 reporting the loop differently still exercises the same path.
   int expected_rc = 0;
   {
     Regex regex;
