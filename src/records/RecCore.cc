@@ -702,9 +702,10 @@ RecLookupMatchingRecords(unsigned rec_type, const char *match, void (*callback)(
   //
   // Enumerating the expected code instead would be wrong, because which resource runs out first is
   // a property of the pattern, not a constant. Ordinary catastrophic backtracking does exhaust the
-  // step count and report PCRE2_ERROR_MATCHLIMIT, but a recursive pattern exhausts the JIT stack
-  // first and reports PCRE2_ERROR_JIT_STACKLIMIT, or PCRE2_ERROR_RECURSELOOP where JIT is
-  // unavailable; depth and heap limits have their own codes again. Counting only MATCHLIMIT let
+  // step count and report PCRE2_ERROR_MATCHLIMIT, but a recursive pattern can exhaust the JIT
+  // stack first and report PCRE2_ERROR_JIT_STACKLIMIT, or PCRE2_ERROR_RECURSELOOP on the
+  // interpreter, which a caller can select with (*NO_JIT); depth and heap limits have their own
+  // codes again. Counting only MATCHLIMIT let
   // such a pattern drop every record while reporting nothing.
   unsigned indeterminate = 0;
   int      first_error   = 0;

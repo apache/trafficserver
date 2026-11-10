@@ -41,10 +41,16 @@ BACKTRACKING_PATTERN = '^([a-z.]+)+[~=]'
 
 # This shape exhausts a resource other than the step count, so PCRE2 reports something other than
 # PCRE2_ERROR_MATCHLIMIT (-47). The recursion comes first in the group, so each name recurses at the
-# same position without consuming anything: the JIT runs out of stack and reports
-# PCRE2_ERROR_JIT_STACKLIMIT (-46), and the interpreter detects the loop and reports
-# PCRE2_ERROR_RECURSELOOP (-52). Every name gets that code under both the scaled step cap and a flat
-# 50,000, so the case does not depend on how small a name's cap is.
+# same position without consuming anything, and (*NO_JIT) keeps the match on the interpreter, which
+# detects that loop at once and reports PCRE2_ERROR_RECURSELOOP (-52). Measured against PCRE2 10.47,
+# every name gets -52 under both the scaled step cap and a flat 50,000, so the case does not depend
+# on how small a name's cap is.
+#
+# The verb is what makes the code independent of the cap. Without it the JIT runs the same shape
+# until something runs out, and under the shared 1 MiB JIT stack that record lookups match with, a
+# short name's cap of about 1,000 steps runs out first and reports -47, which the pre-fix
+# classification already handled. A caller can write (*NO_JIT) as easily as this test does; pcre2
+# offers no way to refuse it.
 #
 # Classifying only the step count as "no verdict" let this shape drop every record while reporting
 # nothing at all: empty output, no diags entry and a zero exit status, indistinguishable from a
@@ -52,9 +58,9 @@ BACKTRACKING_PATTERN = '^([a-z.]+)+[~=]'
 #
 # The stdout and exit status are what this case pins. Its diags.log line is not asserted, because
 # the warning is throttled per call site and the lookup above has already emitted one within the
-# interval, so this one is suppressed by design. Coverage of the -46 error text reaching the log
-# lives in src/records/unit_tests/test_RecLookupMatchingRecords.cc, where no throttle is active.
-RECURSIVE_PATTERN = '^(?:(?R)|[a-z.])*[~=]'
+# interval, so this one is suppressed by design. Coverage of the error text reaching the log lives
+# in src/records/unit_tests/test_RecLookupMatchingRecords.cc, where no throttle is active.
+RECURSIVE_PATTERN = '(*NO_JIT)^(?:(?R)|[a-z.])*[~=]'
 
 # A truncated lookup is a partial answer, not a failed one, so traffic_ctl reports it through the
 # error list, which sets exit status CTRL_EX_ERROR.
