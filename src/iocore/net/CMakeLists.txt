@@ -45,6 +45,7 @@ add_library(
     SSLConfig.cc
     SSLSecret.cc
     SSLDiags.cc
+    TLSECH.cc
     SSLNetAccept.cc
     SSLNetProcessor.cc
     SSLNetVConnection.cc
@@ -159,6 +160,7 @@ if(BUILD_TESTING)
     unit_tests/test_SSLCertLookup.cc
     unit_tests/test_SSLClientVerify.cc
     unit_tests/test_SSLConfigParams.cc
+    unit_tests/test_TLSECH.cc
     unit_tests/test_SSLNetVConnectionAsyncEp.cc
     unit_tests/test_SSLRPKUtils.cc
     unit_tests/test_SSLSecret.cc

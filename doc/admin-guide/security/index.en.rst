@@ -306,6 +306,98 @@ a ticket key file as a reverse queue in 48-byte chunks.
 
 #. Run the command :option:`traffic_ctl config reload` to apply the new ticket key.
 
+.. _admin-encrypted-client-hello:
+
+Encrypted Client Hello
+======================
+
+Encrypted Client Hello (ECH, RFC 9849) encrypts the ClientHello, including the SNI, under a key the
+client learns from the ``ech`` parameter of the site's HTTPS DNS record (RFC 9848). The client sends
+an outer ClientHello naming a public name, and the real ClientHello inside it. |TS| decrypts it and
+terminates TLS itself, so certificate selection, :file:`sni.yaml` actions, logging and plugins all see
+the real name. |TS| does not forward the inner ClientHello to another server (RFC 9849's split mode).
+
+ECH requires TLS 1.3 and a build linked against BoringSSL or OpenSSL 4.0 or later. Only
+X25519 keys are supported.
+
+Keys
+----
+
+Each key lives in its own RFC 9934 PEM file. OpenSSL 4.0 and later can generate one::
+
+   openssl ech -public_name ech.example.com -out ech-2026-11.pem
+
+List the files in :ts:cv:`proxy.config.ssl.server.ech.filename`, current key first. The base64
+value in the file's ``ECHCONFIG`` block is the ECHConfigList to publish in the ``ech`` parameter of
+the HTTPS record. Publish it only after every server behind the record has loaded the key.
+
+The same keys are used by HTTP/3 listeners. Every address the HTTPS record leads to, over TCP or
+QUIC, must hold them: a client whose ECH is rejected by a server without keys gets no
+configurations to retry with, treats ECH as disabled and reconnects with the real name in clear.
+
+In builds that use OpenSSL's own QUIC stack, the HTTP/3 listener keeps the keys it started with: the
+library copies them into every connection from the listener, which lives until shutdown. Enabling,
+rotating or removing keys therefore takes a restart to reach HTTP/3, and a reload that changes the
+keys logs a warning saying so. Until the restart, HTTP/3 still decrypts with and advertises the old
+keys, or, if ECH was enabled by the reload, has none.
+
+To rotate keys:
+
+#. Generate a new key file and put it first in :ts:cv:`proxy.config.ssl.server.ech.filename`,
+   keeping the previous files after it. Changing the setting reloads the keys. If a file was
+   replaced in place instead, touch :file:`ssl_multicert.yaml` and run
+   :option:`traffic_ctl config reload`.
+
+#. Publish the new ECHConfigList in DNS.
+
+#. Once the old record can no longer be cached, which takes at least its TTL, remove the previous
+   files from the setting.
+
+With OpenSSL's own QUIC stack, restart |TS| after each step that changes the keys, so that HTTP/3
+listeners pick them up.
+
+``config_id`` is a random byte, so two keys collide one time in 256. |TS| refuses keys that share a
+``config_id``; generate the new key again.
+
+Public name
+-----------
+
+A client whose ECH cannot be decrypted, because it used an old or unknown key, completes the handshake
+on the outer ClientHello and authenticates |TS| for the public name. If that succeeds, |TS|'s current
+configurations let the client retry with ECH. Therefore:
+
+* :file:`ssl_multicert.yaml` must have a certificate for each public name. |TS| logs a warning at load
+  for a public name no certificate covers.
+
+* |TS| must terminate TLS 1.3 for the public name. If :file:`sni.yaml` blind tunnels it, or excludes
+  TLS 1.3 for it, the client receives no configurations to retry with, treats ECH as disabled by the
+  server and reconnects without ECH, exposing the real name. RFC 9849 uses this signal to roll back ECH
+  deliberately, so |TS| does not refuse such a configuration.
+
+Interaction with other features
+-------------------------------
+
+* A blind tunnel selected by name (``tunnel_route`` in :file:`sni.yaml`, or a plugin calling
+  :func:`TSVConnTunnel`) would forward the outer ClientHello, which the origin cannot decrypt. |TS|
+  fails the handshake when ECH was decrypted and such a tunnel applies. ``forward_route`` and
+  ``partial_blind_route`` terminate TLS and are not affected. An ``action: tunnel`` entry matched by
+  destination address passes the connection to the origin before |TS| reads it, so the origin must
+  hold the keys itself.
+
+* ``outbound_sni_policy: server_name`` sends the real name to the origin, in clear.
+
+* When ECH keys are configured, |TS| rejects with an ``illegal_parameter`` alert a ClientHello that
+  carries the inner ECH extension directly, as RFC 9849 requires. Without keys, the TLS library treats
+  such a ClientHello as forwarded by an ECH front end.
+
+* With OpenSSL, every new TLS connection copies the ECH keys, whether or not the client offers ECH,
+  and the cost grows with the number of key files. Keep as few previous keys as the DNS TTL allows.
+
+The statistics :ts:stat:`proxy.process.ssl.total_ech_accepted`,
+:ts:stat:`proxy.process.ssl.total_ech_not_accepted` and
+:ts:stat:`proxy.process.ssl.user_agent_ech_required` show how ECH is used and whether clients hold
+keys |TS| does not.
+
 .. _admin-ocsp-stapling:
 
 OCSP Stapling

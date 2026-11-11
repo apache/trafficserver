@@ -25,6 +25,7 @@
 #include "P_QUICNetVConnection.h"
 #include "P_QUICPacketHandler.h"
 #include "P_UnixNet.h"
+#include "TLSECH.h"
 #include "api/APIHook.h"
 #include "iocore/eventsystem/EThread.h"
 #include "iocore/net/QUICMultiCertConfigLoader.h"
@@ -662,8 +663,14 @@ QUICNetVConnection::_schedule_closing_event()
   uint64_t       error_code;
   const uint8_t *reason;
   size_t         reason_len;
-  bool           has_error = quiche_conn_peer_error(this->_quiche_con, &is_app, &error_code, &reason, &reason_len) ||
-                   quiche_conn_local_error(this->_quiche_con, &is_app, &error_code, &reason, &reason_len);
+  bool           has_error = quiche_conn_peer_error(this->_quiche_con, &is_app, &error_code, &reason, &reason_len);
+  if (has_error && !is_app && !this->_peer_close_counted) {
+    this->_peer_close_counted = true;
+    TLSECH::on_quic_peer_close(error_code);
+  }
+  if (!has_error) {
+    has_error = quiche_conn_local_error(this->_quiche_con, &is_app, &error_code, &reason, &reason_len);
+  }
   if (has_error && error_code != static_cast<uint64_t>(QUICTransErrorCode::NO_ERROR)) {
     QUICConDebug("is_app=%d error_code=%" PRId64 " reason=%.*s", is_app, error_code, static_cast<int>(reason_len), reason);
     this->thread->schedule_imm(this, VC_EVENT_ERROR);

@@ -25,6 +25,7 @@
 #include "P_UnixNet.h"
 #include "P_UnixNetVConnection.h"
 #include "SSLStats.h"
+#include "TLSECH.h"
 #include "P_Net.h"
 #include "P_SSLUtils.h"
 #include "ts/ats_probe.h"
@@ -1625,6 +1626,12 @@ SSLNetVConnection::sslServerHandShakeEvent(int &err)
 #endif
 #if defined(SSL_ERROR_WANT_SNI_RESOLVE) || defined(SSL_ERROR_WANT_X509_LOOKUP) || defined(SSL_ERROR_PENDING_CERTIFICATE)
     if (this->attributes == HttpProxyPort::TRANSPORT_BLIND_TUNNEL || SslVConnOp::SSL_HOOK_OP_TUNNEL == hookOpRequested) {
+      // The tunnel would forward the buffered ClientHello, which is the outer one with ECH still
+      // encrypted, so the origin could only decrypt it with these same keys.
+      if (TLSECH::accepted(ssl)) {
+        SSLVCDebug(this, "refusing to blind tunnel a connection whose ECH was decrypted");
+        return EVENT_ERROR;
+      }
       this->attributes   = HttpProxyPort::TRANSPORT_BLIND_TUNNEL;
       sslHandshakeStatus = SSLHandshakeStatus::SSL_HANDSHAKE_ONGOING;
       return EVENT_CONT;

@@ -27,7 +27,9 @@
 #include "iocore/net/SSLTypes.h"
 #include "records/RecCore.h"
 #include "tsutil/Bravo.h"
+#include <atomic>
 #include <cstddef>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -160,6 +162,11 @@ public:
   shared_SSLMultiCertConfigParams userconfig = nullptr;                        ///< User provided settings
 };
 
+namespace TLSECH
+{
+class Keys;
+}
+
 struct SSLCertLookup : public ConfigInfo {
   std::unique_ptr<SSLContextStorage> ssl_storage;
   std::unique_ptr<SSLContextStorage> ec_storage;
@@ -170,6 +177,13 @@ struct SSLCertLookup : public ConfigInfo {
   bool     has_raw_public_keys = false;
   unsigned user_cert_count = 0; ///< Count of certificate-bearing entries successfully loaded by the last load(). Tunnel-only and
                                 ///< bootstrap entries are not counted.
+
+  /// ECH keys installed on every default context; null when ECH is not configured.
+  std::shared_ptr<TLSECH::Keys> ech_keys;
+  /// The ECH key files failed to load. Committing such a lookup would drop ECH, so even a partial reload must not.
+  bool ech_load_failed = false;
+  /// Installing the ECH keys on a default context failed; set by setDefaultContext(), which load() calls from several threads.
+  mutable std::atomic<bool> ech_install_failed{false};
 
   int insert(const char *name, SSLCertContext const &cc);
   int insert(const IpEndpoint &address, SSLCertContext const &cc);
@@ -208,12 +222,8 @@ struct SSLCertLookup : public ConfigInfo {
     return ssl_default;
   }
 
-  void
-  setDefaultContext(shared_SSL_CTX ctx) const
-  {
-    std::lock_guard<ts::bravo::shared_mutex> lock(default_ctx_mutex);
-    ssl_default = std::move(ctx);
-  }
+  /// Make @a ctx the context new connections start from, with the ECH keys installed on it.
+  void setDefaultContext(shared_SSL_CTX ctx) const;
 
   unsigned        count(SSLCertContextType ctxType = SSLCertContextType::GENERIC) const;
   SSLCertContext *get(unsigned i, SSLCertContextType ctxType = SSLCertContextType::GENERIC) const;

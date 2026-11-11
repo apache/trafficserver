@@ -103,6 +103,8 @@ struct SSLStatsBlock {
   Metrics::Counter::AtomicType *total_tickets_renewed                          = nullptr;
   Metrics::Counter::AtomicType *total_tickets_verified_old_key                 = nullptr;
   Metrics::Counter::AtomicType *total_tickets_verified                         = nullptr;
+  Metrics::Counter::AtomicType *total_ech_accepted                             = nullptr;
+  Metrics::Counter::AtomicType *total_ech_not_accepted                         = nullptr;
   Metrics::Counter::AtomicType *total_tlsv1                                    = nullptr;
   Metrics::Counter::AtomicType *total_tlsv11                                   = nullptr;
   Metrics::Counter::AtomicType *total_tlsv12                                   = nullptr;
@@ -118,6 +120,7 @@ struct SSLStatsBlock {
   Metrics::Counter::AtomicType *user_agent_other_errors                        = nullptr;
   Metrics::Counter::AtomicType *user_agent_resumed_cert_rejected               = nullptr;
   Metrics::Counter::AtomicType *user_agent_revoked_cert                        = nullptr;
+  Metrics::Counter::AtomicType *user_agent_ech_required                        = nullptr;
   Metrics::Counter::AtomicType *user_agent_unknown_ca                          = nullptr;
   Metrics::Counter::AtomicType *user_agent_unknown_cert                        = nullptr;
   Metrics::Counter::AtomicType *user_agent_version_too_high                    = nullptr;
