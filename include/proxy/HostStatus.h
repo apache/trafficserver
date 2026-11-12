@@ -38,6 +38,7 @@
 
 #include <ctime>
 #include <string>
+#include <string_view>
 #include <sstream>
 #include <unordered_map>
 
@@ -59,6 +60,7 @@ struct Reason {
   static constexpr const char *MANUAL_REASON      = "manual";
   static constexpr const char *SELF_DETECT_REASON = "self_detect";
   static constexpr const char *ALL_REASON         = "all";
+  static constexpr const char *NONE_REASON        = "none";
 
   static constexpr const char *reasons[3] = {ACTIVE_REASON, LOCAL_REASON, MANUAL_REASON};
 
@@ -90,6 +92,10 @@ struct Reason {
     // default is MANUAL
     return MANUAL;
   }
+
+  // Render a reason mask for diagnostics. Unknown bits render as @c unknown(0x..) instead of
+  // vanishing, because @c TSHostStatusSet passes masks through unvalidated.
+  static std::string getReasonName(const unsigned int reason);
 };
 
 struct HostStatuses {
