@@ -117,7 +117,9 @@ public:
   bool              method_restriction_enabled;
   std::vector<bool> standard_method_lookup;
 
-  using MethodMap = std::set<std::string>;
+  /// Nonstandard method names with the spelling configured for them, so an allow rule can match
+  /// each spelling exactly. Transparent so a request method can be looked up without a copy.
+  using MethodMap = std::set<std::string, std::less<>>;
   MethodMap nonstandard_methods;
 
   // src_ip

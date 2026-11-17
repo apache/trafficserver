@@ -32,6 +32,9 @@
 #include "tscore/Layout.h"
 #include "tscore/Filenames.h"
 #include "proxy/http/HttpSM.h"
+#include "proxy/hdrs/MethodMatch.h"
+
+#include <algorithm>
 
 #define modulePrefix "[ReverseProxy]"
 
@@ -422,8 +425,8 @@ UrlRewrite::PerformACLFiltering(HttpTransact::State *s, const url_mapping *const
   s->acl_filtering_performed = true; // small protection against reverse mapping
 
   if (map->filter) {
-    int method        = s->hdr_info.client_request.method_get_wksidx();
-    int method_wksidx = (method != -1) ? (method - HTTP_WKSIDX_CONNECT) : -1;
+    std::string_view const request_method{s->hdr_info.client_request.method_get()};
+    int const              request_wksidx = s->hdr_info.client_request.method_get_wksidx();
 
     const IpEndpoint    *src_addr   = nullptr;
     const IpEndpoint    *local_addr = nullptr;
@@ -463,13 +466,16 @@ UrlRewrite::PerformACLFiltering(HttpTransact::State *s, const url_mapping *const
       bool method_matches = true;
 
       if (rp->method_restriction_enabled) {
-        if (method_wksidx >= 0 && method_wksidx < HTTP_WKSIDX_METHODS_CNT) {
-          method_matches = rp->standard_method_lookup[method_wksidx];
-        } else if (rp->nonstandard_methods.empty()) {
-          method_matches = false; // No nonstandard methods, nothing to match against
+        MethodCase const how        = rp->allow_flag ? MethodCase::EXACT : MethodCase::FOLD;
+        int const        method_idx = acl_method_index(request_wksidx, request_method, how);
+
+        if (method_idx >= 0) {
+          method_matches = rp->standard_method_lookup[method_idx];
         } else {
-          auto method{s->hdr_info.client_request.method_get()};
-          method_matches = rp->nonstandard_methods.count(std::string{method});
+          auto const &methods = rp->nonstandard_methods;
+          method_matches      = std::any_of(methods.begin(), methods.end(), [request_method, how](std::string_view listed) {
+            return acl_method_name_matches(listed, request_method, how);
+          });
         }
       } else {
         // No method specified, therefore all match.

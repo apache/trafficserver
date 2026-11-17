@@ -7227,7 +7227,7 @@ HttpTransact::process_quick_http_filter(State *s, int method)
     std::string_view method_str;
 
     if (acl.isValid() && !acl.isAllowAll()) {
-      if (method != -1) {
+      if (IpAllow::ACL::IsMethodIdx(method)) {
         deny_request = !acl.isMethodAllowed(method);
       } else {
         method_str   = s->hdr_info.client_request.method_get();
@@ -7237,9 +7237,7 @@ HttpTransact::process_quick_http_filter(State *s, int method)
     if (deny_request) {
       if (dbg_ctl_ip_allow.on()) {
         ip_text_buffer ipb;
-        if (method != -1) {
-          method_str = std::string_view{hdrtoken_index_to_wks(method)};
-        } else if (method_str.empty()) {
+        if (method_str.empty()) {
           method_str = s->hdr_info.client_request.method_get();
         }
         TxnDbg(dbg_ctl_ip_allow, "Line %d denial for '%.*s' from %s", acl.source_line(), static_cast<int>(method_str.length()),

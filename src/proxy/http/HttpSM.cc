@@ -5978,7 +5978,7 @@ HttpSM::ip_allow_is_request_forbidden(const IpAllow::ACL &acl)
     if (acl.isDenyAll()) {
       result = true;
     } else if (!acl.isAllowAll()) {
-      if (this->get_request_method_wksidx() != -1) {
+      if (IpAllow::ACL::IsMethodIdx(this->get_request_method_wksidx())) {
         result = !acl.isMethodAllowed(this->get_request_method_wksidx());
       } else {
         auto method{t_state.hdr_info.server_request.method_get()};
