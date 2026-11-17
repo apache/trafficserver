@@ -175,6 +175,9 @@ public:
      */
     static uint32_t MethodIdxToMask(int wksidx);
 
+    /// Whether @a wksidx is the well known string index of an HTTP method, as opposed to a header or other token.
+    static bool IsMethodIdx(int wksidx);
+
     /// Check if the ACL is valid (i.e. not uninitialized or missing).
     bool isValid() const;
     /// Check if the ACL denies all access.
@@ -182,8 +185,25 @@ public:
     /// Check if the ACL allows all access.
     bool isAllowAll() const;
 
+    /** Check whether a request method that tokenized as a well known string is allowed.
+     *
+     * @param[in] method_wksidx The well known string index of the request method.
+     *
+     * Any well known token can be sent as a method, such as a header name like "Date". Such a
+     * token is not one of the method bits in the mask, so it is checked as a nonstandard method.
+     */
     bool isMethodAllowed(int method_wksidx) const;
 
+    /** Check whether a request method that did not tokenize as a well known method is allowed.
+     *
+     * @param[in] method The request method: the client request's for an inbound ACL, or the
+     *   server request's for an outbound one.
+     *
+     * HTTP/1 method tokenizing is case sensitive, so a case variant of a well known method such as
+     * "delete" arrives here. Such a variant is denied whenever the ACL denies the well known method,
+     * and a deny list of nonstandard methods denies every case variant of them. An allow list admits
+     * only the spellings it names, so changing the case of a method can never get it allowed.
+     */
     bool isNonstandardMethodAllowed(std::string_view method) const;
 
     /// Return the configuration source line for this ACL.
@@ -341,6 +361,12 @@ IpAllow::ACL::MethodIdxToMask(int wksidx)
 }
 
 inline bool
+IpAllow::ACL::IsMethodIdx(int wksidx)
+{
+  return HTTP_WKSIDX_CONNECT <= wksidx && wksidx < HTTP_WKSIDX_CONNECT + HTTP_WKSIDX_METHODS_CNT;
+}
+
+inline bool
 IpAllow::ACL::isValid() const
 {
   return _r != nullptr;
@@ -355,27 +381,23 @@ IpAllow::ACL::isDenyAll() const
 inline bool
 IpAllow::ACL::isAllowAll() const
 {
-  return _r && _r->_method_mask == ALL_METHOD_MASK;
+  // A deny rule that lists only nonstandard methods still has every well known method bit set.
+  return _r && _r->_method_mask == ALL_METHOD_MASK && _r->_nonstandard_methods.empty();
 }
 
 inline bool
 IpAllow::ACL::isMethodAllowed(int method_wksidx) const
 {
-  return _r && 0 != (_r->_method_mask & MethodIdxToMask(method_wksidx));
-}
-
-inline bool
-IpAllow::ACL::isNonstandardMethodAllowed(std::string_view method) const
-{
   if (_r == nullptr) {
     return false;
-  } else if (_r->_method_mask == ALL_METHOD_MASK) {
-    return true;
+  } else if (IsMethodIdx(method_wksidx)) {
+    return 0 != (_r->_method_mask & MethodIdxToMask(method_wksidx));
+  } else if (method_wksidx >= 0) {
+    // Callers that have the method text pass it to isNonstandardMethodAllowed instead, since an
+    // allow list matches the spelling exactly and a plugin may have set the method in another case.
+    return this->isNonstandardMethodAllowed(hdrtoken_index_to_wks(method_wksidx));
   }
-  bool method_in_set =
-    std::find_if(_r->_nonstandard_methods.begin(), _r->_nonstandard_methods.end(),
-                 [method](std::string_view const &s) { return 0 == strcasecmp(s, method); }) != _r->_nonstandard_methods.end();
-  return _r->_deny_nonstandard_methods ? !method_in_set : method_in_set;
+  return false;
 }
 
 inline void
