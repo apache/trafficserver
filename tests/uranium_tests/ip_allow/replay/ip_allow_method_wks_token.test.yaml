@@ -1,0 +1,183 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Any well known token, such as a header name like "Date", tokenizes to a well
+# known string index when it is sent as the method. Such an index is not a
+# method, so an allow list must check it as a nonstandard method and deny it
+# rather than testing a bit outside the method mask.
+
+meta:
+  version: "1.0"
+
+  blocks:
+  - standard_response: &standard_response
+      server-response:
+        status: 200
+        reason: OK
+        headers:
+          fields:
+          - [ Content-Length, 20 ]
+
+urtest:
+  description: "An ip_allow allow list denies well known non-method tokens sent as the method"
+  server:
+    name: origin
+  client:
+    name: client
+  ats:
+    name: ts
+    process_config:
+      enable_cache: false
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: http|ip_allow
+    ip_allow_yaml:
+      ip_allow:
+        - apply: in
+          ip_addrs: 0/0
+          action: allow
+          methods: [GET, HEAD]
+    remap_config:
+      - "map / http://127.0.0.1:{SERVER_HTTP_PORT}"
+
+sessions:
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /test/get
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, get ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "HEAD"
+      version: "1.1"
+      url: /test/head
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, head ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "Control"
+      version: "1.1"
+      url: /test/tok_control
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, tok_control ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "Date"
+      version: "1.1"
+      url: /test/tok_date
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, tok_date ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "References"
+      version: "1.1"
+      url: /test/tok_references
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, tok_references ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "Reply-To"
+      version: "1.1"
+      url: /test/tok_reply_to
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, tok_reply_to ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "s-maxage"
+      version: "1.1"
+      url: /test/tok_s_maxage
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, tok_s_maxage ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "none"
+      version: "1.1"
+      url: /test/tok_none
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, tok_none ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
