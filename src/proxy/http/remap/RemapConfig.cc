@@ -22,6 +22,7 @@
  */
 
 #include "proxy/http/remap/AclFiltering.h"
+#include "proxy/hdrs/MethodMatch.h"
 #include "swoc/swoc_file.h"
 
 #include "mgmt/config/ConfigContextDiags.h"
@@ -526,11 +527,7 @@ remap_validate_filter_args(acl_filter_rule **rule_pp, const char *const *argv, i
     }
 
     if (ul & REMAP_OPTFLG_METHOD) { /* "method=" option */
-      // Please remember that the order of hash idx creation is very important and it is defined
-      // in HTTP.cc file. 0 in our array is the first method, CONNECT
-      int m = hdrtoken_tokenize(argptr, strlen(argptr), nullptr) - HTTP_WKSIDX_CONNECT;
-
-      if (m >= 0 && m < HTTP_WKSIDX_METHODS_CNT) {
+      if (int const m = acl_config_method_index(argptr); m >= 0) {
         rule->standard_method_lookup[m] = true;
       } else {
         Dbg(dbg_ctl_url_rewrite, "[validate_filter_args] Using nonstandard method [%s]", argptr);
