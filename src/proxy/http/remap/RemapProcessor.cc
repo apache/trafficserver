@@ -85,12 +85,15 @@ RemapProcessor::setup_for_remap(HttpTransact::State *s, UrlRewrite *table)
   Dbg(dbg_ctl_url_rewrite, "[lookup] attempting %s lookup", proxy_request ? "proxy" : "normal");
 
   if (table->num_rules_forward_with_recv_port) {
-    Dbg(dbg_ctl_url_rewrite, "[lookup] forward mappings with recv port found; Using recv port %d",
-        s->client_info.dst_addr.host_order_port());
+    // Only a request that arrived on a unix domain socket listener may match the +unix rules. Check
+    // the address family, not the port: an internal request on a plugin virtual connection (FetchSM,
+    // TSHttpConnect) has no local address and so reports port 0 as well.
+    bool const received_on_unix = ats_is_unix(&s->client_info.dst_addr);
+    Dbg(dbg_ctl_url_rewrite, "[lookup] forward mappings with recv port found; Using recv port %d%s",
+        s->client_info.dst_addr.host_order_port(), received_on_unix ? " (unix domain socket)" : "");
 
-    bool ret;
-    if (s->client_info.dst_addr.host_order_port() == 0) {
-      // Port number 0 means that UDS is used.
+    bool ret = false;
+    if (received_on_unix) {
       // Adjust the scheme so that we can find rules with +unix suffix.
       URL adjusted_url;
       adjusted_url.create(nullptr);
@@ -105,9 +108,12 @@ RemapProcessor::setup_for_remap(HttpTransact::State *s, UrlRewrite *table)
       ret = table->forwardMappingWithRecvPortLookup(&adjusted_url, s->client_info.dst_addr.host_order_port(), request_host.data(),
                                                     static_cast<int>(request_host.length()), s->url_map);
       adjusted_url.destroy();
-    } else {
+    } else if (ats_is_ip(&s->client_info.dst_addr)) {
       ret = table->forwardMappingWithRecvPortLookup(request_url, s->client_info.dst_addr.host_order_port(), request_host.data(),
                                                     static_cast<int>(request_host.length()), s->url_map);
+    } else {
+      // No receiving address, so there is no receiving port for a rule to match.
+      Dbg(dbg_ctl_url_rewrite, "[lookup] no receiving address; skipping mappings with recv port");
     }
     if (ret) {
       Dbg(dbg_ctl_url_rewrite, "Found forward mapping with recv port");
