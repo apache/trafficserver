@@ -144,7 +144,8 @@ def handle_connection(sock: socket.socket) -> None:
         b'X-Origin-Response: head-override\r\n'
         b'Content-Type: text/plain\r\n'
         b'Content-Length: ' + str(RESPONSE_CONTENT_LENGTH).encode() + b'\r\n'
-        b'\r\n')
+        b'\r\n'
+    )
 
 
 def main() -> int:

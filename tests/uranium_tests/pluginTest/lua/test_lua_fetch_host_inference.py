@@ -34,14 +34,8 @@ def test_lua_fetch_host_inference(ats_factory: ATSFactory, services: ServiceFact
 
     origin = services.origin("origin")
     origin.add_response(
-        {
-            "headers": "GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n",
-            "body": ""
-        },
-        {
-            "headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-            "body": "outer"
-        },
+        {"headers": "GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n", "body": ""},
+        {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "body": "outer"},
     )
 
     authority = f"127.0.0.1:{origin.port}"
@@ -50,7 +44,8 @@ def test_lua_fetch_host_inference(ats_factory: ATSFactory, services: ServiceFact
         pytest.skip("tslua.so is required")
     ats.copy_to_config("fetch_host_inference.lua")
     ats.remap_config.add_line(
-        f"map / http://{authority}/ @plugin=tslua.so @pparam={ats.config_directory}/fetch_host_inference.lua @pparam={authority}")
+        f"map / http://{authority}/ @plugin=tslua.so @pparam={ats.config_directory}/fetch_host_inference.lua @pparam={authority}"
+    )
     ats.records.update({"proxy.config.diags.debug.enabled": 1, "proxy.config.diags.debug.tags": "ts_lua"})
 
     origin.start()

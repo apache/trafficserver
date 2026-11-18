@@ -41,7 +41,7 @@ def parse_extensions(data: bytes) -> dict[int, bytes]:
     offset = 2
     while offset < 2 + length:
         ext_type, ext_length = struct.unpack_from("!HH", data, offset)
-        extensions[ext_type] = data[offset + 4:offset + 4 + ext_length]
+        extensions[ext_type] = data[offset + 4 : offset + 4 + ext_length]
         offset += 4 + ext_length
     return extensions
 
@@ -125,7 +125,7 @@ def inbound_certificate_request(ats: ATS) -> dict[int, bytes]:
             pass
     assert len(messages) == 1, f"saw {len(messages)} CertificateRequest messages"
     body = messages[0][4:]
-    return parse_extensions(body[1 + body[0]:])
+    return parse_extensions(body[1 + body[0] :])
 
 
 def start_ats(ats_factory: ATSFactory, name: str, origin_port: int, algorithms: str | None) -> ATS:
@@ -190,12 +190,14 @@ def test_tls_cert_comp_configured(ats_factory: ATSFactory) -> None:
     require_openssl_cert_compression(ats_factory)
 
     algorithm = next(
-        name for name in ("zlib", "brotli", "zstd") if ats_factory.has_feature(f"TS_HAS_CERT_COMPRESSION_{name.upper()}"))
+        name for name in ("zlib", "brotli", "zstd") if ats_factory.has_feature(f"TS_HAS_CERT_COMPRESSION_{name.upper()}")
+    )
     with socket.create_server(("127.0.0.1", 0)) as origin:
         ats = start_ats(ats_factory, "ts", origin.getsockname()[1], algorithm)
         outbound = compression_algorithms(outbound_client_hello(ats, origin))
     inbound = compression_algorithms(inbound_certificate_request(ats))
 
     expected = [ALGORITHM_IDS[algorithm]]
-    assert (outbound, inbound) == (expected, expected), \
+    assert (outbound, inbound) == (expected, expected), (
         f"ClientHello to the origin offered {outbound}, CertificateRequest offered {inbound}"
+    )

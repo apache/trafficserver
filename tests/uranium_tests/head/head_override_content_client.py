@@ -48,11 +48,7 @@ def build_request(host: str, path: str) -> bytes:
     :param path: The request target.
     :returns: The raw request bytes.
     """
-    head = (f'HEAD {path} HTTP/1.1\r\n'
-            f'Host: {host}\r\n'
-            f'Content-Length: {len(BODY)}\r\n'
-            f'Connection: close\r\n'
-            f'\r\n').encode()
+    head = (f'HEAD {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {len(BODY)}\r\nConnection: close\r\n\r\n').encode()
     return head + BODY
 
 

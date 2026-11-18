@@ -35,14 +35,8 @@ def configure_ats(ats_factory: ATSFactory, services: ServiceFactory, script: str
 
     origin = services.origin("origin")
     origin.add_response(
-        {
-            "headers": "GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n",
-            "body": ""
-        },
-        {
-            "headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-            "body": "ok"
-        },
+        {"headers": "GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n", "body": ""},
+        {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "body": "ok"},
     )
     ats = ats_factory.create("ts")
     ats.allow_errors(r"ERROR: \[ts_lua\]\[ts_lua_log_object_(?:destroy|write)\] log object does not exist for (?:destroy|write)")
@@ -51,11 +45,14 @@ def configure_ats(ats_factory: ATSFactory, services: ServiceFactory, script: str
     ats.copy_to_config(script)
     ats.remap_config.add_line(
         f"map http://www.example.com/ http://127.0.0.1:{origin.port}/ "
-        f"@plugin=tslua.so @pparam=--states=1 @pparam={ats.config_directory}/{script}")
-    ats.records.update({
-        "proxy.config.diags.debug.enabled": 1,
-        "proxy.config.diags.debug.tags": "ts_lua",
-    })
+        f"@plugin=tslua.so @pparam=--states=1 @pparam={ats.config_directory}/{script}"
+    )
+    ats.records.update(
+        {
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "ts_lua",
+        }
+    )
     return ats, origin
 
 
