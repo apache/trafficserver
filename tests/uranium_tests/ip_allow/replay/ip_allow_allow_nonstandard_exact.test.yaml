@@ -1,0 +1,354 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# An ip_allow allow list admits only the spelling of each method it names,
+# just as a remap.config allow rule does, so changing the case of a method can
+# never get it allowed. FETCH is listed in two spellings, so both are allowed,
+# but no other spelling of it is. Date is a well known token but not a method,
+# so it is matched as a nonstandard method. HTTP/2 :method values are matched
+# the same way as HTTP/1 methods.
+
+meta:
+  version: "1.0"
+
+  blocks:
+  - standard_response: &standard_response
+      server-response:
+        status: 200
+        reason: OK
+        headers:
+          fields:
+          - [ Content-Length, 20 ]
+
+urtest:
+  description: "An ip_allow allow list matches the spelling of its nonstandard methods exactly"
+  server:
+    name: origin
+  client:
+    name: client
+  ats:
+    name: ts
+    process_config:
+      enable_cache: false
+      enable_tls: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: http|ip_allow
+    ip_allow_yaml:
+      ip_allow:
+        - apply: in
+          ip_addrs: 0/0
+          action: allow
+          methods: [GET, PUSHY, FETCH, fetch, Date]
+    remap_config:
+      - "map / http://127.0.0.1:{SERVER_HTTP_PORT}"
+
+sessions:
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /test/get
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, get ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "get"
+      version: "1.1"
+      url: /test/get_lower
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, get_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "PUSHY"
+      version: "1.1"
+      url: /test/pushy
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, pushy ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "pushy"
+      version: "1.1"
+      url: /test/pushy_lower
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, pushy_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "PuShY"
+      version: "1.1"
+      url: /test/pushy_mixed
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, pushy_mixed ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "FETCH"
+      version: "1.1"
+      url: /test/fetch_upper
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, fetch_upper ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "fetch"
+      version: "1.1"
+      url: /test/fetch_lower
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, fetch_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "Fetch"
+      version: "1.1"
+      url: /test/fetch_mixed
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, fetch_mixed ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "Date"
+      version: "1.1"
+      url: /test/date_wks
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, date_wks ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "date"
+      version: "1.1"
+      url: /test/date_lower
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, date_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http2
+    tls:
+      sni: example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", GET ]
+        - [ ":scheme", https ]
+        - [ ":authority", example.com ]
+        - [ ":path", /test/h2_get ]
+        - [ uuid, h2_get ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http2
+    tls:
+      sni: example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", get ]
+        - [ ":scheme", https ]
+        - [ ":authority", example.com ]
+        - [ ":path", /test/h2_get_lower ]
+        - [ uuid, h2_get_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http2
+    tls:
+      sni: example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", PUSHY ]
+        - [ ":scheme", https ]
+        - [ ":authority", example.com ]
+        - [ ":path", /test/h2_pushy ]
+        - [ uuid, h2_pushy ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http2
+    tls:
+      sni: example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", pushy ]
+        - [ ":scheme", https ]
+        - [ ":authority", example.com ]
+        - [ ":path", /test/h2_pushy_lower ]
+        - [ uuid, h2_pushy_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http2
+    tls:
+      sni: example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", fetch ]
+        - [ ":scheme", https ]
+        - [ ":authority", example.com ]
+        - [ ":path", /test/h2_fetch_lower ]
+        - [ uuid, h2_fetch_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http2
+    tls:
+      sni: example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", Fetch ]
+        - [ ":scheme", https ]
+        - [ ":authority", example.com ]
+        - [ ":path", /test/h2_fetch_mixed ]
+        - [ uuid, h2_fetch_mixed ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http2
+    tls:
+      sni: example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", Date ]
+        - [ ":scheme", https ]
+        - [ ":authority", example.com ]
+        - [ ":path", /test/h2_date_wks ]
+        - [ uuid, h2_date_wks ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http2
+    tls:
+      sni: example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", date ]
+        - [ ":scheme", https ]
+        - [ ":authority", example.com ]
+        - [ ":path", /test/h2_date_lower ]
+        - [ uuid, h2_date_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403

@@ -1,0 +1,150 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# ALL in a deny list denies every method, so a nonstandard method listed
+# before ALL must not leave the other nonstandard methods allowed. The ip_allow
+# filter is deactivated for one map so the rule is checked after remap rather
+# than refusing the connection at accept.
+
+meta:
+  version: "1.0"
+
+  blocks:
+  - standard_response: &standard_response
+      server-response:
+        status: 200
+        reason: OK
+        headers:
+          fields:
+          - [ Content-Length, 20 ]
+
+urtest:
+  description: "An ip_allow deny rule listing a nonstandard method before ALL denies every method"
+  server:
+    name: origin
+  client:
+    name: client
+  ats:
+    name: ts
+    process_config:
+      enable_cache: false
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: http|ip_allow
+    ip_allow_yaml:
+      ip_allow:
+        - apply: in
+          ip_addrs: 0/0
+          action: deny
+          methods: [FETCH, ALL]
+    remap_config:
+      - ".deactivatefilter ip_allow"
+      - "map http://open.example.com/ http://127.0.0.1:{SERVER_HTTP_PORT}/"
+      - ".activatefilter ip_allow"
+      - "map http://example.com/ http://127.0.0.1:{SERVER_HTTP_PORT}/"
+
+sessions:
+# The map with the ip_allow filter deactivated is not checked.
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "PATCHY"
+      version: "1.1"
+      url: /test/open_patchy
+      headers:
+        fields:
+        - [ Host, open.example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, open_patchy ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /test/get
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, get ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "FETCH"
+      version: "1.1"
+      url: /test/fetch_upper
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, fetch_upper ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "fetch"
+      version: "1.1"
+      url: /test/fetch_lower
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, fetch_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "PATCHY"
+      version: "1.1"
+      url: /test/patchy
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, patchy ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "Date"
+      version: "1.1"
+      url: /test/tok_date
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, tok_date ]
+    <<: *standard_response
+    proxy-response:
+      status: 403

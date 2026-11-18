@@ -29,6 +29,9 @@
 #include "tscore/I_Layout.h"
 #include "tscore/Filenames.h"
 #include "HttpSM.h"
+#include "MethodMatch.h"
+
+#include <algorithm>
 
 #define modulePrefix "[ReverseProxy]"
 
@@ -397,8 +400,10 @@ UrlRewrite::PerformACLFiltering(HttpTransact::State *s, url_mapping *map)
   s->acl_filtering_performed = true; // small protection against reverse mapping
 
   if (map->filter) {
-    int method               = s->hdr_info.client_request.method_get_wksidx();
-    int method_wksidx        = (method != -1) ? (method - HTTP_WKSIDX_CONNECT) : -1;
+    int method_len;
+    char const *method_str = s->hdr_info.client_request.method_get(&method_len);
+    std::string_view const request_method{method_str, static_cast<size_t>(method_len)};
+    int const request_wksidx = s->hdr_info.client_request.method_get_wksidx();
     bool client_enabled_flag = true;
 
     ink_release_assert(ats_is_ip(&s->client_info.src_addr));
@@ -428,14 +433,16 @@ UrlRewrite::PerformACLFiltering(HttpTransact::State *s, url_mapping *map)
       bool match = true;
 
       if (rp->method_restriction_enabled) {
-        if (method_wksidx >= 0 && method_wksidx < HTTP_WKSIDX_METHODS_CNT) {
-          match = rp->standard_method_lookup[method_wksidx];
-        } else if (rp->nonstandard_methods.empty()) {
-          match = false; // No nonstandard methods, nothing to match against
+        MethodCase const how = rp->allow_flag ? MethodCase::EXACT : MethodCase::FOLD;
+        int const method_idx = acl_method_index(request_wksidx, request_method, how);
+
+        if (method_idx >= 0) {
+          match = rp->standard_method_lookup[method_idx];
         } else {
-          int method_str_len;
-          const char *method_str = s->hdr_info.client_request.method_get(&method_str_len);
-          match                  = rp->nonstandard_methods.count(std::string(method_str, method_str_len));
+          auto const &methods = rp->nonstandard_methods;
+          match               = std::any_of(methods.begin(), methods.end(), [request_method, how](std::string_view listed) {
+            return acl_method_name_matches(listed, request_method, how);
+          });
         }
       }
 

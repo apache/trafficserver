@@ -5323,7 +5323,7 @@ HttpSM::do_http_server_open(bool raw)
       if (acl.isDenyAll()) {
         deny_request = true;
       } else if (!acl.isAllowAll()) {
-        if (method != -1) {
+        if (IpAllow::ACL::IsMethodIdx(method)) {
           deny_request = !acl.isMethodAllowed(method);
         } else {
           method_str   = t_state.hdr_info.server_request.method_get(&method_str_len);
@@ -5335,10 +5335,7 @@ HttpSM::do_http_server_open(bool raw)
     if (deny_request) {
       if (is_debug_tag_set("ip-allow")) {
         ip_text_buffer ipb;
-        if (method != -1) {
-          method_str     = hdrtoken_index_to_wks(method);
-          method_str_len = strlen(method_str);
-        } else if (!method_str) {
+        if (!method_str) {
           method_str = t_state.hdr_info.client_request.method_get(&method_str_len);
         }
         Warning("server '%s' prohibited by ip-allow policy at line %d", ats_ip_ntop(server_ip, ipb, sizeof(ipb)),

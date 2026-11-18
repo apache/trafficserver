@@ -133,6 +133,11 @@ These rules now apply as written. Re-check any configuration that relies on them
 
 * Nonstandard method matching in remap ACL filtering applies as written.
 
+* Method rules in :file:`ip_allow.yaml` and remap ACL filters deny every case variant of a denied
+  method, so ``deny`` with ``DELETE`` also denies ``delete``. Allow lists admit only the spelling
+  they name: an :file:`ip_allow.yaml` ``allow`` list with ``FETCH`` no longer allows ``fetch``.
+  List each spelling your clients send.
+
 * Loop detection is retained on outbound-transparent ports.
 
 Connection Reuse and TLS

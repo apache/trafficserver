@@ -36,6 +36,7 @@ libhdrs_a_SOURCES = \
 	HdrTSOnly.cc \
 	HdrToken.cc \
 	HdrToken.h \
+	MethodMatch.h \
 	HdrUtils.cc \
 	HdrUtils.h \
 	HttpCompat.cc \
@@ -74,6 +75,7 @@ test_proxy_hdrs_SOURCES = \
 	unit_tests/unit_test_main.cc \
 	unit_tests/test_Hdrs.cc \
 	unit_tests/test_HdrUtils.cc \
+	unit_tests/test_MethodMatch.cc \
 	unit_tests/test_URL.cc \
 	unit_tests/test_mime.cc
 

@@ -444,6 +444,14 @@ EXTRA_DIST += \
   uranium_tests/ip_allow/gold/403.gold \
   uranium_tests/ip_allow/gold/403_h2.gold \
   uranium_tests/ip_allow/gold/log.gold \
+  uranium_tests/ip_allow/replay/ip_allow_allow_nonstandard_exact.test.yaml \
+  uranium_tests/ip_allow/replay/ip_allow_allow_nonstandard_then_all.test.yaml \
+  uranium_tests/ip_allow/replay/ip_allow_deny_all_deactivated.test.yaml \
+  uranium_tests/ip_allow/replay/ip_allow_deny_nonstandard_only.test.yaml \
+  uranium_tests/ip_allow/replay/ip_allow_deny_nonstandard_then_all.test.yaml \
+  uranium_tests/ip_allow/replay/ip_allow_method_case.test.yaml \
+  uranium_tests/ip_allow/replay/ip_allow_method_case_out.test.yaml \
+  uranium_tests/ip_allow/replay/ip_allow_method_wks_token.test.yaml \
   uranium_tests/ip_allow/replays/h3.replay.yaml \
   uranium_tests/ip_allow/replays/http_proxy_protocol.replay.yaml \
   uranium_tests/ip_allow/replays/https_categories_all.replay.yaml \
@@ -1016,6 +1024,7 @@ EXTRA_DIST += \
   uranium_tests/remap/remap_acl_get_post_allowed.replay.yaml \
   uranium_tests/remap/remap_acl_get_post_allowed_pp.replay.yaml \
   uranium_tests/remap/remap_acl_get_post_denied.replay.yaml \
+  uranium_tests/remap/remap_acl_method_case.test.yaml \
   uranium_tests/remap/remap_ip_resolve.py \
   uranium_tests/remap/remap_reload.py \
   uranium_tests/remap/remap_ws.py \
