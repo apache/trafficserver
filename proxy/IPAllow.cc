@@ -24,10 +24,12 @@
   limitations under the License.
  */
 
+#include <algorithm>
 #include <sstream>
 #include <string_view>
 
 #include "IPAllow.h"
+#include "hdrs/MethodMatch.h"
 #include "tscore/BufferWriter.h"
 #include "tscore/ts_file.h"
 #include "tscore/ink_memory.h"
@@ -335,6 +337,30 @@ IpAllow::BuildTable()
 }
 
 bool
+IpAllow::ACL::isNonstandardMethodAllowed(std::string_view method) const
+{
+  // A deny-all ACL can reach the method check when the accept-time check is off, as it is when
+  // any remap rule deactivates the ip_allow filter.
+  if (this->isDenyAll()) {
+    return false;
+  } else if (this->isAllowAll()) {
+    return true;
+  }
+
+  MethodCase const how = _r->_deny_nonstandard_methods ? MethodCase::FOLD : MethodCase::EXACT;
+
+  if (int const method_idx = acl_method_index(-1, method, how); method_idx >= 0) {
+    return 0 != (_r->_method_mask & (1U << method_idx));
+  }
+
+  auto const &methods  = _r->_nonstandard_methods;
+  bool const is_listed = std::any_of(methods.begin(), methods.end(), [method, how](std::string_view listed) {
+    return acl_method_name_matches(listed, method, how);
+  });
+  return _r->_deny_nonstandard_methods ? !is_listed : is_listed;
+}
+
+bool
 IpAllow::YAMLLoadMethod(const YAML::Node &node, Record &rec)
 {
   const std::string &value{node.Scalar()};
@@ -342,12 +368,11 @@ IpAllow::YAMLLoadMethod(const YAML::Node &node, Record &rec)
   if (0 == strcasecmp(value, YAML_VALUE_METHODS_ALL)) {
     rec._method_mask = ALL_METHOD_MASK;
   } else {
-    int method_idx = hdrtoken_tokenize(value.data(), value.size());
-    if (method_idx < HTTP_WKSIDX_CONNECT || method_idx >= HTTP_WKSIDX_CONNECT + HTTP_WKSIDX_METHODS_CNT) {
+    if (int const method_idx = acl_config_method_index(value); method_idx >= 0) {
+      rec._method_mask |= 1U << method_idx;
+    } else {
       rec._nonstandard_methods.push_back(value);
       Debug("ip-allow", "Found nonstandard method '%s' at line %d", value.c_str(), node.Mark().line);
-    } else { // valid method.
-      rec._method_mask |= ACL::MethodIdxToMask(method_idx);
     }
   }
   return true;
@@ -466,6 +491,11 @@ IpAllow::YAMLLoadEntry(const YAML::Node &entry)
                  YAML_TAG_METHODS);
     }
   }
+  // ALL covers every nonstandard method, so names listed before it must not make the rule look
+  // like it covers only some methods to isAllowAll() and isDenyAll().
+  if (rec._method_mask == ALL_METHOD_MASK) {
+    rec._nonstandard_methods.clear();
+  }
   if (op == ACL_OP_DENY) {
     rec._method_mask              = ALL_METHOD_MASK & ~rec._method_mask;
     rec._deny_nonstandard_methods = true;
@@ -576,13 +606,12 @@ IpAllow::ATSBuildTable(std::string const &content)
                 all_found_p = true;
                 break;
               } else {
-                int method_idx = hdrtoken_tokenize(method_name.data(), method_name.size());
-                if (method_idx < HTTP_WKSIDX_CONNECT || method_idx >= HTTP_WKSIDX_CONNECT + HTTP_WKSIDX_METHODS_CNT) {
+                if (int const method_idx = acl_config_method_index(method_name); method_idx >= 0) {
+                  acl_method_mask |= 1U << method_idx;
+                } else {
                   nonstandard_methods.emplace_back(std::string(method_name.data(), method_name.size()));
                   Debug("ip-allow", "%s",
                         bw_err.reset().print("Found nonstandard method '{}' on line {}\0", method_name, line_num).data());
-                } else { // valid method.
-                  acl_method_mask |= ACL::MethodIdxToMask(method_idx);
                 }
                 method_found_p = true;
               }
