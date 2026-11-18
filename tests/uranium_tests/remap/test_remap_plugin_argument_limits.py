@@ -41,18 +41,15 @@ def test_remap_plugin_argument_limits_near_limit(ats_factory: ATSFactory, servic
         pytest.skip("conf_remap.so is required")
     server = services.origin("server")
     server.add_response(
-        {
-            "headers": "GET / HTTP/1.1\r\nHost: overflow.example.com\r\n\r\n",
-            "body": ""
-        }, {
-            "headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-            "body": ""
-        })
+        {"headers": "GET / HTTP/1.1\r\nHost: overflow.example.com\r\n\r\n", "body": ""},
+        {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "body": ""},
+    )
     ats.records.update({"proxy.config.diags.debug.enabled": 0})
     parameters = " ".join([PARAMETER] * 2040)
     ats.remap_config.add_line(
         f"map http://overflow.example.com http://127.0.0.1:{server.port} "
-        f"@plugin=conf_remap.so {PARAMETER} @plugin=conf_remap.so {parameters}")
+        f"@plugin=conf_remap.so {PARAMETER} @plugin=conf_remap.so {parameters}"
+    )
 
     server.start()
     ats.start()

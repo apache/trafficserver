@@ -37,14 +37,8 @@ def test_lua_shared_instance_clean(ats_factory: ATSFactory, services: ServiceFac
 
     origin = services.origin("origin")
     origin.add_response(
-        {
-            "headers": "GET / HTTP/1.1\r\nHost: one.example.com\r\n\r\n",
-            "body": ""
-        },
-        {
-            "headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-            "body": "ok"
-        },
+        {"headers": "GET / HTTP/1.1\r\nHost: one.example.com\r\n\r\n", "body": ""},
+        {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "body": "ok"},
     )
 
     ats = ats_factory.create("ts")
@@ -54,7 +48,8 @@ def test_lua_shared_instance_clean(ats_factory: ATSFactory, services: ServiceFac
     # __clean__ appends one line per invocation so the test can count them.
     clean_log = ats.run_directory / "clean_calls.txt"
     ats.write_config_file(
-        "shared_instance_clean.lua", f"""
+        "shared_instance_clean.lua",
+        f"""
 function __clean__()
   local f = io.open('{clean_log}', 'a')
   if f then
@@ -66,7 +61,8 @@ end
 function do_remap()
   return 0
 end
-""")
+""",
+    )
 
     # Both rules name the same script with no extra parameters, which is the
     # condition under which TSRemapNewInstance shares one ts_lua_instance_conf.
@@ -79,10 +75,12 @@ end
         f"@plugin=tslua.so @pparam=--states=1 @pparam={ats.config_directory}/shared_instance_clean.lua",
     ]
     ats.remap_config.add_lines(shared_rules)
-    ats.records.update({
-        "proxy.config.diags.debug.enabled": 1,
-        "proxy.config.diags.debug.tags": "ts_lua",
-    })
+    ats.records.update(
+        {
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "ts_lua",
+        }
+    )
 
     origin.start()
     ats.start()
@@ -97,7 +95,8 @@ end
     # replacing it and nothing is torn down.
     time.sleep(2)
     ats.remap_config.path.write_text(
-        "\n".join(shared_rules + [f"map http://three.example.com/ http://127.0.0.1:{origin.port}/"]) + "\n")
+        "\n".join(shared_rules + [f"map http://three.example.com/ http://127.0.0.1:{origin.port}/"]) + "\n"
+    )
     result = ats.traffic_ctl("config", "reload", "--token", "shared-instance-clean")
     assert result.returncode == 0, result.output
     deadline = time.monotonic() + 15

@@ -47,7 +47,8 @@ def configure_ats(ats_factory: ATSFactory, *, _server: VerifierServer, _pinned_p
             "proxy.config.diags.debug.tags": "test_outbound_addr",
             # Keep the client session alive between the two transactions.
             "proxy.config.http.keep_alive_enabled_in": 1,
-        })
+        }
+    )
     ats.remap_config.add_line(f"map / http://127.0.0.1:{_server.http_port}/")
     return ats
 
@@ -84,7 +85,8 @@ def check_outbound_ports(traffic_out: str, pinned_port: int) -> str:
         return (
             f"No upstream connect was logged for first-request (saw {sorted(by_uuid)}). "
             "Either the plugin never loaded, or that transaction never reached "
-            "SEND_REQUEST_HDR. Nothing about the override was verified.")
+            "SEND_REQUEST_HDR. Nothing about the override was verified."
+        )
 
     if "second-request" not in by_uuid:
         first_seen = by_uuid["first-request"][0][0]
@@ -98,11 +100,13 @@ def check_outbound_ports(traffic_out: str, pinned_port: int) -> str:
                 "failure looks the same from here: the client should show 502 connect "
                 "failed for second-request, and diags.log should show the bind failure. "
                 f"A second request that binds {pinned_port} outright is the other shape "
-                "of the same problem.")
+                "of the same problem."
+            )
         return (
             f"No upstream connect was logged for second-request (saw {sorted(by_uuid)}), and "
             f"the first request did not bind the pinned port {pinned_port} either, so this "
-            "run is inconclusive.")
+            "run is inconclusive."
+        )
 
     # Both transactions must have travelled over one client session. Two separate
     # client sessions cannot leak outbound options at all, so the ports would differ
@@ -115,13 +119,15 @@ def check_outbound_ports(traffic_out: str, pinned_port: int) -> str:
         return (
             f"The client session transaction count was unreadable "
             f"(first-request={first_ssn_txn}, second-request={second_ssn_txn}), so it is "
-            "unknown whether the two requests shared a session.")
+            "unknown whether the two requests shared a session."
+        )
     if second_ssn_txn != first_ssn_txn + 1:
         return (
             f"The two requests did not travel over one reused client session: the client "
             f"session transaction count was {first_ssn_txn} for first-request and "
             f"{second_ssn_txn} for second-request, where a reused session must count "
-            f"{first_ssn_txn} then {first_ssn_txn + 1}.")
+            f"{first_ssn_txn} then {first_ssn_txn + 1}."
+        )
 
     # "unavailable" means TSHttpTxnOutgoingAddrGet gave no AF_INET address, so there
     # is no bound port to compare.
@@ -140,7 +146,8 @@ def check_outbound_ports(traffic_out: str, pinned_port: int) -> str:
         if int(port) == pinned_port:
             return (
                 f"Second request inherited the first request's pinned source port {pinned_port}; "
-                "the outbound override leaked across the keep-alive session")
+                "the outbound override leaked across the keep-alive session"
+            )
     return ""
 
 

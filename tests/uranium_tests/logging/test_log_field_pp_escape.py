@@ -43,14 +43,8 @@ def configure_origin(services: ServiceFactory) -> OriginServer:
 
     origin = services.origin("origin")
     origin.add_response(
-        {
-            "headers": "GET /test HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n",
-            "body": ""
-        },
-        {
-            "headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-            "body": "ok"
-        },
+        {"headers": "GET /test HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n", "body": ""},
+        {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "body": "ok"},
     )
     return origin
 
@@ -75,15 +69,12 @@ def configure_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
 
     ats.set_logging_yaml(
         {
-            "logging":
-                {
-                    "formats": formats,
-                    "logs": [{
-                        "filename": f"ppa-{escape}",
-                        "format": f"ppa_{escape}"
-                    } for escape in ESCAPES],
-                }
-        })
+            "logging": {
+                "formats": formats,
+                "logs": [{"filename": f"ppa-{escape}", "format": f"ppa_{escape}"} for escape in ESCAPES],
+            }
+        }
+    )
     return ats
 
 
@@ -99,18 +90,12 @@ def configure_nul_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
     ats.remap_config.add_line(f"map / http://127.0.0.1:{_origin.port}/")
     ats.set_logging_yaml(
         {
-            "logging":
-                {
-                    "formats": [{
-                        "name": "ppa_nul",
-                        "format": "nul:%<ppa> %<cqup>"
-                    }],
-                    "logs": [{
-                        "filename": "ppa-nul",
-                        "format": "ppa_nul"
-                    }],
-                }
-        })
+            "logging": {
+                "formats": [{"name": "ppa_nul", "format": "nul:%<ppa> %<cqup>"}],
+                "logs": [{"filename": "ppa-nul", "format": "ppa_nul"}],
+            }
+        }
+    )
     return ats
 
 
@@ -123,14 +108,16 @@ def configure_client(services: ServiceFactory, *, _ats: ATS, _authority: str = A
     """
 
     return services.process(
-        "client", [
+        "client",
+        [
             sys.executable,
             TEST_DIRECTORY / "pp2_tlv_client.py",
             "127.0.0.1",
             str(_ats.proxy_protocol_port),
             _authority,
             "/test",
-        ])
+        ],
+    )
 
 
 def test_log_field_pp_escape(ats_factory: ATSFactory, services: ServiceFactory) -> None:
@@ -185,6 +172,7 @@ def test_log_field_pp_nul(authority: str, expected: str, ats_factory: ATSFactory
 
     log = wait_for_file_lines(_ats.log_directory / "ppa-nul.log", r"^nul:", 1, timeout=30)
 
-    assert re.search(
-        rf"(?m)^nul:{re.escape(expected)} test$", log), "The AUTHORITY TLV ends at the NUL and the next field is read correctly."
+    assert re.search(rf"(?m)^nul:{re.escape(expected)} test$", log), (
+        "The AUTHORITY TLV ends at the NUL and the next field is read correctly."
+    )
     assert not re.search(r"(?m)^FORGED", log), "The bytes after the NUL do not reach the log."

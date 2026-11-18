@@ -65,11 +65,14 @@ def configure_ats(ats_factory: ATSFactory, *, _case: str, _origin_port: int) -> 
             pytest.skip("conf_remap.so is required")
         ats.remap_config.add_line(
             f"map http://allow-body.example.com/ {origin} "
-            "@plugin=conf_remap.so @pparam=proxy.config.http.reject_head_with_content=0")
-    ats.records.update({
-        "proxy.config.diags.debug.enabled": 1,
-        "proxy.config.diags.debug.tags": "http|http_trans",
-    })
+            "@plugin=conf_remap.so @pparam=proxy.config.http.reject_head_with_content=0"
+        )
+    ats.records.update(
+        {
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "http|http_trans",
+        }
+    )
     return ats
 
 

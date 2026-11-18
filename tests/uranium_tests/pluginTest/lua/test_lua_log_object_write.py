@@ -32,14 +32,8 @@ def test_lua_log_object_write(ats_factory: ATSFactory, services: ServiceFactory,
 
     origin = services.origin("origin")
     origin.add_response(
-        {
-            "headers": "GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n",
-            "body": ""
-        },
-        {
-            "headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-            "body": "ok"
-        },
+        {"headers": "GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n", "body": ""},
+        {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "body": "ok"},
     )
 
     ats = ats_factory.create("ts")
@@ -53,11 +47,14 @@ def test_lua_log_object_write(ats_factory: ATSFactory, services: ServiceFactory,
     ats.copy_to_config("log_object_write.lua")
     ats.remap_config.add_line(
         f"map http://www.example.com/ http://127.0.0.1:{origin.port}/ "
-        f"@plugin=tslua.so @pparam=--states=1 @pparam={ats.config_directory}/log_object_write.lua")
-    ats.records.update({
-        "proxy.config.diags.debug.enabled": 1,
-        "proxy.config.diags.debug.tags": "ts_lua",
-    })
+        f"@plugin=tslua.so @pparam=--states=1 @pparam={ats.config_directory}/log_object_write.lua"
+    )
+    ats.records.update(
+        {
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "ts_lua",
+        }
+    )
 
     origin.start()
     ats.start()
