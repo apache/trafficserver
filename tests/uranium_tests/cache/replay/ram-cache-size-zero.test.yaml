@@ -59,7 +59,7 @@ urtest:
     log_validation:
       diags_log:
         contains:
-          - expression: "RAM cache disabled"
+          - expression: "WARNING: RAM cache disabled"
             description: "An operator reading diags.log can tell the RAM cache is off on purpose."
 
     remap_config:

@@ -3752,7 +3752,7 @@ RAM Cache
       cache than the host has.
 
    ``0``
-      Disables the RAM cache.
+      Disables the RAM cache, and |TS| logs a warning saying so at startup.
 
    A positive value
       A fixed size, such as **20GB** (21474836480).
