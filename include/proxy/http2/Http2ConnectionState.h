@@ -131,8 +131,8 @@ public:
   void         cleanup_streams();
   void         restart_receiving(Http2Stream *stream);
 
-  /** Update all streams for the peer's newly dictated stream window size. */
-  void update_initial_peer_rwnd(Http2WindowSize new_size);
+  /** Apply a peer INITIAL_WINDOW_SIZE change; on overflow return FLOW_CONTROL_ERROR and change nothing. */
+  [[nodiscard]] Http2ErrorCode update_initial_peer_rwnd(Http2WindowSize new_size);
 
   /** Update all streams for our newly dictated stream window size. */
   void update_initial_local_rwnd(Http2WindowSize new_size);

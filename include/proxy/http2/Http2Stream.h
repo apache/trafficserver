@@ -190,8 +190,8 @@ public:
   Http2StreamId    get_id() const;
   Http2StreamState get_state() const;
   bool             change_state(uint8_t type, uint8_t flags);
-  void             set_peer_rwnd(Http2WindowSize new_size);
-  void             set_local_rwnd(Http2WindowSize new_size);
+  void             set_peer_rwnd(ssize_t new_size);
+  void             set_local_rwnd(ssize_t new_size);
   bool             trailing_header_is_possible() const;
   bool             has_received_header() const;
   bool             is_send_trailer_next() const;
@@ -411,13 +411,13 @@ Http2Stream::get_state() const
 }
 
 inline void
-Http2Stream::set_peer_rwnd(Http2WindowSize new_size)
+Http2Stream::set_peer_rwnd(ssize_t new_size)
 {
   this->_peer_rwnd = new_size;
 }
 
 inline void
-Http2Stream::set_local_rwnd(Http2WindowSize new_size)
+Http2Stream::set_local_rwnd(ssize_t new_size)
 {
   this->_local_rwnd = new_size;
 }
