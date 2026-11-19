@@ -440,10 +440,18 @@ class TestSectionPlacement:
 
     def test_a_chain_without_else_gets_one(self) -> None:
         section = CacheKeySection()
+        section.add(headers("X-A"))
+        with section.branch(BranchKeyword.IF):
+            section.add(headers("X-B"))
+
+        assert section.adds_else
+
+    def test_no_else_without_statements_outside_the_chain(self) -> None:
+        section = CacheKeySection()
         with section.branch(BranchKeyword.IF):
             section.add(headers("X-A"))
 
-        assert section.adds_else
+        assert not section.adds_else
 
     def test_the_branch_closes_when_its_block_raises(self) -> None:
         section = CacheKeySection()

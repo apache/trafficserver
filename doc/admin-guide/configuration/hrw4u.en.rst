@@ -795,9 +795,9 @@ Keys that depend on the request
 
 One ``if``/``elif``/``else`` chain picks key parts by request. Statements
 outside the chain apply to every branch, wherever they sit. Each branch
-becomes its own ``run-plugin "cachekey.so"`` line with the shared parts plus
-its own. If the chain has no ``else``, the compiler adds one with the shared
-parts, so every request gets a key::
+becomes its own ``run-plugin "cachekey.so"`` line with the statements outside
+the chain plus its own. If the chain has no ``else``, the compiler adds one
+with the statements outside the chain::
 
    CACHEKEY {
        cache.key.headers.add("X-Region");
@@ -818,6 +818,9 @@ compiles to::
            run-plugin "cachekey.so" "--key-type=cache_key,parent_selection_url" "--sort-params=true" "--include-headers=X-Region"
    else
        run-plugin "cachekey.so" "--key-type=cache_key,parent_selection_url" "--include-headers=X-Region"
+
+If the section has no statements outside the chain, the compiler adds no
+``else``: a request that matches no branch gets the default ATS key.
 
 Only the first ``cachekey.so`` to run sets the key, so the compiler allows one
 instance per request:

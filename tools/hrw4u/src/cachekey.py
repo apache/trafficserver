@@ -432,7 +432,7 @@ class Branch:
 
 @dataclass(slots=True)
 class CacheKeySection:
-    """The collected CACHEKEY section: parts every request keys on, and at most one chain.
+    """The collected CACHEKEY section: parts every branch keys on, and at most one chain.
 
     shared holds the statements outside the chain, wherever they sit. presence holds
     each tested name once, keyed by its header lowercased, wherever it is tested:
@@ -517,8 +517,11 @@ class CacheKeySection:
 
     @property
     def adds_else(self) -> bool:
-        """True if the chain has no else, so the lowering adds one that keys on the shared parts."""
-        return bool(self.chain) and self.chain[-1].keyword.has_condition
+        """True if the chain has no else and there are statements outside it, so the lowering adds an else with them.
+
+        With nothing outside the chain there is no else: a request that matches no branch keeps the default key.
+        """
+        return bool(self.chain) and self.chain[-1].keyword.has_condition and bool(self.shared.statements)
 
     def conflicts(self) -> list[ConflictError]:
         """The contradictions on each run-plugin line. A conflict in the shared parts is reported once, not per branch."""

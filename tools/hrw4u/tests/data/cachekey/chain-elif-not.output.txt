@@ -5,5 +5,3 @@ elif
     cond %{CLIENT-HEADER:X-B} ="" [AND]
     cond %{CLIENT-URL:PATH} /^b\//
         run-plugin "cachekey.so" "--key-type=cache_key,parent_selection_url" "--include-headers=X-C"
-else
-    run-plugin "cachekey.so" "--key-type=cache_key,parent_selection_url"
