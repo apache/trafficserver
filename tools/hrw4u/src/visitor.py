@@ -1149,8 +1149,9 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
         func and args are the statement's function name and arguments, or None and [] if it isn't a
         function call.
         cache.* key operators belong in CACHEKEY. With a CACHEKEY section, a break in REMAP would
-        skip it, a hand-written run-plugin cachekey.so would try to set the key a second time
-        (ATS keeps only the first), and a write to an @Hrw4u- header would forge a key part.
+        skip it, a hand-written run-plugin cachekey.so would split the key between two instances
+        (ATS keeps the first cache key but the last parent selection URL), and a write to an
+        @Hrw4u- header would forge a key part.
         """
         if ctx.BREAK():
             if self.current_section is SectionType.REMAP and self._program_has_cachekey:

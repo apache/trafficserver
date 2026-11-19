@@ -822,8 +822,9 @@ compiles to::
 If the section has no statements outside the chain, the compiler adds no
 ``else``: a request that matches no branch gets the default ATS key.
 
-Only the first ``cachekey.so`` to run sets the key, so the compiler allows one
-instance per request:
+Only the first ``cachekey.so`` to run sets the cache key, but the last one sets
+the parent selection URL. A second instance would split the two, so the
+compiler makes sure only one runs per request:
 
 - A rule has at most one `CACHEKEY` section, with at most one chain and no
   nested ``if``.
@@ -835,6 +836,11 @@ instance per request:
 - Headers starting with ``@Hrw4u-`` are the compiler's. When the rule has a
   `CACHEKEY` section, no section can set them or read them in a condition or
   a ``{...}`` value, and ``cache.key.headers.*`` can't name them.
+
+The compiler sees only the hrw4u file, so it can't catch another
+``cachekey.so`` on the same remap rule in :file:`remap.config`, or a global one
+in :file:`plugin.config`. Don't add either: ATS also logs an error for every
+request.
 
 Because `CACHEKEY` runs after `REMAP`, make request changes in `REMAP`. The key
 and its conditions see headers and cookies as `REMAP` left them. URL conditions
