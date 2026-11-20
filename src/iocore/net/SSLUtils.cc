@@ -347,8 +347,10 @@ SSL_locking_callback(int mode, int type, const char *file, int line)
 }
 #endif
 
+// Adds every certificate in the BIO to the chain of the context's current certificate, and a reference to each to the given
+// chain, which collects the certificates loaded with that certificate.
 static bool
-SSL_CTX_add_extra_chain_cert_bio(SSL_CTX *ctx, BIO *bio)
+SSL_CTX_add_extra_chain_cert_bio(SSL_CTX *ctx, BIO *bio, STACK_OF(X509) * chain)
 {
   X509 *cert;
 
@@ -369,16 +371,24 @@ SSL_CTX_add_extra_chain_cert_bio(SSL_CTX *ctx, BIO *bio)
       X509_free(cert);
       return false;
     }
+    // The context holds the reference read above now; the chain gets its own.
+    if (X509_up_ref(cert) != 1) {
+      return false;
+    }
+    if (sk_X509_push(chain, cert) == 0) {
+      X509_free(cert);
+      return false;
+    }
   }
 
   return true;
 }
 
 static bool
-SSL_CTX_add_extra_chain_cert_file(SSL_CTX *ctx, const char *chainfile)
+SSL_CTX_add_extra_chain_cert_file(SSL_CTX *ctx, const char *chainfile, STACK_OF(X509) * chain)
 {
   scoped_BIO bio(BIO_new_file(chainfile, "r"));
-  return SSL_CTX_add_extra_chain_cert_bio(ctx, bio.get());
+  return SSL_CTX_add_extra_chain_cert_bio(ctx, bio.get(), chain);
 }
 
 // Callback function for verifying client certificate
@@ -2452,10 +2462,15 @@ SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigPa
       // Stapling was set up for the line's certificates; the replaced one must not keep its response, and the new one
       // gets its own.
       if (ctx && SSLConfigParams::ssl_ocsp_enabled) {
-        // The certificate just loaded is the context's current one.
-        X509 *cert = SSL_CTX_get0_certificate(ctx.get());
+        // The certificate just loaded is the context's current one; its chain is the one the context holds for it.
+        X509 *cert            = SSL_CTX_get0_certificate(ctx.get());
+        STACK_OF(X509) *chain = nullptr;
+
+        if (SSL_CTX_get0_chain_certs(ctx.get(), &chain) != 1) {
+          chain = nullptr;
+        }
         ssl_stapling_remove_replaced_certs(ctx.get());
-        if (!ssl_stapling_init_cert(ctx.get(), cert, cert_path, nullptr)) {
+        if (!ssl_stapling_init_cert(ctx.get(), cert, chain, cert_path, nullptr)) {
           Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", cert_path);
         }
       }
@@ -3250,8 +3265,15 @@ SSLMultiCertConfigLoader::load_certs(SSL_CTX *ctx, const std::vector<std::string
       return false;
     }
 
+    // The certificates loaded with this one, which its OCSP issuer lookup searches.
+    scoped_X509_STACK chain(sk_X509_new_null());
+    if (!chain) {
+      SSLError("failed to allocate the certificate chain for %s", cert_names_list[i].c_str());
+      return false;
+    }
+
     // Load up any additional chain certificates
-    if (!SSL_CTX_add_extra_chain_cert_bio(ctx, bio.get())) {
+    if (!SSL_CTX_add_extra_chain_cert_bio(ctx, bio.get(), chain.get())) {
       Dbg(dbg_ctl_ssl_load, "couldn't add chain to %p", ctx);
       SSLError("failed to load intermediate certificate chain from %s", cert_names_list[i].c_str());
       return false;
@@ -3274,7 +3296,7 @@ SSLMultiCertConfigLoader::load_certs(SSL_CTX *ctx, const std::vector<std::string
     // though it only makes sense in one chain
     if (params->serverCertChainFilename) {
       std::string completeServerCertChainPath(Layout::relative_to(params->serverCertPathOnly, params->serverCertChainFilename));
-      if (!SSL_CTX_add_extra_chain_cert_file(ctx, completeServerCertChainPath.c_str())) {
+      if (!SSL_CTX_add_extra_chain_cert_file(ctx, completeServerCertChainPath.c_str(), chain.get())) {
         SSLError("failed to load global certificate chain from %s", completeServerCertChainPath.c_str());
         return false;
       }
@@ -3288,7 +3310,7 @@ SSLMultiCertConfigLoader::load_certs(SSL_CTX *ctx, const std::vector<std::string
       const char *ca_name = data.ca_list[i].c_str();
       if (ca_name != nullptr) {
         std::string completeServerCertChainPath(Layout::relative_to(params->serverCertPathOnly, ca_name));
-        if (!SSL_CTX_add_extra_chain_cert_file(ctx, completeServerCertChainPath.c_str())) {
+        if (!SSL_CTX_add_extra_chain_cert_file(ctx, completeServerCertChainPath.c_str(), chain.get())) {
           SSLError("failed to load certificate chain from %s", completeServerCertChainPath.c_str());
           return false;
         }
@@ -3301,11 +3323,11 @@ SSLMultiCertConfigLoader::load_certs(SSL_CTX *ctx, const std::vector<std::string
       if (sslMultCertSettings->ocsp_response) {
         const char *ocsp_response_name = data.ocsp_list[i].c_str();
         std::string completeOCSPResponsePath(Layout::relative_to(params->ssl_ocsp_response_path_only, ocsp_response_name));
-        if (!ssl_stapling_init_cert(ctx, cert.get(), cert_names_list[i].c_str(), completeOCSPResponsePath.c_str())) {
+        if (!ssl_stapling_init_cert(ctx, cert.get(), chain.get(), cert_names_list[i].c_str(), completeOCSPResponsePath.c_str())) {
           Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", cert_names_list[i].c_str());
         }
       } else {
-        if (!ssl_stapling_init_cert(ctx, cert.get(), cert_names_list[i].c_str(), nullptr)) {
+        if (!ssl_stapling_init_cert(ctx, cert.get(), chain.get(), cert_names_list[i].c_str(), nullptr)) {
           Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", cert_names_list[i].c_str());
         }
       }

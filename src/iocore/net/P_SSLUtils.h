@@ -181,6 +181,14 @@ namespace detail
     }
   };
 
+  struct X509StackDeleter {
+    void
+    operator()(STACK_OF(X509) * p)
+    {
+      sk_X509_pop_free(p, X509_free);
+    }
+  };
+
 #ifdef OPENSSL_IS_AT_LEAST_OPENSSL3
   struct PKEYCTXDeleter {
     void
@@ -221,9 +229,10 @@ private:
   Regex regex;
 };
 
-using scoped_X509 = std::unique_ptr<X509, ssl::detail::X509Deleter>;
-using scoped_BIO  = std::unique_ptr<BIO, ssl::detail::BIODeleter>;
-using scoped_PKEY = std::unique_ptr<EVP_PKEY, ssl::detail::PKEYDeleter>;
+using scoped_X509       = std::unique_ptr<X509, ssl::detail::X509Deleter>;
+using scoped_BIO        = std::unique_ptr<BIO, ssl::detail::BIODeleter>;
+using scoped_PKEY       = std::unique_ptr<EVP_PKEY, ssl::detail::PKEYDeleter>;
+using scoped_X509_STACK = std::unique_ptr<STACK_OF(X509), ssl::detail::X509StackDeleter>;
 #ifdef OPENSSL_IS_AT_LEAST_OPENSSL3
 using scoped_PKEY_CTX    = std::unique_ptr<EVP_PKEY_CTX, ssl::detail::PKEYCTXDeleter>;
 using scoped_Decoder_CTX = std::unique_ptr<OSSL_DECODER_CTX, ssl::detail::DecoderCTXDeleter>;
