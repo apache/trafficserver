@@ -1031,23 +1031,26 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
             return
 
         self._cachekey = cachekey.CacheKeySection()
-        self._cachekey_items(ctx.sectionBody())
+        self._visit_cachekey_items(ctx.sectionBody())
 
         for error in self._cachekey.conflicts():
             with self.trap(error.statement.source or ctx):
                 raise error
 
-    def _cachekey_items(self, items: Sequence[hrw4uParser.SectionBodyContext | hrw4uParser.BlockItemContext]) -> None:
-        """Collect section or block items. Comments are dropped: the body folds into flags."""
+    def _visit_cachekey_items(self, items: Sequence[hrw4uParser.SectionBodyContext | hrw4uParser.BlockItemContext]) -> None:
+        """Visit the items of the section body or an arm's block.
+
+        Only statements and conditionals are visited; comments are ignored.
+        """
         for item in items:
             if item.conditional():
                 with self.trap(item.conditional()):
-                    self._cachekey_chain(item.conditional())
+                    self._visit_cachekey_chain(item.conditional())
             elif item.statement():
                 with self.trap(item.statement()):
-                    self._cachekey_statement(item.statement())
+                    self._visit_cachekey_statement(item.statement())
 
-    def _cachekey_chain(self, ctx: hrw4uParser.ConditionalContext) -> None:
+    def _visit_cachekey_chain(self, ctx: hrw4uParser.ConditionalContext) -> None:
         arms = [(BranchKeyword.IF, ctx.ifStatement()), *((BranchKeyword.ELIF, arm) for arm in ctx.elifClause())]
         if ctx.elseClause():
             arms.append((BranchKeyword.ELSE, ctx.elseClause()))
@@ -1059,7 +1062,7 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
             with self._cachekey.branch(keyword) as branch:
                 if keyword.has_condition:
                     branch.cond_lines = self._render_condition(arm.condition())
-                self._cachekey_items(arm.block().blockItem())
+                self._visit_cachekey_items(arm.block().blockItem())
 
     def _render_condition(self, cond_ctx: hrw4uParser.ConditionContext) -> list[str]:
         """Compile a condition at indent 0 into its own lines, off the main output."""
@@ -1067,7 +1070,7 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
             self.visit(cond_ctx)
         return lines
 
-    def _cachekey_statement(self, ctx: hrw4uParser.StatementContext) -> None:
+    def _visit_cachekey_statement(self, ctx: hrw4uParser.StatementContext) -> None:
         """Add one CACHEKEY statement to the current branch, or to the shared parts outside the chain.
 
         Expands procedure calls. Raises for anything that isn't a cache.* key statement.
@@ -1083,7 +1086,7 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
             if func in self._proc_registry or '::' in func:
                 sig, bindings = self._resolve_procedure_call(call)
                 with self._proc_context(sig, bindings):
-                    self._cachekey_items(sig.body_ctx.blockItem())
+                    self._visit_cachekey_items(sig.body_ctx.blockItem())
                 return
 
             if cachekey.is_key_name(func):
