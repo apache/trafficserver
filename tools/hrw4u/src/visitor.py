@@ -1043,26 +1043,25 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
         Only statements and conditionals are visited; comments are ignored.
         """
         for item in items:
-            statement = item.statement()
             if item.conditional():
                 with self.trap(item.conditional()):
                     self._visit_cachekey_chain(item.conditional())
-            elif (call := self._procedure_call(statement)) is not None:
+            elif statement := item.statement():
                 with self.trap(statement):
-                    self._visit_cachekey_procedure(call)
-            elif statement:
-                with self.trap(statement):
-                    self._visit_cachekey_statement(statement)
+                    if self._is_procedure_call(statement):
+                        self._visit_cachekey_procedure(statement.functionCall())
+                    else:
+                        self._visit_cachekey_statement(statement)
 
     @staticmethod
-    def _procedure_call(statement: hrw4uParser.StatementContext | None) -> hrw4uParser.FunctionCallContext | None:
-        """The statement's call if it names a procedure, loaded or not.
+    def _is_procedure_call(statement: hrw4uParser.StatementContext) -> bool:
+        """True if the statement calls a procedure, loaded or not.
 
         Procedure names must be qualified, so '::' alone tells a procedure from a cache.* call.
         Catching unloaded ones here reports them as unknown procedures, not as operators CACHEKEY rejects.
         """
-        call = statement.functionCall() if statement else None
-        return call if call and '::' in call.funcName.text else None
+        call = statement.functionCall()
+        return call is not None and '::' in call.funcName.text
 
     def _visit_cachekey_chain(self, ctx: hrw4uParser.ConditionalContext) -> None:
         arms = [(BranchKeyword.IF, ctx.ifStatement()), *((BranchKeyword.ELIF, arm) for arm in ctx.elifClause())]
