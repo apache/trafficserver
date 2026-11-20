@@ -118,7 +118,15 @@ QUICStreamVCAdapter::_consume(size_t len)
     return;
   }
 
-  const size_t consume_len = std::min(len, static_cast<size_t>(std::max<int64_t>(reader->read_avail(), 0)));
+  // A write covers at most the one block _read() handed out, so checking that this much is available is enough;
+  // read_avail() would walk every block the reader holds, on every write.
+  int64_t consume_len = static_cast<int64_t>(len);
+  if (reader->size_limit != INT64_MAX) {
+    consume_len = std::min(consume_len, reader->size_limit);
+  }
+  if (consume_len > 0 && !reader->is_read_avail_more_than(consume_len - 1)) {
+    consume_len = std::max<int64_t>(reader->read_avail(), 0);
+  }
   if (consume_len > 0) {
     reader->consume(consume_len);
     this->_write_vio.ndone += consume_len;
@@ -360,8 +368,10 @@ QUICStreamVCAdapter::reenable(VIO *vio)
     return;
   }
 
-  const bool has_buffered_data = vio->get_reader() != nullptr && vio->get_reader()->read_avail() > 0;
-  const bool needs_fin         = vio->nbytes != INT64_MAX && vio->ntodo() == 0;
+  // Whether any data is waiting, without read_avail() counting every buffered byte on each reenable.
+  IOBufferReader *reader            = vio->get_reader();
+  const bool      has_buffered_data = reader != nullptr && reader->size_limit > 0 && reader->is_read_avail_more_than(0);
+  const bool      needs_fin         = vio->nbytes != INT64_MAX && vio->ntodo() == 0;
   if (has_buffered_data || needs_fin) {
     this->stream().on_write();
   }
