@@ -750,7 +750,7 @@ cache.key.headers.add("A", "B")        --include-headers=A,B                    
 cache.key.cookies.add("a", "b")        --include-cookies=a,b                    Add these cookies
 cache.key.headers.exists("A", "B")     --include-headers=@Hrw4u-Header-A,...    Add whether these headers are present
 cache.key.cookies.exists("a", "b")     --include-headers=@Hrw4u-Cookie-a,...    Add whether these cookies are present
-cache.key += "{...}"                   --include-headers=@Hrw4u-Key-NN          Add a computed value
+cache.key += "{...}"                   --include-headers=@Hrw4u-Key-<hash>      Add a computed value
 ====================================== ======================================== =========================================
 
 The key starts with cachekey.so's default prefix, ``/host/port``, so a rule
@@ -775,8 +775,9 @@ requests without ``sid``.
 absent. ``cache.key.cookies.exists("sid", "SID")`` fails to compile: the two
 cookies can't be told apart in the key.
 
-``cache.key +=`` takes any string. The compiler sets the value into a numbered
-``@Hrw4u-Key-NN`` header and adds that header to the key::
+``cache.key +=`` takes any string. The compiler sets the value into an
+``@Hrw4u-Key-`` header named after a hash of the value, and adds that header
+to the key::
 
    CACHEKEY {
        cache.key += "{geo.COUNTRY}";
@@ -785,10 +786,13 @@ cookies can't be told apart in the key.
 compiles to::
 
    cond %{REMAP_PSEUDO_HOOK} [AND]
-       set-header @Hrw4u-Key-01 "%{GEO:COUNTRY}"
-       run-plugin "cachekey.so" "--key-type=cache_key,parent_selection_url" "--include-headers=@Hrw4u-Key-01"
+       set-header @Hrw4u-Key-264903ec "%{GEO:COUNTRY}"
+       run-plugin "cachekey.so" "--key-type=cache_key,parent_selection_url" "--include-headers=@Hrw4u-Key-264903ec"
 
-A `CACHEKEY` section allows at most 99 ``cache.key +=`` values.
+The header's name is part of the key. Since only the value sets it, adding,
+moving, or removing other statements leaves this part of the key alone.
+Editing the value changes the name, and so the key. The same value twice is
+one part.
 
 Keys that depend on the request
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

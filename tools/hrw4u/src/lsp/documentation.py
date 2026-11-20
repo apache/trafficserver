@@ -1098,11 +1098,11 @@ LSP_FUNCTION_DOCUMENTATION: Final[dict[str, FunctionDoc]] = {
         name="Cache Key",
         category="Cache Key Assignment",
         description=(
-            "Adds a computed value to the key: the compiler copies it to a numbered @Hrw4u-Key-NN header and keys on that "
-            "header. A CACHEKEY section allows at most 99 values."
+            "Adds a computed value to the key: the compiler copies it to an @Hrw4u-Key- header named after a hash of the "
+            "value and keys on that header, so editing other statements never changes it."
         ),
         syntax="cache.key += \"<expr>\"",
-        maps_to="set-header @Hrw4u-Key-01 \"<expr>\" and cachekey.so --include-headers=@Hrw4u-Key-01",
+        maps_to="set-header @Hrw4u-Key-<hash> \"<expr>\" and cachekey.so --include-headers=@Hrw4u-Key-<hash>",
         usage_context="CACHEKEY only. Allowed in its if/elif/else chain.",
         examples=["cache.key += \"{inbound.req.@Geo-Country}\";"],
     ),

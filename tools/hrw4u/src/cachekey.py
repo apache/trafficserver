@@ -25,6 +25,7 @@ exclusive, so exactly one cachekey.so instance runs per request.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -60,7 +61,7 @@ def is_key_name(name: str) -> bool:
 
 
 def names_reserved_header(name: str) -> bool:
-    """True if a header symbol, such as inbound.req.@Hrw4u-Key-01, is one of the lowering's headers."""
+    """True if a header symbol, such as inbound.req.@Hrw4u-Key-264903ec, is one of the lowering's headers."""
     return f".{RESERVED_HEADER_PREFIX}".lower() in name.lower()
 
 
@@ -349,9 +350,16 @@ def run_plugin_line(flags: list[str]) -> str:
     return " ".join([f'run-plugin "{PLUGIN}"', *(f'"{flag}"' for flag in flags)])
 
 
-# cachekey.so sorts --include-headers as strings, so the numbers are zero-padded.
-KEY_HEADER_FORMAT: Final[str] = "@Hrw4u-Key-{:02d}"
-MAX_KEY_PARTS: Final[int] = 99
+# cachekey.so keys on a header's name as well as its value, so the name is a hash of
+# the value: editing other statements never changes it.
+KEY_HEADER_PREFIX: Final[str] = "@Hrw4u-Key-"
+KEY_HASH_LENGTH: Final[int] = 8
+
+
+def key_header(value: str) -> str:
+    """The @ header for a cache.key += value, a quoted HRW string."""
+    return KEY_HEADER_PREFIX + hashlib.sha256(value[1:-1].encode()).hexdigest()[:KEY_HASH_LENGTH]
+
 
 HOOK_LINE: Final[str] = f"cond %{{{SectionType.CACHEKEY.hook_name}}} [AND]"
 INDENT: Final[str] = " " * SystemDefaults.INDENT_SPACES
@@ -382,7 +390,9 @@ class KeyParts:
     def plugin_lines(self, depth: int) -> list[str]:
         """The set-header for each computed part, then the run-plugin cachekey.so line."""
         pad = INDENT * depth
-        lines = [f"{pad}set-header {part.header} {part.value}" for part in self.computed]
+        # A value written twice, in shared and in a branch, is one header set once.
+        parts = {part.header: part for part in self.computed}.values()
+        lines = [f"{pad}set-header {part.header} {part.value}" for part in parts]
         lines.append(pad + run_plugin_line(merge(self.statements)))
         return lines
 
@@ -444,7 +454,7 @@ class CacheKeySection:
     chain: list[Branch] = field(default_factory=list)
     presence: dict[str, PresenceCheck] = field(default_factory=dict)
     _open: Branch | None = field(default=None, init=False, repr=False)
-    _key_part_count: int = field(default=0, init=False, repr=False)
+    _key_part_values: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _statement_count: int = field(default=0, init=False, repr=False)
 
     @contextmanager
@@ -491,11 +501,12 @@ class CacheKeySection:
         self._key_on(CacheKeyStatement(HEADERS_ADD_NAME, (header,), source))
 
     def _new_key_part(self, value: str) -> KeyPart:
-        """Number the next key part. Numbers run across the whole section, not per branch."""
-        if self._key_part_count == MAX_KEY_PARTS:
-            raise SymbolResolutionError(KEY_NAME, f"CACHEKEY allows at most {MAX_KEY_PARTS} cache.key += values")
-        self._key_part_count += 1
-        return KeyPart(KEY_HEADER_FORMAT.format(self._key_part_count), value)
+        """Name a key part after its value. The same value twice is one part."""
+        header = key_header(value)
+        seen = self._key_part_values.setdefault(header, value)
+        if seen != value:
+            raise SymbolResolutionError(KEY_NAME, f"cache.key += {value} and {seen} hash to the same {header}; reword one")
+        return KeyPart(header, value)
 
     def _add_presence(self, statement: CacheKeyStatement) -> None:
         """Test each name in a cache.key.*.exists statement, and key on its header.

@@ -26,13 +26,13 @@ from antlr4 import CommonTokenStream, InputStream
 from hrw4u.cachekey import (
     CACHEKEY_STATEMENTS,
     KEY_TYPE_FLAG,
-    MAX_KEY_PARTS,
     PRESENCE_STATEMENTS,
     BranchKeyword,
     CacheKeySection,
     CacheKeyStatement,
     ConflictError,
     check_conflicts,
+    key_header,
     merge,
     names_reserved_header,
     parse_assignment,
@@ -494,22 +494,37 @@ class TestSectionPresence:
 
 
 class TestSectionComputed:
-    def test_numbers_run_across_arms(self) -> None:
+    def test_names_a_part_after_its_value(self) -> None:
         section = CacheKeySection()
         with section.branch(BranchKeyword.IF):
-            section.add_computed('"a"')
+            section.add_computed('"%{GEO:COUNTRY}"')
         with section.branch(BranchKeyword.ELSE):
             section.add_computed('"b"')
+            section.add_computed('"%{GEO:COUNTRY}"')
 
-        assert [branch.parts.computed[0].header for branch in section.chain] == ["@Hrw4u-Key-01", "@Hrw4u-Key-02"]
+        assert [part.header for part in section.chain[0].parts.computed] == [key_header('"%{GEO:COUNTRY}"')]
+        assert [part.header for part in section.chain[1].parts.computed] == [key_header('"b"'), key_header('"%{GEO:COUNTRY}"')]
 
-    def test_caps_the_parts(self) -> None:
+    def test_a_name_never_changes(self) -> None:
+        assert key_header('"%{GEO:COUNTRY}"') == "@Hrw4u-Key-264903ec"
+
+    def test_sets_a_shared_and_branch_part_once(self) -> None:
         section = CacheKeySection()
-        for _ in range(MAX_KEY_PARTS):
+        section.add_computed('"v"')
+        with section.branch(BranchKeyword.IF):
             section.add_computed('"v"')
 
-        with pytest.raises(SymbolResolutionError, match=f"at most {MAX_KEY_PARTS}"):
-            section.add_computed('"v"')
+        lines = (section.shared + section.chain[0].parts).plugin_lines(0)
+        header = key_header('"v"')
+        assert [line for line in lines if line.startswith("set-header")] == [f'set-header {header} "v"']
+
+    def test_rejects_two_values_with_one_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("hrw4u.cachekey.KEY_HASH_LENGTH", 0)
+        section = CacheKeySection()
+        section.add_computed('"a"')
+
+        with pytest.raises(SymbolResolutionError, match="hash to the same"):
+            section.add_computed('"b"')
 
 
 class TestSectionConflicts:
