@@ -1043,12 +1043,26 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
         Only statements and conditionals are visited; comments are ignored.
         """
         for item in items:
+            statement = item.statement()
             if item.conditional():
                 with self.trap(item.conditional()):
                     self._visit_cachekey_chain(item.conditional())
-            elif item.statement():
-                with self.trap(item.statement()):
-                    self._visit_cachekey_statement(item.statement())
+            elif (call := self._procedure_call(statement)) is not None:
+                with self.trap(statement):
+                    self._visit_cachekey_procedure(call)
+            elif statement:
+                with self.trap(statement):
+                    self._visit_cachekey_statement(statement)
+
+    @staticmethod
+    def _procedure_call(statement: hrw4uParser.StatementContext | None) -> hrw4uParser.FunctionCallContext | None:
+        """The statement's call if it names a procedure, loaded or not.
+
+        Procedure names must be qualified, so '::' alone tells a procedure from a cache.* call.
+        Catching unloaded ones here reports them as unknown procedures, not as operators CACHEKEY rejects.
+        """
+        call = statement.functionCall() if statement else None
+        return call if call and '::' in call.funcName.text else None
 
     def _visit_cachekey_chain(self, ctx: hrw4uParser.ConditionalContext) -> None:
         arms = [(BranchKeyword.IF, ctx.ifStatement()), *((BranchKeyword.ELIF, arm) for arm in ctx.elifClause())]
@@ -1064,16 +1078,16 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
                     branch.cond_lines = self._render_condition(arm.condition())
                 self._visit_cachekey_items(arm.block().blockItem())
 
-    def _render_condition(self, cond_ctx: hrw4uParser.ConditionContext) -> list[str]:
-        """Compile a condition at indent 0 into its own lines, off the main output."""
-        with self.detached_output() as lines:
-            self.visit(cond_ctx)
-        return lines
+    def _visit_cachekey_procedure(self, call: hrw4uParser.FunctionCallContext) -> None:
+        """Visit a procedure's body as if its items were written at the call."""
+        sig, bindings = self._resolve_procedure_call(call)
+        with self._proc_context(sig, bindings):
+            self._visit_cachekey_items(sig.body_ctx.blockItem())
 
     def _visit_cachekey_statement(self, ctx: hrw4uParser.StatementContext) -> None:
         """Add one CACHEKEY statement to the current branch, or to the shared parts outside the chain.
 
-        Expands procedure calls. Raises for anything that isn't a cache.* key statement.
+        Raises for anything that isn't a cache.* key statement.
         """
         if ctx.BREAK():
             raise SymbolResolutionError(
@@ -1083,12 +1097,6 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
         call = ctx.functionCall()
         if call:
             func = call.funcName.text
-            if func in self._proc_registry or '::' in func:
-                sig, bindings = self._resolve_procedure_call(call)
-                with self._proc_context(sig, bindings):
-                    self._visit_cachekey_items(sig.body_ctx.blockItem())
-                return
-
             if cachekey.is_key_name(func):
                 values = call.argumentList().value() if call.argumentList() else []
                 self._cachekey.add(cachekey.parse_statement(func, [self._cachekey_arg(value) for value in values], ctx))
@@ -1115,6 +1123,12 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
 
         op = lhs if ctx.EQUAL() else f"{lhs} +="
         raise SymbolResolutionError(lhs, f"operator '{op}' not allowed in CACHEKEY")
+
+    def _render_condition(self, cond_ctx: hrw4uParser.ConditionContext) -> list[str]:
+        """Compile a condition at indent 0 into its own lines, off the main output."""
+        with self.detached_output() as lines:
+            self.visit(cond_ctx)
+        return lines
 
     def _cachekey_arg(self, value: hrw4uParser.ValueContext) -> str:
         """Source text of a value in a cache.* call or assignment, with $params substituted in a string.
