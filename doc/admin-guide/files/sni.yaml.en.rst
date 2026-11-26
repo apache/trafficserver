@@ -379,6 +379,9 @@ tunnel_route                             Inbound   Destination as an FQDN and po
                                                    This will forward all traffic to the specified destination without first terminating
                                                    the incoming TLS connection.
 
+                                                   Only TLS over TCP connections can be routed this way, or with ``forward_route`` or
+                                                   ``partial_blind_route``.
+
                                                    The destination port can be designated with the literal string
                                                    ``{inbound_local_port}`` to specify that |TS| should connect to the tunnel route's
                                                    port on the same destination port that the incoming connection had. For

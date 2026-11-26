@@ -28,9 +28,15 @@
 
 #include "SNIActionPerformer.h"
 
-#include "P_SSLNetVConnection.h"
+#include "tscore/ink_config.h"
 #include "P_SSLUtils.h"
+#include "iocore/net/NetVConnection.h"
+#include "iocore/net/TLSALPNSupport.h"
+#include "iocore/net/TLSBasicSupport.h"
+#include "iocore/net/TLSEarlyDataSupport.h"
+#include "iocore/net/TLSSNISupport.h"
 #include "iocore/net/TLSTunnelSupport.h"
+#include "records/RecHttp.h"
 
 #include <optional>
 #include <string_view>
@@ -198,13 +204,19 @@ TunnelDestination::TunnelDestination(const std::string_view &dest, SNIRoutingTyp
 int
 TunnelDestination::SNIAction(SSL &ssl, const Context &ctx) const
 {
-  auto snis      = TLSSNISupport::getInstance(&ssl);
-  auto tuns      = TLSTunnelSupport::getInstance(&ssl);
-  auto alpns     = ALPNSupport::getInstance(&ssl);
-  auto ssl_netvc = SSLNetVCAccess(&ssl);
+  auto snis  = TLSSNISupport::getInstance(&ssl);
+  auto tuns  = TLSTunnelSupport::getInstance(&ssl);
+  auto alpns = ALPNSupport::getInstance(&ssl);
+  auto netvc = NetVCAccess(&ssl);
 
-  if (snis == nullptr || tuns == nullptr || alpns == nullptr || ssl_netvc == nullptr) {
+  if (snis == nullptr || alpns == nullptr || netvc == nullptr) {
     return SSL_TLSEXT_ERR_OK;
+  }
+
+  if (tuns == nullptr) {
+    // The connection cannot be tunnelled, so refuse it rather than serve here a name that is meant to be tunnelled.
+    Dbg(dbg_ctl_ssl_sni, "routing to %s needs TLS tunnel support - denying connection", destination.c_str());
+    return SSL_TLSEXT_ERR_ALERT_FATAL;
   }
 
   const char *servername = snis->get_sni_server_name();
@@ -225,7 +237,7 @@ TunnelDestination::SNIAction(SSL &ssl, const Context &ctx) const
       auto const shape = fnArrIndex == OpId::MATCH_GROUPS ? names_port(fixed_dst) : std::nullopt;
 
       // Dispatch to the correct tunnel destination port function.
-      fixed_dst        = fix_destination[fnArrIndex](fixed_dst, var_start_pos, ctx, ssl_netvc, has_dynamic_port);
+      fixed_dst        = fix_destination[fnArrIndex](fixed_dst, var_start_pos, ctx, netvc, has_dynamic_port);
       port_is_dynamic |= has_dynamic_port;
       if (fnArrIndex == OpId::MATCH_GROUPS && names_port(fixed_dst) != shape) {
         Dbg(dbg_ctl_ssl_sni, "Refusing fqdn [%s]: destination [%s], configured [%s], does not keep the configured shape",
@@ -246,7 +258,7 @@ TunnelDestination::SNIAction(SSL &ssl, const Context &ctx) const
   }
 
   if (type == SNIRoutingType::BLIND) {
-    ssl_netvc->attributes = HttpProxyPort::TRANSPORT_BLIND_TUNNEL;
+    netvc->attributes = HttpProxyPort::TRANSPORT_BLIND_TUNNEL;
   }
 
   // ALPN
@@ -477,22 +489,28 @@ SNI_IpAllow::SNIAction(SSL &ssl, ActionItem::Context const & /* ctx ATS_UNUSED *
     return SSL_TLSEXT_ERR_OK;
   }
 
-  auto            ssl_vc    = SSLNetVCAccess(&ssl);
+  auto netvc = NetVCAccess(&ssl);
+
+  if (netvc == nullptr) {
+    Dbg(dbg_ctl_ssl_sni, "no connection to check the ip_allow for %s - denying connection", server_name.c_str());
+    return SSL_TLSEXT_ERR_ALERT_FATAL;
+  }
+
   const sockaddr *client_ip = nullptr;
   for (int i = 0; i < IpAllow::Subject::MAX_SUBJECTS; ++i) {
     if (IpAllow::Subject::PEER == IpAllow::subjects[i]) {
-      client_ip = ssl_vc->get_effective_remote_addr();
+      client_ip = netvc->get_effective_remote_addr();
       break;
     } else if (IpAllow::Subject::PROXY == IpAllow::subjects[i] &&
-               ssl_vc->get_proxy_protocol_version() != ProxyProtocolVersion::UNDEFINED) {
-      if (sockaddr const *proxy_ip = ssl_vc->get_proxy_protocol_src_addr(); proxy_ip != nullptr) {
+               netvc->get_proxy_protocol_version() != ProxyProtocolVersion::UNDEFINED) {
+      if (sockaddr const *proxy_ip = netvc->get_proxy_protocol_src_addr(); proxy_ip != nullptr) {
         client_ip = proxy_ip;
         break;
       }
     }
   }
   if (client_ip == nullptr) {
-    client_ip = ssl_vc->get_remote_addr();
+    client_ip = netvc->get_remote_addr();
   }
   swoc::IPAddr ip = swoc::IPAddr(client_ip);
 
