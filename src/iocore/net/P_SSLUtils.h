@@ -139,7 +139,7 @@ bool setClientTrust(SSL *ssl, ClientTrust *trust);
 
     @return false if the handshake must fail.
  */
-bool applySNISettingsAfterCertHooks(SSL *ssl, SSLNetVConnection *sslnetvc);
+bool applySNISettingsAfterCertHooks(SSL *ssl);
 
 /** Digest the client CA scope named by @a file and @a dir, for the session id context.
 

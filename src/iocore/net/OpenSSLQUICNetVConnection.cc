@@ -223,6 +223,7 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
   ALPNSupport::clear();
   TLSBasicSupport::clear();
   TLSEventSupport::clear();
+  TLSSNISupport::_clear();
   TLSCertSwitchSupport::_clear();
   this->_client_hello_rejected = false;
 

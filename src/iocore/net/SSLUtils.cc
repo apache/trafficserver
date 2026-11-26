@@ -487,11 +487,8 @@ ssl_custom_verify_client_callback(SSL *ssl, uint8_t *out_alert)
     *out_alert = SSL_AD_INTERNAL_ERROR;
     return ssl_verify_invalid;
   }
-  // QUIC binds TLSBasicSupport without ever calling SSLNetVCAttach(), so this is null on an H3
-  // connection even though tbs is not. Only the per-connection CA override below needs it.
-  SSLNetVConnection *netvc      = SSLNetVCAccess(ssl);
-  TLSSNISupport     *snis       = TLSSNISupport::getInstance(ssl);
-  const char        *servername = snis != nullptr ? snis->get_sni_server_name() : "";
+  TLSSNISupport *snis       = TLSSNISupport::getInstance(ssl);
+  const char    *servername = snis != nullptr ? snis->get_sni_server_name() : "";
 
   SSL_CTX *ctx = SSL_get_SSL_CTX(ssl);
 
@@ -541,10 +538,8 @@ ssl_custom_verify_client_callback(SSL *ssl, uint8_t *out_alert)
   // A per-SNI verify_client action may have pinned a CA file/dir onto this connection via
   // setClientCertCACerts(), which BoringSSL exposes no getter for. Use the store it stashed rather
   // than opening and parsing the same files again on the event thread, once per connection.
-  const char *ca_cert_file = netvc != nullptr ? netvc->get_ca_cert_file() : nullptr;
-  const char *ca_cert_dir  = netvc != nullptr ? netvc->get_ca_cert_dir() : nullptr;
-  bool const  ca_configured =
-    (ca_cert_file != nullptr && ca_cert_file[0] != '\0') || (ca_cert_dir != nullptr && ca_cert_dir[0] != '\0');
+  bool const  ca_configured = snis != nullptr && (snis->hints_from_sni.verify_client_ca_file.has_value() ||
+                                                 snis->hints_from_sni.verify_client_ca_dir.has_value());
   X509_STORE *verify_store =
     ssl_verify_store_index >= 0 ? static_cast<X509_STORE *>(SSL_get_ex_data(ssl, ssl_verify_store_index)) : nullptr;
   if (verify_store == nullptr) {
@@ -871,12 +866,15 @@ select_certificate(TLSCertSwitchSupport *tcss, SSL *ssl, [[maybe_unused]] void *
 }
 
 bool
-applySNISettingsAfterCertHooks(SSL *ssl, SSLNetVConnection *sslnetvc)
+applySNISettingsAfterCertHooks(SSL *ssl)
 {
 #if TS_HAS_TLS_SESSION_TICKET
-  // After replacing the SSL_CTX, make sure the overridden ca_cert_file is still set
-  if (sslnetvc) {
-    setClientCertCACerts(ssl, sslnetvc->get_ca_cert_file(), sslnetvc->get_ca_cert_dir());
+  // After replacing the SSL_CTX, make sure the verify_client_ca_certs override is still set
+  if (TLSSNISupport *snis = TLSSNISupport::getInstance(ssl); snis != nullptr) {
+    auto const &hints = snis->hints_from_sni;
+
+    setClientCertCACerts(ssl, hints.verify_client_ca_file ? hints.verify_client_ca_file->c_str() : nullptr,
+                         hints.verify_client_ca_dir ? hints.verify_client_ca_dir->c_str() : nullptr);
   }
 
   if (!ssl_apply_sni_session_ticket_properties(ssl)) {
@@ -964,7 +962,7 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
     }
   }
 
-  if (retval == 1 && !applySNISettingsAfterCertHooks(ssl, sslnetvc)) {
+  if (retval == 1 && !applySNISettingsAfterCertHooks(ssl)) {
     retval = 0;
   }
 

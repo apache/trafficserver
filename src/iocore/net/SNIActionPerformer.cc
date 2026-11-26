@@ -349,19 +349,27 @@ VerifyClient::~VerifyClient() {}
 int
 VerifyClient::SNIAction(SSL &ssl, const Context & /* ctx ATS_UNUSED */) const
 {
-  auto snis   = TLSSNISupport::getInstance(&ssl);
-  auto ssl_vc = SSLNetVCAccess(&ssl);
+  auto snis = TLSSNISupport::getInstance(&ssl);
 
-  if (snis == nullptr || ssl_vc == nullptr) {
+  if (snis == nullptr) {
     return SSL_TLSEXT_ERR_OK;
   }
 
   const char *servername = snis->get_sni_server_name();
   Dbg(dbg_ctl_ssl_sni, "action verify param %d, fqdn [%s]", this->mode, servername);
-  setClientCertLevel(ssl_vc->ssl, this->mode);
-  ssl_vc->set_ca_cert_file(ca_file, ca_dir);
-  setClientCertCACerts(ssl_vc->ssl, ssl_vc->get_ca_cert_file(), ssl_vc->get_ca_cert_dir());
-  if (trust && !setClientTrust(ssl_vc->ssl, trust.get())) {
+  setClientCertLevel(&ssl, this->mode);
+
+  auto &hints = snis->hints_from_sni;
+
+  if (!ca_file.empty()) {
+    hints.verify_client_ca_file.emplace(ca_file);
+  }
+  if (!ca_dir.empty()) {
+    hints.verify_client_ca_dir.emplace(ca_dir);
+  }
+  setClientCertCACerts(&ssl, hints.verify_client_ca_file ? hints.verify_client_ca_file->c_str() : nullptr,
+                       hints.verify_client_ca_dir ? hints.verify_client_ca_dir->c_str() : nullptr);
+  if (trust && !setClientTrust(&ssl, trust.get())) {
     return SSL_TLSEXT_ERR_ALERT_FATAL;
   }
 

@@ -150,6 +150,7 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
   ALPNSupport::clear();
   TLSBasicSupport::clear();
   TLSEventSupport::clear();
+  TLSSNISupport::_clear();
   TLSCertSwitchSupport::_clear();
 
   this->_packet_handler->close_connection(this);
