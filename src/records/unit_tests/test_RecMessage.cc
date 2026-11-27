@@ -27,6 +27,7 @@
 #include "../P_RecFile.h"
 #include "../P_RecMessage.h"
 #include "../P_RecUtils.h"
+#include "records/RecCore.h"
 #include "test_Diags.h"
 #include "tscore/ink_memory.h"
 
@@ -81,8 +82,8 @@ gives_reason(const std::string &why)
   return ContainsSubstring("(" + why + ")");
 }
 
-// A rejected header drops every persistent stat, so the reader must say which file it rejected and why. Returns that
-// warning.
+// A snapshot the reader cannot use drops every persistent stat, so the reader must say which file it refused and why.
+// Returns that warning, "snapshot accepted" if the read succeeded, or how many warnings there were.
 std::string
 rejected_read_warning(const std::filesystem::path &path)
 {
@@ -678,4 +679,54 @@ TEST_CASE("RecMessageUnmarshalNext accepts every stat kind the writer emits", "[
   CHECK(warnings().empty());
   ats_free(in);
   std::filesystem::remove(path);
+}
+
+namespace
+{
+// Takes the records Diags away, as traffic_layout runs, and puts it back even when a check fails.
+struct WithoutRecordsDiags {
+  WithoutRecordsDiags() { RecSetDiags(nullptr); }
+  ~WithoutRecordsDiags() { RecSetDiags(diags()); }
+  WithoutRecordsDiags(const WithoutRecordsDiags &)            = delete;
+  WithoutRecordsDiags &operator=(const WithoutRecordsDiags &) = delete;
+};
+} // namespace
+
+// traffic_layout reads the snapshot without any Diags, so a warning written through the global Diags dereferences null
+// there. Here the global Diags still catches messages and only the records Diags is gone, so a rejection that logs
+// anything at all has gone through the global one.
+TEST_CASE("RecMessage logs a rejected snapshot only through the records Diags", "[librecords][RecMessage]")
+{
+  SECTION("a header that does not match the file")
+  {
+    RecMessageHdr hdr{};
+    auto          path = snap_path("nodiags-header");
+
+    hdr.o_start = sizeof(RecMessageHdr);
+    hdr.o_write = hdr.o_end = hdr.o_start + 4096;
+    write_snap(path, &hdr, sizeof(hdr));
+
+    WithoutRecordsDiags guard;
+    warnings().clear();
+    CHECK(RecMessageReadFromDisk(path.c_str()) == nullptr);
+    CHECK(warnings().empty());
+    std::filesystem::remove(path);
+  }
+  SECTION("an element that is not a stat")
+  {
+    auto          path = snap_path("nodiags-element");
+    RecMessage   *msg  = marshal_records(1);
+    RecMessageItr itr;
+    RecRecord    *got = nullptr;
+
+    element_record(first_element(msg))->rec_type = RECT_CONFIG;
+
+    RecMessage *in = write_and_read(msg, path);
+
+    WithoutRecordsDiags guard;
+    CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK(warnings().empty());
+    ats_free(in);
+    std::filesystem::remove(path);
+  }
 }
