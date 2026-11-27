@@ -65,6 +65,22 @@ def test_plugin_yaml_directory_stops_startup(ats_factory: ATSFactory) -> None:
     ats.start()
 
 
+def test_plugin_yaml_dangling_symlink_stops_startup(ats_factory: ATSFactory) -> None:
+    """A plugin.yaml symbolic link whose target is missing stops startup.
+
+    It must not fall back to plugin.config, which would start with no plugins.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    """
+
+    ats = ats_factory.create("ts", enable_cache=False)
+    # The config directory is filled in on start, which keeps this link.
+    ats.config_directory.mkdir(parents=True, exist_ok=True)
+    (ats.config_directory / "plugin.yaml").symlink_to("missing-plugin.yaml")
+    ats.expect_start_failure(r"EMERGENCY: plugin\.yaml: failed to open: .*the target of the symbolic link is missing")
+    ats.start()
+
+
 # Each document names no plugins, so it loads none, the same as plugins: [].
 EMPTY_PLUGIN_YAML = {
     "empty_file": "",

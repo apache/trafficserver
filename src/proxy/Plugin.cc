@@ -551,7 +551,14 @@ parse_plugin_yaml(const char *yaml_path)
   // path tests the file that is actually read.
   ats_scoped_fd fd(open(yaml_path, O_RDONLY | O_CLOEXEC | O_NONBLOCK));
   if (fd < 0) {
-    result.errata.note("failed to open: {}", strerror(errno));
+    int const err = errno;
+    // open() follows a symbolic link, so one whose target is missing fails as
+    // if there were no file at all. Say so, since the link itself is there.
+    if (struct stat st; err == ENOENT && lstat(yaml_path, &st) == 0 && S_ISLNK(st.st_mode)) {
+      result.errata.note("failed to open: {} (the target of the symbolic link is missing)", strerror(err));
+    } else {
+      result.errata.note("failed to open: {}", strerror(err));
+    }
     return result;
   }
   if (struct stat st; fstat(fd, &st) != 0) {
@@ -818,7 +825,11 @@ plugin_yaml_init(bool validateOnly)
   };
 
   yaml_path = RecConfigReadConfigPath(nullptr, ts::filename::PLUGIN_YAML);
-  if (access(yaml_path, R_OK) != 0) {
+  // Fall back to plugin.config only when there is no plugin.yaml at all. This
+  // uses lstat() because access() and stat() follow a symbolic link, so a link
+  // whose target is missing would look the same as no plugin.yaml. A plugin.yaml
+  // that is there but cannot be read is reported by parse_plugin_yaml().
+  if (struct stat st; lstat(yaml_path, &st) != 0) {
     if (errno != ENOENT) {
       return fail(std::string(ts::filename::PLUGIN_YAML) + ": " + strerror(errno));
     }

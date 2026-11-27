@@ -573,7 +573,7 @@ plugins:
 
 TEST_CASE("parse_plugin_yaml - directory is a config error", "[plugin_yaml]")
 {
-  // A directory passes the access() check at startup. The file type check
+  // A directory passes the existence check at startup. The file type check
   // rejects it before any read so the error names the cause.
   TempPath dir("dir");
   REQUIRE(std::filesystem::create_directory(dir.path()));
@@ -632,6 +632,20 @@ TEST_CASE("parse_plugin_yaml - read error is a config error", "[plugin_yaml]")
   CHECK(std::string(result.errata.front().text()) == std::string("failed to read: ") + strerror(EIO));
 }
 #endif
+
+TEST_CASE("parse_plugin_yaml - symbolic link to a missing file is a config error", "[plugin_yaml]")
+{
+  // open() follows the link and fails as for no file, so the message must say
+  // the link is there and its target is not.
+  TempPath link("dangling");
+  std::filesystem::create_symlink(std::string(link.path()) + ".missing", link.path());
+
+  auto result = parse_plugin_yaml(link.path());
+
+  REQUIRE_FALSE(result.ok());
+  CHECK(std::string(result.errata.front().text()) ==
+        std::string("failed to open: ") + strerror(ENOENT) + " (the target of the symbolic link is missing)");
+}
 
 TEST_CASE("parse_plugin_yaml - nonexistent file", "[plugin_yaml]")
 {

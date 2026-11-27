@@ -36,7 +36,10 @@ Configuration File Fallback
 |TS| will attempt to load :file:`plugin.yaml` first. If this file is
 not found, it will fall back to loading :file:`plugin.config`. If both
 files exist, only :file:`plugin.yaml` will be used. This allows for a
-gradual migration from the legacy configuration format to YAML.
+gradual migration from the legacy configuration format to YAML. A
+:file:`plugin.yaml` that is there but cannot be read, including a
+symbolic link whose target is missing, does not fall back; see
+`Load Errors`_.
 
 Format
 ======
@@ -378,8 +381,8 @@ Load Errors
 If :file:`plugin.yaml` exists but cannot be loaded as written, |TS| does
 not start. Examples are:
 
-- a file that cannot be read, or a path that is not a regular file (such
-  as a directory)
+- a file that cannot be read, a path that is not a regular file (such
+  as a directory), or a symbolic link whose target is missing
 - invalid YAML, or a YAML document after the first that is not empty
   (an empty one, such as a trailing ``---``, is accepted)
 - a document with no ``plugins`` key, or one that is not a map (such as
