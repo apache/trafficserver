@@ -709,23 +709,24 @@ parse_plugin_yaml(const char *yaml_path)
 namespace
 {
 /// Where inline config files are written. That is the config directory, except
-/// for a config check, which gets a temporary directory of its own, made on
-/// first use and removed with this object. A check that wrote to the config
-/// directory would replace the files a running traffic_server's plugins were
-/// started with, and a plugin that rereads its file on a configuration reload
-/// would then pick up text that was only meant to be checked.
+/// for a config check, which gets a temporary directory of its own under
+/// $TMPDIR or /tmp, made on first use and removed with this object (a check
+/// that a plugin ends with Fatal() leaves it behind). A check that wrote to the
+/// config directory would replace the files a running traffic_server's plugins
+/// were started with, and a plugin that rereads its file on a configuration
+/// reload would then pick up text that was only meant to be checked.
 class InlineConfigDir
 {
 public:
-  explicit InlineConfigDir(bool check) : _check(check) {}
+  explicit InlineConfigDir(bool is_check) : _is_check(is_check) {}
   InlineConfigDir(const InlineConfigDir &)            = delete;
   InlineConfigDir &operator=(const InlineConfigDir &) = delete;
 
   ~InlineConfigDir()
   {
-    if (!_temp.empty()) {
+    if (!_temp_dir.empty()) {
       std::error_code ec; // Best effort: a destructor must not throw.
-      std::filesystem::remove_all(_temp, ec);
+      std::filesystem::remove_all(_temp_dir, ec);
     }
   }
 
@@ -735,29 +736,35 @@ public:
   {
     config::ConfigResult<std::string> result;
 
-    if (!_check) {
+    if (!_is_check) {
       result.value = RecConfigReadConfigDir();
-    } else if (!_temp.empty()) {
-      result.value = _temp;
+    } else if (!_temp_dir.empty()) {
+      result.value = _temp_dir;
     } else {
       std::error_code       ec;
       std::filesystem::path base = std::filesystem::temp_directory_path(ec);
       if (ec || base.empty()) {
         base = "/tmp";
       }
+      // Some plugins, such as header_rewrite, resolve a relative path against
+      // the config directory, so a relative TMPDIR would point them elsewhere.
+      if (auto abs = std::filesystem::absolute(base, ec); !ec) {
+        base = std::move(abs);
+      }
       std::string path = (base / "trafficserver_plugin_yaml.XXXXXX").string();
       if (mkdtemp(path.data()) == nullptr) {
-        result.errata.note("failed to create a directory for inline config files: {}", strerror(errno));
+        int const err = errno;
+        result.errata.note("failed to create a directory for inline config files in {}: {}", base.string(), strerror(err));
       } else {
-        _temp = result.value = std::move(path);
+        _temp_dir = result.value = std::move(path);
       }
     }
     return result;
   }
 
 private:
-  bool        _check;
-  std::string _temp;
+  bool        _is_check; ///< True for a config check, which writes to a temporary directory.
+  std::string _temp_dir; ///< The check's temporary directory, once made.
 };
 } // namespace
 
@@ -804,8 +811,9 @@ write_inline_config(const PluginYAMLEntry &entry, int index, const std::string &
   return result;
 }
 
-/// Build the argv for a single plugin: [path, inline_config_path?, params..., $record expansions].
-/// Returns the reason if the argv cannot be built.
+/// Build the argv for a single plugin: [path, inline_config_path?, params...],
+/// writing the inline config file, if any, to @a inline_dir. The caller expands
+/// $record arguments. Returns the reason if the argv cannot be built.
 static config::ConfigResult<std::vector<std::string>>
 build_plugin_args(const PluginYAMLEntry &entry, int index, InlineConfigDir &inline_dir)
 {
@@ -900,7 +908,7 @@ plugin_yaml_init(bool validateOnly)
   // Fall back to plugin.config only when there is no plugin.yaml at all. This
   // uses lstat() because access() and stat() follow a symbolic link, so a link
   // whose target is missing would look the same as no plugin.yaml. A plugin.yaml
-  // that is there but cannot be read is reported by parse_plugin_yaml().
+  // that is there but cannot be loaded is reported by parse_plugin_yaml().
   if (struct stat st; lstat(yaml_path, &st) != 0) {
     if (errno != ENOENT) {
       return fail(std::string(ts::filename::PLUGIN_YAML) + ": " + strerror(errno));

@@ -594,7 +594,8 @@ TEST_CASE("parse_plugin_yaml - FIFO is a config error", "[plugin_yaml]")
   // Should the open block, opening the write end releases the reader, so the
   // test fails instead of hanging until the ctest timeout. A non-blocking open
   // for writing succeeds only while a reader has the FIFO open, so the first
-  // attempt waits until the reader's own brief non-blocking open is long over.
+  // attempt waits 300 ms, far longer than the reader's own brief non-blocking
+  // open takes.
   std::atomic<bool> done{false};
   std::atomic<bool> released{false};
   std::thread       watchdog([&fifo, &done, &released] {
