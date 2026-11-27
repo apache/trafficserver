@@ -16,6 +16,7 @@
 
 from pathlib import Path
 import re
+import textwrap
 
 from tools.uranium.services import ATS, ATSFactory, CommandResult
 
@@ -114,3 +115,43 @@ def test_verify_config_reports_bad_plugin_yaml(ats_factory: ATSFactory) -> None:
     diags = _ats.diags_log.read_text(errors="replace")
     assert re.search(r"ERROR: plugin\.yaml: plugin entry #1", diags), diags
     assert "EMERGENCY" not in result.output + diags, result.output + diags
+
+
+def test_verify_config_leaves_running_inline_config(ats_factory: ATSFactory) -> None:
+    """verify_config writes inline config files to its own directory, not to the config directory.
+
+    The running server's plugins were started with the files in the config
+    directory, and a plugin that rereads its file on a reload would otherwise
+    pick up text that was only meant to be checked.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    """
+
+    running = "cond %{SEND_RESPONSE_HDR_HOOK}\n  set-header X-Running yes\n"
+    # header_rewrite logs an error naming the file it read for an unknown condition.
+    checked = "cond %{NO_SUCH_CONDITION}\n  set-header X-Checked yes\n"
+    _ats = ats_factory.create("ts")
+    _ats.allow_errors(r"\[header_rewrite\]")
+    _ats.write_config_file(
+        "plugin.yaml", "plugins:\n  - path: header_rewrite.so\n    config: |\n" + textwrap.indent(running, "      ")
+    )
+    _ats.start()
+    live = _ats.config_directory / ".header_rewrite_inline_1.conf"
+    assert live.read_text() == running
+
+    (_ats.config_directory / "plugin.yaml").write_text(
+        "plugins:\n  - path: header_rewrite.so\n    config: |\n" + textwrap.indent(checked, "      ")
+    )
+    check_tmp = _ats.run_directory / "verify-tmp"
+    check_tmp.mkdir()
+    result = _ats.run("env", f"TMPDIR={check_tmp}", "traffic_server", "-C", "verify_config")
+
+    # The check gave header_rewrite the new text, from a file in its own directory.
+    diags = _ats.diags_log.read_text(errors="replace")
+    match = re.search(r"ERROR: \[header_rewrite\] .*?(/[^\s',]*/\.header_rewrite_inline_1\.conf)", diags)
+    assert match, result.output + diags
+    assert Path(match.group(1)).parent.parent == check_tmp, match.group(0)
+    # It left the running server's file alone and removed its own directory.
+    assert live.read_text() == running
+    assert sorted(p.name for p in _ats.config_directory.glob(".*_inline_*")) == [live.name]
+    assert list(check_tmp.iterdir()) == []

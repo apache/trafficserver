@@ -706,10 +706,65 @@ parse_plugin_yaml(const char *yaml_path)
   return result;
 }
 
-/// Write inline config content to a temp file. Returns its path, or the reason
-/// it could not be written.
+namespace
+{
+/// Where inline config files are written. That is the config directory, except
+/// for a config check, which gets a temporary directory of its own, made on
+/// first use and removed with this object. A check that wrote to the config
+/// directory would replace the files a running traffic_server's plugins were
+/// started with, and a plugin that rereads its file on a configuration reload
+/// would then pick up text that was only meant to be checked.
+class InlineConfigDir
+{
+public:
+  explicit InlineConfigDir(bool check) : _check(check) {}
+  InlineConfigDir(const InlineConfigDir &)            = delete;
+  InlineConfigDir &operator=(const InlineConfigDir &) = delete;
+
+  ~InlineConfigDir()
+  {
+    if (!_temp.empty()) {
+      std::error_code ec; // Best effort: a destructor must not throw.
+      std::filesystem::remove_all(_temp, ec);
+    }
+  }
+
+  /// Return the directory, or the reason it could not be made.
+  config::ConfigResult<std::string>
+  get()
+  {
+    config::ConfigResult<std::string> result;
+
+    if (!_check) {
+      result.value = RecConfigReadConfigDir();
+    } else if (!_temp.empty()) {
+      result.value = _temp;
+    } else {
+      std::error_code       ec;
+      std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+      if (ec || base.empty()) {
+        base = "/tmp";
+      }
+      std::string path = (base / "trafficserver_plugin_yaml.XXXXXX").string();
+      if (mkdtemp(path.data()) == nullptr) {
+        result.errata.note("failed to create a directory for inline config files: {}", strerror(errno));
+      } else {
+        _temp = result.value = std::move(path);
+      }
+    }
+    return result;
+  }
+
+private:
+  bool        _check;
+  std::string _temp;
+};
+} // namespace
+
+/// Write inline config content to a file in @a dir. Returns its path, or the
+/// reason it could not be written.
 static config::ConfigResult<std::string>
-write_inline_config(const PluginYAMLEntry &entry, int index)
+write_inline_config(const PluginYAMLEntry &entry, int index, const std::string &dir)
 {
   config::ConfigResult<std::string> result;
   char                              tmp_path[PATH_NAME_MAX];
@@ -722,8 +777,7 @@ write_inline_config(const PluginYAMLEntry &entry, int index)
     stem = stem.substr(0, pos);
   }
 
-  snprintf(tmp_path, sizeof(tmp_path), "%s/.%.*s_inline_%d.conf", RecConfigReadConfigDir().c_str(), static_cast<int>(stem.size()),
-           stem.data(), index);
+  snprintf(tmp_path, sizeof(tmp_path), "%s/.%.*s_inline_%d.conf", dir.c_str(), static_cast<int>(stem.size()), stem.data(), index);
 
   int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (fd < 0) {
@@ -753,14 +807,19 @@ write_inline_config(const PluginYAMLEntry &entry, int index)
 /// Build the argv for a single plugin: [path, inline_config_path?, params..., $record expansions].
 /// Returns the reason if the argv cannot be built.
 static config::ConfigResult<std::vector<std::string>>
-build_plugin_args(const PluginYAMLEntry &entry, int index)
+build_plugin_args(const PluginYAMLEntry &entry, int index, InlineConfigDir &inline_dir)
 {
   config::ConfigResult<std::vector<std::string>> result;
   auto                                          &args = result.value;
   args.emplace_back(entry.path);
 
   if (!entry.config_literal.empty()) {
-    auto path = write_inline_config(entry, index);
+    auto dir = inline_dir.get();
+    if (!dir.ok()) {
+      result.errata = std::move(dir.errata);
+      return result;
+    }
+    auto path = write_inline_config(entry, index, dir.value);
     if (!path.ok()) {
       result.errata = std::move(path.errata);
       return result;
@@ -859,6 +918,8 @@ plugin_yaml_init(bool validateOnly)
   s_plugin_load_summary.source = ts::filename::PLUGIN_YAML;
   s_plugin_load_summary.entries.clear();
 
+  InlineConfigDir inline_dir(validateOnly);
+
   bool retVal   = true;
   int  index    = 0;
   int  loaded   = 0;
@@ -874,7 +935,7 @@ plugin_yaml_init(bool validateOnly)
       continue;
     }
 
-    auto built = build_plugin_args(entry, index);
+    auto built = build_plugin_args(entry, index, inline_dir);
     if (!built.ok()) {
       return fail(std::string(ts::filename::PLUGIN_YAML) + ": " + std::string(built.errata.front().text()));
     }

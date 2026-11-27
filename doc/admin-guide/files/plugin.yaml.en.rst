@@ -260,6 +260,9 @@ The text after ``|`` is preserved exactly (including newlines and
 indentation). It is written to a temporary file named after the plugin
 (e.g. ``<config_dir>/.header_rewrite_inline_1.conf``). Temporary files
 from a previous run are removed automatically at startup.
+``traffic_server -C verify_config`` writes these files to a new temporary
+directory instead and removes it when the check is done, so a check does
+not change the files that a running |TS| and its plugins use.
 
 This works equally well for plugins that read YAML configuration files.
 The block scalar preserves quoting and formatting that some YAML-consuming
@@ -409,7 +412,9 @@ arguments.
 |TS| reads :file:`plugin.yaml` only at startup. A configuration reload
 does not reread it, so a change, including one that breaks the file,
 takes effect at the next restart. Run ``traffic_server -C verify_config``
-before restarting to check the file.
+before restarting to check the file. The check writes inline ``config``
+text to a temporary directory of its own, so it does not change the files
+that a running |TS| and its plugins use.
 
 See Also
 ========
