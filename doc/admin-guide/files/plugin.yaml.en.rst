@@ -392,6 +392,8 @@ not start. Examples are:
 - a ``params`` item with no value
 - a negative ``load_order``
 - a value of the wrong type (such as ``enabled: maybe``)
+- an inline ``config`` whose file cannot be written, for example when
+  the |TS| user cannot write to the configuration directory
 
 The error is logged at ``EMERGENCY`` level and :program:`traffic_server`
 exits with status 33. ``traffic_server -C verify_config`` logs the same

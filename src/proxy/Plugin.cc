@@ -706,11 +706,13 @@ parse_plugin_yaml(const char *yaml_path)
   return result;
 }
 
-/// Write inline config content to a temp file, returning the path on success.
-static std::optional<std::string>
+/// Write inline config content to a temp file. Returns its path, or the reason
+/// it could not be written.
+static config::ConfigResult<std::string>
 write_inline_config(const PluginYAMLEntry &entry, int index)
 {
-  char tmp_path[PATH_NAME_MAX];
+  config::ConfigResult<std::string> result;
+  char                              tmp_path[PATH_NAME_MAX];
 
   std::string_view stem{entry.path};
   if (auto pos = stem.rfind('/'); pos != std::string_view::npos) {
@@ -725,41 +727,52 @@ write_inline_config(const PluginYAMLEntry &entry, int index)
 
   int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (fd < 0) {
-    Error("%s: failed to create temp config for %s: %s", ts::filename::PLUGIN_YAML, entry.path.c_str(), strerror(errno));
-    return std::nullopt;
+    result.errata.note("failed to create the inline config file {} for {}: {}", std::string_view{tmp_path}, entry.path,
+                       strerror(errno));
+    return result;
   }
 
-  auto n = write(fd, entry.config_literal.data(), entry.config_literal.size());
+  auto n   = write(fd, entry.config_literal.data(), entry.config_literal.size());
+  int  err = errno;
   close(fd);
 
-  if (n < 0 || static_cast<size_t>(n) != entry.config_literal.size()) {
-    Error("%s: failed to write inline config for %s", ts::filename::PLUGIN_YAML, entry.path.c_str());
-    return std::nullopt;
+  if (n < 0) {
+    result.errata.note("failed to write the inline config file {} for {}: {}", std::string_view{tmp_path}, entry.path,
+                       strerror(err));
+    return result;
+  } else if (static_cast<size_t>(n) != entry.config_literal.size()) {
+    result.errata.note("failed to write the inline config file {} for {}: wrote {} of {} bytes", std::string_view{tmp_path},
+                       entry.path, n, entry.config_literal.size());
+    return result;
   }
 
-  return std::string(tmp_path);
+  result.value = tmp_path;
+  return result;
 }
 
 /// Build the argv for a single plugin: [path, inline_config_path?, params..., $record expansions].
-static std::optional<std::vector<std::string>>
+/// Returns the reason if the argv cannot be built.
+static config::ConfigResult<std::vector<std::string>>
 build_plugin_args(const PluginYAMLEntry &entry, int index)
 {
-  std::vector<std::string> args;
+  config::ConfigResult<std::vector<std::string>> result;
+  auto                                          &args = result.value;
   args.emplace_back(entry.path);
 
   if (!entry.config_literal.empty()) {
-    if (auto path = write_inline_config(entry, index); path) {
-      args.emplace_back(std::move(*path));
-    } else {
-      return std::nullopt;
+    auto path = write_inline_config(entry, index);
+    if (!path.ok()) {
+      result.errata = std::move(path.errata);
+      return result;
     }
+    args.emplace_back(std::move(path.value));
   }
 
   for (const auto &p : entry.params) {
     args.emplace_back(p);
   }
 
-  return args;
+  return result;
 }
 
 static void
@@ -861,20 +874,21 @@ plugin_yaml_init(bool validateOnly)
       continue;
     }
 
-    auto args = build_plugin_args(entry, index);
-    if (!args) {
-      return fail(std::string(ts::filename::PLUGIN_YAML) + " failed to load");
+    auto built = build_plugin_args(entry, index);
+    if (!built.ok()) {
+      return fail(std::string(ts::filename::PLUGIN_YAML) + ": " + std::string(built.errata.front().text()));
     }
+    auto &args = built.value;
 
-    if (args->size() > MAX_PLUGIN_ARGS) {
-      Warning("%s: plugin '%s' has %zu args, exceeds typical max (%d)", ts::filename::PLUGIN_YAML, entry.path.c_str(), args->size(),
+    if (args.size() > MAX_PLUGIN_ARGS) {
+      Warning("%s: plugin '%s' has %zu args, exceeds typical max (%d)", ts::filename::PLUGIN_YAML, entry.path.c_str(), args.size(),
               MAX_PLUGIN_ARGS);
     }
 
     std::vector<char *> argv_ptrs;
     std::vector<char *> expanded;
 
-    for (auto &a : *args) {
+    for (auto &a : args) {
       char *var = plugin_expand(a.data(), ts::filename::PLUGIN_YAML);
       expanded.emplace_back(var);
       argv_ptrs.emplace_back(var ? var : a.data());
@@ -887,7 +901,7 @@ plugin_yaml_init(bool validateOnly)
       Note("plugin #%d loading: %s", index, entry.path.c_str());
     }
 
-    retVal = single_plugin_init(static_cast<int>(args->size()), argv_ptrs.data(), validateOnly);
+    retVal = single_plugin_init(static_cast<int>(args.size()), argv_ptrs.data(), validateOnly);
     s_plugin_load_summary.entries.push_back({entry.path, entry.load_order, true, retVal, index});
     ++loaded;
 

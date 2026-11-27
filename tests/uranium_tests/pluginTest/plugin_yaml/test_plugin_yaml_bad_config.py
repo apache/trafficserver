@@ -81,6 +81,23 @@ def test_plugin_yaml_dangling_symlink_stops_startup(ats_factory: ATSFactory) -> 
     ats.start()
 
 
+def test_plugin_yaml_unwritable_inline_config_stops_startup(ats_factory: ATSFactory) -> None:
+    """An inline config that cannot be written stops startup and the EMERGENCY line says why.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    """
+
+    ats = ats_factory.create("ts", enable_cache=False)
+    ats.write_config_file("plugin.yaml", "plugins:\n  - path: xdebug.so\n    config: |\n      unused\n")
+    # A directory where the inline config file goes makes its open fail. Startup
+    # removes only old regular files of that name, so the directory stays.
+    (ats.config_directory / ".xdebug_inline_1.conf").mkdir(parents=True)
+    ats.expect_start_failure(
+        r"EMERGENCY: plugin\.yaml: failed to create the inline config file \S*/\.xdebug_inline_1\.conf for xdebug\.so: Is a directory"
+    )
+    ats.start()
+
+
 # Each document names no plugins, so it loads none, the same as plugins: [].
 EMPTY_PLUGIN_YAML = {
     "empty_file": "",
