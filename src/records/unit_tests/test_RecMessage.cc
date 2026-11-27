@@ -22,6 +22,7 @@
  */
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "../P_RecFile.h"
 #include "../P_RecMessage.h"
@@ -34,8 +35,11 @@
 #include <fstream>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #include <unistd.h>
+
+using Catch::Matchers::ContainsSubstring;
 
 namespace
 {
@@ -56,18 +60,38 @@ write_snap(const std::filesystem::path &path, const void *msg, size_t len)
   out.write(static_cast<const char *>(msg), len);
 }
 
-// A rejected header drops every persistent stat, so the reader must say which file it rejected.
-bool
-read_rejected_with_warning(const std::filesystem::path &path)
+std::vector<std::string> &
+warnings()
 {
-  auto *cdiag = static_cast<CatchDiags *>(diags());
+  return static_cast<CatchDiags *>(diags())->messages;
+}
 
-  cdiag->messages.clear();
+// The one warning logged since warnings() was last cleared, or a note of how many there were instead.
+std::string
+only_warning()
+{
+  return warnings().size() == 1 ? warnings().front() : std::to_string(warnings().size()) + " warnings";
+}
+
+// Every rejection names its reason in parentheses. Matching it ties each test to the check that rejected its input,
+// not to some later check that the same input also fails.
+Catch::Matchers::StringContainsMatcher
+gives_reason(const std::string &why)
+{
+  return ContainsSubstring("(" + why + ")");
+}
+
+// A rejected header drops every persistent stat, so the reader must say which file it rejected and why. Returns that
+// warning.
+std::string
+rejected_read_warning(const std::filesystem::path &path)
+{
+  warnings().clear();
   if (RecMessage *msg = RecMessageReadFromDisk(path.c_str()); msg != nullptr) {
     ats_free(msg);
-    return false;
+    return "snapshot accepted";
   }
-  return cdiag->messages.size() == 1 && cdiag->messages.front().find(path.string()) != std::string::npos;
+  return only_warning();
 }
 } // namespace
 
@@ -104,6 +128,7 @@ TEST_CASE("RecMessageReadFromDisk rejects a corrupt snapshot header", "[librecor
 {
   RecMessageHdr hdr{};
 
+  // Each of these fails the header check against the file, which must catch it before the message is read.
   SECTION("garbage in every header field")
   {
     const int msg_type = 16;
@@ -137,7 +162,7 @@ TEST_CASE("RecMessageReadFromDisk rejects a corrupt snapshot header", "[librecor
 
   auto path = snap_path("corrupt");
   write_snap(path, &hdr, sizeof(hdr));
-  CHECK(read_rejected_with_warning(path));
+  CHECK_THAT(rejected_read_warning(path), ContainsSubstring(path.string()) && gives_reason("header does not match the file"));
   std::filesystem::remove(path);
 }
 
@@ -150,19 +175,29 @@ TEST_CASE("RecMessageReadFromDisk rejects a truncated header", "[librecords][Rec
 
   auto path = snap_path("truncated");
   write_snap(path, &hdr, sizeof(hdr) / 2);
-  CHECK(read_rejected_with_warning(path));
+  CHECK_THAT(rejected_read_warning(path), ContainsSubstring(path.string()) && gives_reason("truncated header"));
   std::filesystem::remove(path);
+}
+
+TEST_CASE("RecMessageReadFromDisk warns when it cannot open the snapshot", "[librecords][RecMessage]")
+{
+  // A regular file in place of a directory fails the open with ENOTDIR, whatever the user's permissions.
+  auto parent = snap_path("notadir");
+  auto path   = parent / "records.snap";
+
+  std::ofstream(parent).put('x');
+  CHECK_THAT(rejected_read_warning(path), ContainsSubstring(path.string()) && gives_reason("cannot open it"));
+  std::filesystem::remove(parent);
 }
 
 TEST_CASE("RecMessageReadFromDisk is quiet when there is no snapshot", "[librecords][RecMessage]")
 {
-  auto  path  = snap_path("missing");
-  auto *cdiag = static_cast<CatchDiags *>(diags());
+  auto path = snap_path("missing");
 
   std::filesystem::remove(path);
-  cdiag->messages.clear();
+  warnings().clear();
   CHECK(RecMessageReadFromDisk(path.c_str()) == nullptr);
-  CHECK(cdiag->messages.empty());
+  CHECK(warnings().empty());
 }
 
 namespace
@@ -203,8 +238,11 @@ write_and_read(RecMessage *msg, const std::filesystem::path &path)
   REQUIRE(RecMessageWriteToDisk(msg, path.c_str()) == REC_ERR_OKAY);
   RecMessageFree(msg);
 
+  warnings().clear();
   RecMessage *in = RecMessageReadFromDisk(path.c_str());
   REQUIRE(in != nullptr);
+  // The header is good, so any warning a test sees after this comes from the element it broke.
+  REQUIRE(warnings().empty());
   return in;
 }
 } // namespace
@@ -257,6 +295,7 @@ TEST_CASE("RecMessageUnmarshalNext walks every element of a valid snapshot", "[l
   // The walk ends because every entry was read, not because an element was rejected.
   CHECK(itr.next == in->entries);
   CHECK(RecMessageUnmarshalNext(in, &itr, &got) == REC_ERR_FAIL);
+  CHECK(warnings().empty());
 
   ats_free(in);
   std::filesystem::remove(path);
@@ -277,9 +316,11 @@ TEST_CASE("RecMessageUnmarshalNext stops at an element that does not fit the sna
     hdr.entries             = 1;
     write_snap(path, &hdr, sizeof(hdr));
 
+    warnings().clear();
     RecMessage *in = RecMessageReadFromDisk(path.c_str());
     REQUIRE(in != nullptr);
     CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("element outside the snapshot"));
     ats_free(in);
   }
   SECTION("a next element that does not come after the current one")
@@ -293,6 +334,7 @@ TEST_CASE("RecMessageUnmarshalNext stops at an element that does not fit the sna
     RecMessage *in = write_and_read(msg, path);
     REQUIRE(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_OKAY);
     CHECK(RecMessageUnmarshalNext(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("element overlaps the previous one"));
     ats_free(in);
   }
   SECTION("a next element past the end of the snapshot")
@@ -304,6 +346,7 @@ TEST_CASE("RecMessageUnmarshalNext stops at an element that does not fit the sna
     RecMessage *in = write_and_read(msg, path);
     REQUIRE(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_OKAY);
     CHECK(RecMessageUnmarshalNext(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("element outside the snapshot"));
     ats_free(in);
   }
   SECTION("a name offset past the end of the snapshot")
@@ -314,6 +357,7 @@ TEST_CASE("RecMessageUnmarshalNext stops at an element that does not fit the sna
 
     RecMessage *in = write_and_read(msg, path);
     CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("bad record name"));
     ats_free(in);
   }
   SECTION("a name offset inside its own record")
@@ -325,6 +369,7 @@ TEST_CASE("RecMessageUnmarshalNext stops at an element that does not fit the sna
 
     RecMessage *in = write_and_read(msg, path);
     CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("bad record name"));
     ats_free(in);
   }
   SECTION("a name offset that passes the offset bound but starts past the end")
@@ -336,6 +381,7 @@ TEST_CASE("RecMessageUnmarshalNext stops at an element that does not fit the sna
 
     RecMessage *in = write_and_read(msg, path);
     CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("bad record name"));
     ats_free(in);
   }
   SECTION("a data type that is not a stored type")
@@ -355,6 +401,7 @@ TEST_CASE("RecMessageUnmarshalNext stops at an element that does not fit the sna
 
     RecMessage *in = write_and_read(msg, path);
     CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("bad data type"));
     ats_free(in);
   }
   SECTION("a string value that does not resolve")
@@ -389,6 +436,7 @@ TEST_CASE("RecMessageUnmarshalNext stops at an element that does not fit the sna
 
     RecMessage *in = write_and_read(msg, path);
     CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("bad string value"));
     ats_free(in);
   }
   SECTION("a name that is not terminated inside the snapshot")
@@ -404,6 +452,7 @@ TEST_CASE("RecMessageUnmarshalNext stops at an element that does not fit the sna
 
     RecMessage *in = write_and_read(msg, path);
     CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("bad record name"));
     ats_free(in);
   }
 
@@ -439,6 +488,7 @@ TEST_CASE("RecMessageUnmarshalNext rejects a misaligned element", "[librecords][
   RecMessage *in = write_and_read(msg, path);
   REQUIRE(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_OKAY);
   CHECK(RecMessageUnmarshalNext(in, &itr, &got) == REC_ERR_FAIL);
+  CHECK_THAT(only_warning(), gives_reason("misaligned element"));
   ats_free(in);
   std::filesystem::remove(path);
 }
@@ -458,6 +508,7 @@ TEST_CASE("RecMessageUnmarshalNext rejects bad element magic without asserting",
 
     RecMessage *in = write_and_read(msg, path);
     CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("bad element magic"));
     ats_free(in);
   }
   SECTION("in a later element")
@@ -470,6 +521,7 @@ TEST_CASE("RecMessageUnmarshalNext rejects bad element magic without asserting",
     RecMessage *in = write_and_read(msg, path);
     REQUIRE(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_OKAY);
     CHECK(RecMessageUnmarshalNext(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("bad element magic"));
     ats_free(in);
   }
 
@@ -510,6 +562,7 @@ TEST_CASE("RecMessageUnmarshalNext rejects a record that is not a stat", "[libre
 
   RecMessage *in = write_and_read(msg, path);
   CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+  CHECK_THAT(only_warning(), gives_reason("not a stat record"));
   ats_free(in);
   std::filesystem::remove(path);
 }
@@ -535,6 +588,7 @@ TEST_CASE("RecMessageUnmarshalNext rejects a type field outside its enum", "[lib
   RecRecord    *got = nullptr;
   RecMessage   *msg = marshal_records(1);
   RecRecord    *r   = element_record(first_element(msg));
+  const char   *why = "not a stat record";
 
   SECTION("record kind just past the last enumerator")
   {
@@ -551,18 +605,22 @@ TEST_CASE("RecMessageUnmarshalNext rejects a type field outside its enum", "[lib
   SECTION("data type just past the last enumerator")
   {
     store_raw(&r->data_type, RECD_MAX + 1);
+    why = "bad data type";
   }
   SECTION("data type just past the range of RecDataT")
   {
     store_raw(&r->data_type, 0x8);
+    why = "bad data type";
   }
   SECTION("data type of the largest int")
   {
     store_raw(&r->data_type, 0x7fffffff);
+    why = "bad data type";
   }
 
   RecMessage *in = write_and_read(msg, path);
   CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+  CHECK_THAT(only_warning(), gives_reason(why));
   ats_free(in);
   std::filesystem::remove(path);
 }
@@ -617,6 +675,7 @@ TEST_CASE("RecMessageUnmarshalNext accepts every stat kind the writer emits", "[
   CHECK(std::string(got->data_default.rec_string) == "default");
 
   CHECK(RecMessageUnmarshalNext(in, &itr, &got) == REC_ERR_FAIL);
+  CHECK(warnings().empty());
   ats_free(in);
   std::filesystem::remove(path);
 }
