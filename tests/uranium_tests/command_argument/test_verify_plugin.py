@@ -142,8 +142,11 @@ def test_verify_config_leaves_running_inline_config(ats_factory: ATSFactory) -> 
     (_ats.config_directory / "plugin.yaml").write_text(
         "plugins:\n  - path: header_rewrite.so\n    config: |\n" + textwrap.indent(checked, "      ")
     )
+    # When the tests run as root, the check drops to the user traffic_server
+    # runs as before it loads plugins, so that user must own the directory.
     check_tmp = _ats.run_directory / "verify-tmp"
     check_tmp.mkdir()
+    _ats.chown_for_ats(check_tmp)
     result = _ats.run("env", f"TMPDIR={check_tmp}", "traffic_server", "-C", "verify_config")
 
     # The check gave header_rewrite the new text, from a file in its own directory.
