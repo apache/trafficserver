@@ -37,7 +37,7 @@ Configuration File Fallback
 not found, it will fall back to loading :file:`plugin.config`. If both
 files exist, only :file:`plugin.yaml` will be used. This allows for a
 gradual migration from the legacy configuration format to YAML. A
-:file:`plugin.yaml` that is there but cannot be read, including a
+:file:`plugin.yaml` that is there but cannot be loaded, including a
 symbolic link whose target is missing, does not fall back; see
 `Load Errors`_.
 
@@ -260,9 +260,11 @@ The text after ``|`` is preserved exactly (including newlines and
 indentation). It is written to a temporary file named after the plugin
 (e.g. ``<config_dir>/.header_rewrite_inline_1.conf``). Temporary files
 from a previous run are removed automatically at startup.
-``traffic_server -C verify_config`` writes these files to a new temporary
-directory instead and removes it when the check is done, so a check does
-not change the files that a running |TS| and its plugins use.
+``traffic_server -C verify_config`` writes these files to a new directory
+under ``$TMPDIR`` (or :file:`/tmp`) instead, so a check does not change the
+files that a running |TS| and its plugins use. The directory is removed once
+plugin loading is done. A plugin that stops the check with a fatal error
+leaves it behind, with mode 0700.
 
 This works equally well for plugins that read YAML configuration files.
 The block scalar preserves quoting and formatting that some YAML-consuming
@@ -396,13 +398,16 @@ not start. Examples are:
 - a negative ``load_order``
 - a value of the wrong type (such as ``enabled: maybe``)
 - an inline ``config`` whose file cannot be written, for example when
-  the |TS| user cannot write to the configuration directory
+  the user |TS| runs as cannot write to the configuration directory
 
 The error is logged at ``EMERGENCY`` level and :program:`traffic_server`
 exits with status 33. ``traffic_server -C verify_config`` logs the same
-error at ``ERROR`` level. A plugin library that cannot be loaded is a
-``FATAL`` error instead, and :program:`traffic_server` exits with status
-70, as it does with :file:`plugin.config`.
+error at ``ERROR`` level. The check cannot catch a configuration directory
+that inline ``config`` files cannot be written to, because it writes those
+files to a directory of its own (see `Inline Configuration`_). A plugin
+library that cannot be loaded is a ``FATAL`` error instead, and
+:program:`traffic_server` exits with status 70, as it does with
+:file:`plugin.config`.
 
 An empty file, a file of only comments or of only empty documents, and a
 ``plugins`` key with every entry commented out load no plugins, the same as
@@ -412,9 +417,8 @@ arguments.
 |TS| reads :file:`plugin.yaml` only at startup. A configuration reload
 does not reread it, so a change, including one that breaks the file,
 takes effect at the next restart. Run ``traffic_server -C verify_config``
-before restarting to check the file. The check writes inline ``config``
-text to a temporary directory of its own, so it does not change the files
-that a running |TS| and its plugins use.
+before restarting to check the file. The check does not change the inline
+``config`` files that a running |TS| uses; see `Inline Configuration`_.
 
 See Also
 ========
