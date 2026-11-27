@@ -239,8 +239,9 @@ RecMessageUnmarshalNext(RecMessage *msg, RecMessageItr *itr, RecRecord **record)
   intptr_t          offset;
   intptr_t const    ele_size = sizeof(RecMessageEleHdr) + sizeof(RecRecord);
 
+  // RecLog, not Warning(): a tool such as traffic_layout reads the snapshot without ever setting the global Diags.
   auto corrupt = [](const char *why) {
-    Warning("Persistent statistics file records.snap is corrupted (%s). Ignoring the rest of the file\n", why);
+    RecLog(DL_Warning, "Persistent statistics file records.snap is corrupted (%s). Ignoring the rest of the file", why);
     return REC_ERR_FAIL;
   };
 
@@ -361,9 +362,10 @@ RecMessageReadFromDisk(const char *fpath)
   goto Ldone;
 
 Lerror:
-  // Without the snapshot no persistent stat is restored, so say why it was not used.
+  // Without the snapshot no persistent stat is restored, so say why it was not used. RecLog for the same reason as in
+  // RecMessageUnmarshalNext().
   if (why != nullptr) {
-    Warning("Persistent statistics file %s is not usable (%s). No persistent statistics are restored", fpath, why);
+    RecLog(DL_Warning, "Persistent statistics file %s is not usable (%s). No persistent statistics are restored", fpath, why);
   }
   ats_free(msg);
   msg = nullptr;
