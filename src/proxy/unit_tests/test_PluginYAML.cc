@@ -591,13 +591,19 @@ TEST_CASE("parse_plugin_yaml - FIFO is a config error", "[plugin_yaml]")
   TempPath fifo("fifo");
   REQUIRE(mkfifo(fifo.path(), 0600) == 0);
 
-  // Should the check regress, opening the write end unblocks the reader, so
-  // the test fails on its checks instead of hanging until the ctest timeout.
-  // A non-blocking open for writing succeeds only once a reader is waiting.
+  // Should the open block, opening the write end releases the reader, so the
+  // test fails instead of hanging until the ctest timeout. A non-blocking open
+  // for writing succeeds only while a reader has the FIFO open, so the first
+  // attempt waits until the reader's own brief non-blocking open is long over.
   std::atomic<bool> done{false};
-  std::thread       watchdog([&fifo, &done] {
+  std::atomic<bool> released{false};
+  std::thread       watchdog([&fifo, &done, &released] {
+    for (int i = 0; i < 30 && !done; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     for (int i = 0; i < 20 && !done; ++i) {
       if (int fd = open(fifo.path(), O_WRONLY | O_NONBLOCK); fd >= 0) {
+        released = true;
         close(fd);
         return;
       }
@@ -610,12 +616,18 @@ TEST_CASE("parse_plugin_yaml - FIFO is a config error", "[plugin_yaml]")
     ~Join()
     {
       done = true;
-      thread.join();
+      if (thread.joinable()) {
+        thread.join();
+      }
     }
   } join{watchdog, done};
 
   auto result = parse_plugin_yaml(fifo.path());
+  done        = true;
+  watchdog.join();
 
+  // The reader must not have needed the watchdog to get past open().
+  CHECK_FALSE(released);
   REQUIRE_FALSE(result.ok());
   CHECK(std::string(result.errata.front().text()).find("not a regular file") != std::string::npos);
 }
