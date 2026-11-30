@@ -28,11 +28,13 @@
 #include <openssl/x509v3.h>
 
 #include "tscore/X509HostnameValidator.h"
+#include "tscore/ink_assert.h"
 #include "tscore/ink_memory.h"
 
 using equal_fn = bool (*)(const unsigned char *, size_t, const unsigned char *, size_t);
 
 static bool is_ip_san_for(GENERAL_NAME const *gen, std::string_view address);
+static bool is_ip_address_size(size_t size);
 
 /* Return a ptr to a valid wildcard or NULL if not found
  *
@@ -235,7 +237,7 @@ validate_hostname(X509 *x, std::string_view hostname, bool is_ip, char **peernam
 
   // Check SANs for a match.
   if (is_ip) {
-    if (has_ip_san(x, hostname)) {
+    if (is_ip_address_size(hostname.size()) && has_ip_san(x, hostname)) {
       if (peername) {
         *peername = ats_strndup(hostname.data(), hostname.size());
       }
@@ -286,6 +288,8 @@ validate_hostname(X509 *x, std::string_view hostname, bool is_ip, char **peernam
 bool
 has_ip_san(X509 const *cert, std::string_view address)
 {
+  ink_release_assert(is_ip_address_size(address.size()));
+
   auto *gens = static_cast<GENERAL_NAMES *>(X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr));
   if (gens == nullptr) {
     return false;
@@ -307,4 +311,11 @@ is_ip_san_for(GENERAL_NAME const *gen, std::string_view address)
   return gen->type == GEN_IPADD &&
          do_check_string(gen->d.iPAddress, V_ASN1_OCTET_STRING, equal_case, reinterpret_cast<unsigned char const *>(address.data()),
                          address.size(), nullptr);
+}
+
+// RFC 9525 section 2: an IP address is a 4-octet IPv4 address or a 16-octet IPv6 address.
+static bool
+is_ip_address_size(size_t size)
+{
+  return size == 4 || size == 16;
 }

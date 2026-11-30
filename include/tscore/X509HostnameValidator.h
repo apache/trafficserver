@@ -44,14 +44,15 @@ bool validate_hostname(X509 *cert, std::string_view hostname, bool is_ip, char *
  * IPv6 address does not match an IPv4 entry.
  *
  * @param[in] cert    The certificate to search.
- * @param[in] address The raw address octets in network byte order (4 for IPv4,
- *                    16 for IPv6), not the address's text form.
+ * @param[in] address The raw address octets in network byte order, not the
+ *                    address's text form.
  *
- * @return @c true if some iPAddress subjectAltName of @p cert equals @p address
- *   octet for octet; @c false otherwise, including when @p address is empty or
- *   the subjectAltName extension is absent, duplicated, or malformed.
+ * @return @c true if some iPAddress subjectAltName of @p cert equals
+ *   @p address; @c false otherwise, including when the subjectAltName
+ *   extension is absent, duplicated, or malformed.
  *
  * @pre @p cert is not null.
+ * @pre @p address is 4 octets (IPv4) or 16 octets (IPv6).
  *
  * @post If the subjectAltName extension fails to decode, entries may be left on
  *   the calling thread's OpenSSL error queue.
