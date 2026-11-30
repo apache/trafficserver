@@ -704,9 +704,10 @@ public:
     /// response headers decide whether to take it.
     bool cache_open_write_deferred = false;
 
-    /// This leg's memo key as its miss looked it up. The leg's answer is noted, and a store forgets
-    /// it, under this key rather than one computed when the response arrives, since a plugin may
-    /// rewrite the request URL in place by then and the next miss on the URL looks up this key.
+    /// This leg's memo key, taken when its miss looked the URL up. Its answer is noted under this
+    /// key, and a store forgets this key, rather than one computed when the response arrives: a
+    /// plugin may rewrite the request URL in place by then, and the next miss on the URL looks up
+    /// this key.
     std::optional<CryptoHash> uncacheable_memo_leg_key;
 
     /// The first leg's memo key, kept for the legs of a followed redirect, which note or forget
@@ -715,9 +716,13 @@ public:
     std::optional<CryptoHash> uncacheable_memo_first_leg_key;
 
     /// The URL a deferred miss takes its late write lock under: the one the lock would have used
-    /// had it been taken before the origin was contacted. Valid only while a deferral is pending
-    /// or has taken that lock.
+    /// had it been taken before the origin was contacted. Saved when a miss defers and kept until a
+    /// redirect starts a new leg; only a write under uncacheable_memo_late_lock uses it.
     URL uncacheable_memo_write_url;
+
+    /// True once this leg's deferred miss took, or is taking, its late write lock, so that
+    /// HttpSM::do_cache_prepare_action() writes under uncacheable_memo_write_url.
+    bool uncacheable_memo_late_lock = false;
 
     /// True if the response is cacheable because of negative caching configuration.
     ///
@@ -1063,7 +1068,6 @@ public:
     return s->txn_conf->cache_remember_uncacheable > 0;
   }
   static bool uncacheable_memo_key(State *s, CryptoHash &hash);
-  static void note_uncacheable_memo_key_before_redirect(State *s);
   static void start_uncacheable_memo_leg(State *s);
   static bool should_defer_cache_write(State *s);
   static bool can_remember_uncacheable(State *s);

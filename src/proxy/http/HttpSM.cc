@@ -5640,7 +5640,9 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
   }
   // A deferred miss takes the lock only once the response arrives, after a plugin may have
   // rewritten the request URL in place, so it writes under the URL saved when it deferred.
-  if (t_state.uncacheable_memo_write_url.valid()) {
+  if (t_state.uncacheable_memo_late_lock) {
+    ink_assert(t_state.uncacheable_memo_write_url.valid());
+    SMDbg(dbg_ctl_http_cache_write, "late write lock: the URL saved at the miss replaces %s", s_url->string_get(&t_state.arena));
     s_url = &t_state.uncacheable_memo_write_url;
   }
 
@@ -8989,9 +8991,6 @@ HttpSM::redirect_request(const char *arg_redirect_url, const int arg_redirect_le
     valid_origHost = false;
   }
 
-  if (HttpTransact::is_remember_uncacheable_on(&t_state)) {
-    HttpTransact::note_uncacheable_memo_key_before_redirect(&t_state);
-  }
   HttpTransact::start_uncacheable_memo_leg(&t_state);
   t_state.redirect_info.redirect_in_process = true;
   // The redirect leg looks up the target and keeps the first leg's write lock or decides afresh.

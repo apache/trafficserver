@@ -52,12 +52,13 @@ urtest:
     remap_config:
       - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/remember_uncacheable_late_rewrite.lua"
 
-    # Only the two last /memo/c requests skip the write lock.
+    # Only the last two /memo/c requests skip the write lock.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.hits
         value: 2
       - metric: proxy.process.http.cache.remember_uncacheable.admits
         value: 1
+        delay: 0
 
 sessions:
 - transactions:

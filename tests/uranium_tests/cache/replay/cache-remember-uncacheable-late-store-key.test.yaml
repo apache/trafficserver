@@ -23,6 +23,8 @@
 # arrives, so a late lock keyed by the rewritten URL would store /memo/a's
 # object under /memo/b. The fourth request, for /memo/b, must go to the origin,
 # and the fifth, for /memo/a, must be served the third answer from the cache.
+# The store must also forget /memo/a; the memo never held /memo/b, so the log
+# line below is written only if the forget used the key the miss looked up.
 
 meta:
   version: "1.0"
@@ -53,14 +55,21 @@ urtest:
     remap_config:
       - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/remember_uncacheable_late_rewrite.lua"
 
-    # The third request skips the write lock, and only the fifth is a hit.
+    # The third request skips the write lock, and only the fifth is a cache hit.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.hits
         value: 1
       - metric: proxy.process.http.cache.remember_uncacheable.admits
         value: 1
+        delay: 0
       - metric: proxy.process.http.cache_hit_fresh
         value: 1
+        delay: 0
+    log_validation:
+      traffic_out:
+        contains:
+          - expression: 'the key is being stored, so the uncacheable memo forgot it'
+            description: 'Storing the third answer forgot /memo/a, the key its miss looked up'
 
 sessions:
 - transactions:

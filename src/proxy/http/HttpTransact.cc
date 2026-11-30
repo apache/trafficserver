@@ -3568,11 +3568,11 @@ HttpTransact::handle_deferred_cache_write_complete(State *s)
   handle_no_cache_operation_on_forward_server_response(s);
 }
 
-/** The URL this leg's cache write would use now, chosen as HttpSM::do_cache_prepare_action() chooses it.
+/** The URL this leg's cache write would use now, chosen as HttpSM::do_cache_prepare_action()
+    chooses it for a write lock taken before the origin is contacted.
 
-    The URL of the lookup is not reused because a compatibility lookup leaves the legacy key
-    behind. A followed redirect looks up the target and writes under the target when it takes a
-    write lock of its own, so on a redirect leg the URL is the target's.
+    A followed redirect looks up the target and writes under the target when it takes a write lock
+    of its own, so on a redirect leg the URL is the target's.
  */
 static URL *
 uncacheable_memo_url(HttpTransact::State *s)
@@ -3588,7 +3588,10 @@ uncacheable_memo_url(HttpTransact::State *s)
   return (url != nullptr && url->valid()) ? url : nullptr;
 }
 
-/** The memo key of the URL this leg's cache write would use now. */
+/** The memo key of the URL this leg's cache write would use now, computed as the cache write
+    computes it. The lookup's own key is not reused because a compatibility lookup leaves the
+    legacy key behind.
+ */
 bool
 HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
 {
@@ -3602,7 +3605,10 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
   return true;
 }
 
-/** This leg's memo key as its miss looked it up, or, for a leg that had no miss, as it is now. */
+/** This leg's memo key as its miss looked it up, or as it is now for a leg that saved none: one
+    that had no miss, or whose transaction turned the setting on after its miss. That key may come
+    from a URL a plugin has since rewritten, which costs only a missed deferral.
+ */
 static bool
 leg_memo_key(HttpTransact::State *s, CryptoHash &hash)
 {
@@ -3613,30 +3619,26 @@ leg_memo_key(HttpTransact::State *s, CryptoHash &hash)
   return HttpTransact::uncacheable_memo_key(s, hash);
 }
 
-/** Keep the first leg's memo key before a redirect rewrites the request; a later hop keeps it.
+/** Start a redirect leg: keep the first leg's memo key, then forget this leg's key and late write
+    lock.
 
     The redirect leg's answer is the first leg's answer too, so it is noted under both keys: the
-    first leg's next miss decides on its own write lock under the key kept here.
+    first leg's next miss decides on its own write lock under the key kept here. The first leg's
+    key is kept before the reset clears it, and a later hop keeps it. The reset runs with the
+    setting off too, since a plugin may have turned it off after the first leg's miss.
  */
-void
-HttpTransact::note_uncacheable_memo_key_before_redirect(State *s)
-{
-  ink_assert(is_remember_uncacheable_on(s));
-  if (s->uncacheable_memo_first_leg_key || s->redirect_info.redirect_in_process) {
-    return;
-  }
-  CryptoHash hash;
-  if (leg_memo_key(s, hash)) {
-    s->uncacheable_memo_first_leg_key = hash;
-  }
-}
-
-/** Forget the previous leg's memo key and late write URL as a redirect starts a new leg. */
 void
 HttpTransact::start_uncacheable_memo_leg(State *s)
 {
+  if (is_remember_uncacheable_on(s) && !s->redirect_info.redirect_in_process) {
+    CryptoHash hash;
+    if (leg_memo_key(s, hash)) {
+      s->uncacheable_memo_first_leg_key = hash;
+    }
+  }
   s->uncacheable_memo_leg_key.reset();
   s->uncacheable_memo_write_url.destroy();
+  s->uncacheable_memo_late_lock = false;
 }
 
 /** Whether a miss should fetch from the origin before taking the cache write lock.
@@ -3842,11 +3844,14 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
     return;
   }
   // The lookup URL can be the request's own, which a plugin may rewrite in place once the response
-  // arrives, so the memo key is taken now, as the lookup used it. A DNS re-entry keeps it.
+  // arrives, so the memo key is computed now, from the URL as the lookup saw it. A later pass
+  // through here, as after a DNS lookup, keeps it.
   if (is_remember_uncacheable_on(s) && !s->uncacheable_memo_leg_key) {
     CryptoHash hash;
     if (uncacheable_memo_key(s, hash)) {
       s->uncacheable_memo_leg_key = hash;
+    } else {
+      TxnDbg(dbg_ctl_http_trans, "no URL to key the uncacheable memo by; this miss takes the write lock first");
     }
   }
   // reinitialize some variables to reflect cache miss state.
@@ -3901,17 +3906,17 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
   } else if (s->cache_open_write_deferred) {
     // The DNS lookup brought this miss back here; the decision below was made on the first pass.
     s->cache_info.action = CacheAction_t::NO_ACTION;
-  } else if (is_remember_uncacheable_on(s) && should_defer_cache_write(s)) {
+  } else if (is_remember_uncacheable_on(s) && uncacheable_memo_url(s) != nullptr && should_defer_cache_write(s)) {
     // Go to the origin without the write lock and take it only if the response
     // turns out to be cacheable. Concurrent misses on this key are not collapsed.
     s->cache_open_write_deferred = true;
     s->cache_info.action         = CacheAction_t::NO_ACTION;
-    // The lock is taken once the response arrives, by when a plugin may have rewritten the URL.
-    if (URL *url = uncacheable_memo_url(s); url != nullptr) {
-      if (!s->uncacheable_memo_write_url.valid()) {
-        s->uncacheable_memo_write_url.create(nullptr);
-      }
-      s->uncacheable_memo_write_url.copy(url);
+    // The lock is taken once the response arrives, by when a plugin may have rewritten the URL, so
+    // the URL it would use now is saved, once per leg like the memo key. A miss with no URL to
+    // save does not defer.
+    if (!s->uncacheable_memo_write_url.valid()) {
+      s->uncacheable_memo_write_url.create(nullptr);
+      s->uncacheable_memo_write_url.copy(uncacheable_memo_url(s));
     }
     TxnDbg(dbg_ctl_http_trans, "deferring the cache write until the response arrives");
   } else {
@@ -5397,6 +5402,7 @@ HttpTransact::handle_no_cache_operation_on_forward_server_response(State *s)
     if (cacheable) {
       s->cache_info.action           = CacheAction_t::PREPARE_TO_WRITE;
       s->cache_info.write_lock_state = CacheWriteLock_t::INIT;
+      s->uncacheable_memo_late_lock  = true;
       TRANSACT_RETURN(StateMachineAction_t::CACHE_ISSUE_WRITE, handle_deferred_cache_write_complete);
     }
     // A plugin may have turned the setting off since the miss was deferred.
