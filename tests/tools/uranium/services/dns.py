@@ -25,9 +25,12 @@ import socket
 from dnslib import DNSRecord
 
 from ..process import ManagedProcess
-from ..runtime import MICRODNS_SOCKET_TYPES, TestRuntime
+from ..runtime import TestRuntime
 from ..utils import python_environment_executable
 from .process_service import ProcessService
+
+# microDNS binds UDP and TCP on the same port, so its port must be free on both.
+MICRODNS_SOCKET_TYPES = (socket.SOCK_DGRAM, socket.SOCK_STREAM)
 
 
 class DNSServer(ProcessService):

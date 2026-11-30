@@ -32,7 +32,8 @@ import pytest
 
 from tools.uranium import services as service_api
 from tools.uranium.runtime import TestRuntime as UraniumRuntime
-from tools.uranium.runtime import MICRODNS_SOCKET_TYPES, RuntimeConfigError
+from tools.uranium.runtime import RuntimeConfigError
+from tools.uranium.services.dns import MICRODNS_SOCKET_TYPES
 from tools.uranium.config import ReplaySpec
 from tools.uranium.process import ManagedProcess
 from tools.uranium.services import (
@@ -1229,56 +1230,84 @@ def test_replay_and_factory_write_the_same_dns_zone(tmp_path: Path, monkeypatch:
     assert "otherwise" not in json.loads((factory.dns("refusing").run_directory / "dns_file.json").read_text())
 
 
-def busy_on_tcp(port: int) -> Any:
-    """Return a bind replacement that reports one port as in use on TCP only.
+def busy_on(socket_type: int, port: int) -> Any:
+    """Return a bind replacement that reports one port as in use for one socket type only.
 
-    :param port: Port the replacement refuses for TCP.
+    :param socket_type: Socket type the replacement refuses the port for.
+    :param port: Port the replacement refuses.
+    :return: A replacement for socket.socket.bind.
     """
 
     def bind(probe: socket.socket, address: tuple[str, int]) -> None:
-        """Refuse the given port for TCP without binding anything.
+        """Refuse the given port for the given socket type without binding anything.
 
         :param probe: Unbound socket under test.
         :param address: Requested loopback address and port.
         """
 
-        if probe.type == socket.SOCK_STREAM and address[1] == port:
+        if probe.type == socket_type and address[1] == port:
             raise OSError(errno.EADDRINUSE, os.strerror(errno.EADDRINUSE))
 
     return bind
 
 
-def test_replay_dns_skips_a_port_that_is_busy_on_tcp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+parametrize_busy_type = pytest.mark.parametrize("busy_type", [socket.SOCK_STREAM, socket.SOCK_DGRAM], ids=["tcp-busy", "udp-busy"])
+
+
+@parametrize_busy_type
+def test_replay_dns_skips_a_port_that_is_busy_on_either_protocol(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy_type: int
+) -> None:
     """Give a manifest's microDNS a port free on both UDP and TCP, since it listens on both.
 
     :param tmp_path: Runtime roots, manifest, and sandbox.
-    :param monkeypatch: Make the next port busy on TCP and keep microDNS from launching.
+    :param monkeypatch: Make the next port busy and keep microDNS from launching.
+    :param busy_type: Socket type the next port is busy for.
     """
 
     monkeypatch.setattr(DNSServer, "start", lambda _service: None)
     replay = make_replay(tmp_path, {"dns": {}, "server": {}, "client": {}, "ats": {}})
     # The replay reserves its own ports when it is built, so start from wherever that left the counter.
     busy = int((tmp_path / ".port-counter").read_text()) + 1
-    monkeypatch.setattr(socket.socket, "bind", busy_on_tcp(busy))
+    monkeypatch.setattr(socket.socket, "bind", busy_on(busy_type, busy))
     dns = replay._start_dns()
     assert dns is not None
     assert replay.dns_port == dns.port == busy + 1
 
 
-def test_factory_dns_skips_a_port_that_is_busy_on_tcp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@parametrize_busy_type
+def test_factory_dns_skips_a_port_that_is_busy_on_either_protocol(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy_type: int
+) -> None:
     """Give a procedural test's microDNS a port free on both UDP and TCP.
 
     :param tmp_path: Runtime roots and sandboxes.
-    :param monkeypatch: Make 10001 busy on TCP.
+    :param monkeypatch: Make 10001 busy.
+    :param busy_type: Socket type 10001 is busy for.
     """
 
     runtime = make_runtime(tmp_path)
     test_path = tmp_path / "test_example.py"
     test_path.touch()
     factory = ServiceFactory(ProceduralContext.create(runtime, "native", test_path))
-    monkeypatch.setattr(socket.socket, "bind", busy_on_tcp(10001))
+    monkeypatch.setattr(socket.socket, "bind", busy_on(busy_type, 10001))
     assert factory.dns("dns").port == 10002
     assert (tmp_path / ".port-counter").read_text() == "10002"
+
+
+def test_factory_allocate_port_passes_the_socket_types_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pass the caller's socket types through to the runtime's port probe.
+
+    :param tmp_path: Runtime roots and sandboxes.
+    :param monkeypatch: Make 10001 busy on UDP only.
+    """
+
+    runtime = make_runtime(tmp_path)
+    test_path = tmp_path / "test_example.py"
+    test_path.touch()
+    factory = ServiceFactory(ProceduralContext.create(runtime, "native", test_path))
+    monkeypatch.setattr(socket.socket, "bind", busy_on(socket.SOCK_DGRAM, 10001))
+    assert factory.allocate_port(socket.SOCK_STREAM, socket.SOCK_DGRAM) == 10002
 
 
 def test_factory_dns_keeps_an_explicit_port_without_allocating(tmp_path: Path) -> None:

@@ -44,9 +44,6 @@ PORT_RESERVATIONS_NAME = ".port-reservations"
 PORT_RANGE_FIRST = 10001
 PORT_RANGE_LAST = 29999
 
-# microDNS listens on UDP and TCP at the same port.
-MICRODNS_SOCKET_TYPES = (socket.SOCK_DGRAM, socket.SOCK_STREAM)
-
 _SOCKET_TYPE_NAMES = {socket.SOCK_STREAM: "TCP", socket.SOCK_DGRAM: "UDP"}
 
 # What socket() or bind() reports for ::1 on a host without IPv6.
