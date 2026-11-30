@@ -92,7 +92,7 @@ struct DeferredCountersListener : Catch::EventListenerBase {
     init_diags("", nullptr);
     RecProcessInit();
 
-    thread_deferred_counter_interval_ms = 5;
+    thread_deferred_counters = true;
     ink_event_system_init(EVENT_SYSTEM_MODULE_PUBLIC_VERSION);
     eventProcessor.start(2, 1048576);
 

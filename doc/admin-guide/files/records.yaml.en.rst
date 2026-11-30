@@ -938,16 +938,16 @@ Thread Variables
    should improve the situation. Note that this setting should only be used by expert
    system tuners, and will not be beneficial with random fiddling.
 
-.. ts:cv:: CONFIG proxy.config.stats.deferred_counter_interval_ms INT 5
-   :units: milliseconds
+.. ts:cv:: CONFIG proxy.config.stats.deferred_counters INT 1
 
-   How often each event thread adds its counter increments into the shared counter metrics. Every
-   transaction updates dozens of counters, and when every thread does that directly they contend
-   for the same cache lines. Instead, each event thread sums its increments locally and applies
-   them at this interval, and also just before it goes idle. As a result, a counter read through
-   :program:`traffic_ctl` or a stats plugin can lag the true value by up to this interval while
-   the threads are busy. Gauges, such as current connection counts, are always updated
-   immediately. Set to ``0`` to update counters directly.
+   When enabled, each event thread sums its counter increments locally and applies them to the
+   shared counter metrics once per event loop turn. Every transaction updates dozens of counters,
+   and when every thread does that directly they contend for the same cache lines. As a result, a
+   counter read through :program:`traffic_ctl` or a stats plugin can lag the true value by one
+   event loop turn of the thread that incremented it, and code that increments a counter and
+   reads it back on the same thread may not see its own increment until the turn ends. Gauges,
+   such as current connection counts, are always updated immediately. Set to ``0`` to update
+   counters directly.
 
 Network
 =======

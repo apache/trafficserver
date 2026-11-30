@@ -56,8 +56,8 @@ char const *const EThread::Metrics::Slice::STAT_NAME[] = {
   "proxy.process.eventloop.io.wait.max", "proxy.process.eventloop.io.work.max",
 };
 
-int              thread_max_heartbeat_mseconds       = THREAD_MAX_HEARTBEAT_MSECONDS;
-int              thread_deferred_counter_interval_ms = 0;
+int              thread_max_heartbeat_mseconds = THREAD_MAX_HEARTBEAT_MSECONDS;
+bool             thread_deferred_counters      = false;
 EThreadLoopHooks ethread_loop_hooks;
 int              loop_time_update_probability = 10;
 const ink_hrtime DELAY_FOR_RETRY              = HRTIME_MSECONDS(10);
@@ -251,9 +251,7 @@ EThread::execute_regular()
 
   Metrics::Slice *current_slice{nullptr};
 
-  ink_hrtime const counter_flush_interval = HRTIME_MSECONDS(thread_deferred_counter_interval_ms);
-  ink_hrtime       last_counter_flush     = loop_start_time;
-  if (counter_flush_interval > 0) {
+  if (thread_deferred_counters) {
     ts::Metrics::enable_thread_counter_deferral();
   }
 
@@ -280,12 +278,9 @@ EThread::execute_regular()
     }
     ink_hrtime sleep_time = get_sleep_time(statistics.event_time, current_slice);
 
-    // Flush before a sleep that would outlast the interval too, so an idle thread's counters are current.
-    if (counter_flush_interval > 0 &&
-        (statistics.event_time - last_counter_flush >= counter_flush_interval || sleep_time >= counter_flush_interval)) {
-      ts::Metrics::flush_thread_counters();
-      last_counter_flush = statistics.event_time;
-    }
+    // Under load one turn covers many transactions, so a per-turn flush still batches. Increments from the
+    // previous turn's network dispatch land here too, ahead of the next blocking wait.
+    ts::Metrics::flush_thread_counters();
 
     // drained the queue by this point
     ink_hrtime post_drain  = statistics.event_time;
