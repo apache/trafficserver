@@ -3568,24 +3568,23 @@ HttpTransact::handle_deferred_cache_write_complete(State *s)
   handle_no_cache_operation_on_forward_server_response(s);
 }
 
-/** The key the response would be stored under, computed as the cache write computes it.
+/** The memo key of this leg: the key its cache write would use, computed as the write computes it.
 
     The key of the lookup is not reused because a compatibility lookup leaves the legacy key
-    behind. On a followed redirect it is the key saved before the redirect rewrote the request:
-    the redirect leg skips the cache lookup, so the first leg's lookup is the only one the memo
-    can answer, and the redirect leg may store under either URL.
+    behind. A followed redirect looks up the target and writes under the target when it takes a
+    write lock of its own, so on a redirect leg the key is the target's.
  */
 bool
 HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
 {
+  URL *url = nullptr;
   if (s->redirect_info.redirect_in_process) {
-    if (!s->uncacheable_memo_redirect_key) {
-      return false;
-    }
-    hash = *s->uncacheable_memo_redirect_key;
-    return true;
+    url = s->hdr_info.client_request.url_get();
+  } else if (s->cache_info.original_url.valid()) {
+    url = &s->cache_info.original_url;
+  } else {
+    url = s->cache_info.lookup_url;
   }
-  URL *url = s->cache_info.original_url.valid() ? &s->cache_info.original_url : s->cache_info.lookup_url;
   if (url == nullptr || !url->valid()) {
     return false;
   }
@@ -3595,12 +3594,16 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
   return true;
 }
 
-/** Save the first leg's memo key before a redirect rewrites the request; a later hop keeps it. */
+/** Save the first leg's memo key before a redirect rewrites the request; a later hop keeps it.
+
+    The redirect leg's answer is the first leg's answer too, so it is noted under both keys: the
+    first leg's next miss decides on its own write lock under the key saved here.
+ */
 void
 HttpTransact::note_uncacheable_memo_key_before_redirect(State *s)
 {
   ink_assert(is_remember_uncacheable_on(s));
-  if (s->redirect_info.redirect_in_process) {
+  if (s->uncacheable_memo_redirect_key || s->redirect_info.redirect_in_process) {
     return;
   }
   CryptoHash hash;
@@ -3633,6 +3636,33 @@ HttpTransact::should_defer_cache_write(State *s)
   return true;
 }
 
+/** Whether the state machine will follow the origin's response as a redirect.
+
+    HttpSM::is_redirect_required() reads the client response, which is not built yet when the
+    origin response is classified and was destroyed if a redirect is already being followed.
+ */
+static bool
+origin_response_is_followed_redirect(HttpTransact::State *s)
+{
+  HttpSM const *sm = s->state_machine;
+  if (!sm->enable_redirection || sm->redirection_tries >= s->txn_conf->number_of_redirections ||
+      !s->hdr_info.server_response.valid()) {
+    return false;
+  }
+  switch (s->hdr_info.server_response.status_get()) {
+  case HTTPStatus::MULTIPLE_CHOICES:
+  case HTTPStatus::MOVED_PERMANENTLY:
+  case HTTPStatus::MOVED_TEMPORARILY:
+  case HTTPStatus::SEE_OTHER:
+  case HTTPStatus::USE_PROXY:
+  case HTTPStatus::TEMPORARY_REDIRECT:
+  case HTTPStatus::PERMANENT_REDIRECT:
+    return true;
+  default:
+    return false;
+  }
+}
+
 /** Whether this transaction may teach the memo anything about its key.
 
     Only a plain GET miss whose storability depends on the origin's response qualifies.
@@ -3644,7 +3674,7 @@ HttpTransact::can_remember_uncacheable(State *s)
 {
   ink_assert(is_remember_uncacheable_on(s));
   if (s->cache_lookup_result != CacheLookupResult_t::MISS || s->method != HTTP_WKSIDX_GET || s->api_server_response_no_store ||
-      s->cache_control.never_cache || s->state_machine->is_redirect_required()) {
+      s->cache_control.never_cache || origin_response_is_followed_redirect(s)) {
     return false;
   }
   // A client no-store keeps the response out only when the configuration honors it.
@@ -3665,17 +3695,9 @@ HttpTransact::can_remember_uncacheable(State *s)
   return true;
 }
 
-/** Note a qualifying uncacheable response for this key; the second within the ttl remembers it. */
-void
-HttpTransact::remember_uncacheable_response(State *s)
+static void
+note_uncacheable_key(HttpTransact::State *s, CryptoHash const &hash, int64_t seconds)
 {
-  CryptoHash hash;
-  if (!can_remember_uncacheable(s) || HttpTransactHeaders::is_status_an_error_response(s->hdr_info.server_response.status_get()) ||
-      !uncacheable_memo_key(s, hash)) {
-    return;
-  }
-  // A plugin override skips the records.yaml range check, so cap it here before it is scaled to nanoseconds.
-  int64_t const                     seconds = std::min<int64_t>(s->txn_conf->cache_remember_uncacheable, 86400);
   UncacheableKeyMemo::Outcome const outcome =
     UncacheableKeyMemo::instance().remember(hash, ink_get_hrtime(), HRTIME_SECONDS(seconds));
   switch (outcome.what) {
@@ -3702,16 +3724,54 @@ HttpTransact::remember_uncacheable_response(State *s)
   }
 }
 
-/** A key about to be stored is no longer uncacheable, whichever way its write lock was taken. */
+/** The first leg's key when a redirect is being followed and it differs from this leg's. */
+static CryptoHash const *
+first_leg_memo_key(HttpTransact::State const *s, CryptoHash const &leg_key, bool have_leg_key)
+{
+  if (!s->redirect_info.redirect_in_process || !s->uncacheable_memo_redirect_key) {
+    return nullptr;
+  }
+  CryptoHash const &first = *s->uncacheable_memo_redirect_key;
+  return (have_leg_key && first == leg_key) ? nullptr : &first;
+}
+
+/** Note a qualifying uncacheable response for this key; the second within the ttl remembers it.
+
+    On a redirect leg the first leg's key is noted too, since this is the answer to its request.
+ */
+void
+HttpTransact::remember_uncacheable_response(State *s)
+{
+  if (!can_remember_uncacheable(s) || HttpTransactHeaders::is_status_an_error_response(s->hdr_info.server_response.status_get())) {
+    return;
+  }
+  // A plugin override skips the records.yaml range check, so cap it here before it is scaled to nanoseconds.
+  int64_t const seconds = std::min<int64_t>(s->txn_conf->cache_remember_uncacheable, 86400);
+  CryptoHash    hash;
+  bool const    have_hash = uncacheable_memo_key(s, hash);
+  if (have_hash) {
+    note_uncacheable_key(s, hash, seconds);
+  }
+  if (CryptoHash const *first = first_leg_memo_key(s, hash, have_hash)) {
+    note_uncacheable_key(s, *first, seconds);
+  }
+}
+
+/** A key about to be stored is no longer uncacheable, whichever way its write lock was taken.
+
+    On a redirect leg the first leg's key is forgotten too, so its next miss takes the write lock.
+ */
 void
 HttpTransact::forget_uncacheable_key(State *s)
 {
   ink_assert(is_remember_uncacheable_on(s));
   CryptoHash hash;
-  if (uncacheable_memo_key(s, hash)) {
-    if (UncacheableKeyMemo::instance().forget(hash)) {
-      TxnDbg(dbg_ctl_http_trans, "the key is being stored, so the uncacheable memo forgot it");
-    }
+  bool const have_hash = uncacheable_memo_key(s, hash);
+  if (have_hash && UncacheableKeyMemo::instance().forget(hash)) {
+    TxnDbg(dbg_ctl_http_trans, "the key is being stored, so the uncacheable memo forgot it");
+  }
+  if (CryptoHash const *first = first_leg_memo_key(s, hash, have_hash); first && UncacheableKeyMemo::instance().forget(*first)) {
+    TxnDbg(dbg_ctl_http_trans, "the redirected key is being stored, so the uncacheable memo forgot the original key");
   }
 }
 

@@ -14,19 +14,19 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-# A followed redirect keeps the memo working for the URL the client asked for.
-# Every /memo/start answers 302 to /memo/target, which answers no-store. The
-# first two requests remember /memo/start. The third skips the write lock and,
-# by learning that the redirected answer is still uncacheable, renews the memory
-# under /memo/start rather than under /memo/target. The fourth comes after the
-# first memory would have lapsed, so it skips the write lock only if the third
-# renewed it.
+# Each leg of a followed redirect decides on its own write lock under its own
+# key, and the redirected answer counts for both. Every /memo/start answers 302
+# to /memo/target. The first two requests get no-store from the target, which
+# remembers both URLs; the 302 itself is not an answer and is not counted. The
+# third skips the write lock on both legs, gets a cacheable answer, stores it
+# under /memo/target and forgets both URLs. The fourth takes the write lock for
+# /memo/start again and is served /memo/target from the cache.
 
 meta:
   version: "1.0"
 
 urtest:
-  description: 'A followed redirect to an uncacheable target renews the memory of the URL the client asked for'
+  description: 'Both legs of a followed redirect remember and forget their own keys'
 
   server:
     name: 'server'
@@ -48,19 +48,21 @@ urtest:
     records_config:
       proxy.config.diags.debug.enabled: 1
       proxy.config.diags.debug.tags: 'http_trans|http_cache|http_redirect'
-      proxy.config.http.cache.remember_uncacheable: 3
+      proxy.config.http.cache.remember_uncacheable: 60
       proxy.config.http.redirect.actions: self:follow
       proxy.config.http.number_of_redirections: 1
     remap_config:
       - from: "http://oof.com/"
         to: "http://oof.backend.com:{SERVER_HTTP_PORT}/"
 
-    # The third and fourth requests skip the write lock. The fourth comes 3.7 s
-    # after the memory was made, past its 3 s, and 2.2 s after the third renewed it.
+    # Only the third request's two legs skip the write lock. The second request
+    # remembers both URLs, and the fourth is served /memo/target from the cache.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.hits
         value: 2
       - metric: proxy.process.http.cache.remember_uncacheable.admits
+        value: 2
+      - metric: proxy.process.http.cache_hit_fresh
         value: 1
 
 sessions:
@@ -106,7 +108,7 @@ sessions:
         fields:
         - [X-Response, {value: target-r2, as: equal}]
   - client-request:
-      delay: 1500ms
+      delay: 200ms
       method: GET
       url: /memo/start
       version: '1.1'
@@ -127,7 +129,7 @@ sessions:
         fields:
         - [X-Response, {value: target-r3, as: equal}]
   - client-request:
-      delay: 2200ms
+      delay: 300ms
       method: GET
       url: /memo/start
       version: '1.1'
@@ -146,7 +148,7 @@ sessions:
       status: 200
       headers:
         fields:
-        - [X-Response, {value: target-r4, as: equal}]
+        - [X-Response, {value: target-r3, as: equal}]
 
 - transactions:
   - client-request:
@@ -205,13 +207,14 @@ sessions:
       headers:
         fields:
         - [Content-Length, "3"]
-        - [Cache-Control, "no-store"]
+        - [Cache-Control, "max-age=300"]
         - [X-Response, target-r3]
       content:
         encoding: plain
         data: xxx
     proxy-response:
       status: 200
+  # Must not reach the origin: the third request stored /memo/target.
   - client-request:
       method: GET
       url: /memo/target
@@ -221,8 +224,8 @@ sessions:
         - [Host, oof.com]
         - [uuid, -r4]
     server-response:
-      status: 200
-      reason: OK
+      status: 400
+      reason: Bad Request
       headers:
         fields:
         - [Content-Length, "3"]

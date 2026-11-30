@@ -8988,8 +8988,8 @@ HttpSM::redirect_request(const char *arg_redirect_url, const int arg_redirect_le
     HttpTransact::note_uncacheable_memo_key_before_redirect(&t_state);
   }
   t_state.redirect_info.redirect_in_process = true;
-  // The redirect leg skips the cache lookup and keeps the first leg's write lock or takes one
-  // before the origin, so a deferral on the first leg does not carry over.
+  // The redirect leg looks up the target and decides on its own write lock, so a deferral on the
+  // first leg must not open a second write lock when the redirected response arrives.
   t_state.cache_open_write_deferred = false;
 
   // set the passed in location url and parse it

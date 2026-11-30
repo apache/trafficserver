@@ -704,8 +704,9 @@ public:
     /// response headers decide whether to take it.
     bool cache_open_write_deferred = false;
 
-    /// The memo key of the request before a followed redirect rewrote it. The memo is only
-    /// consulted on the first leg, so every memo step on a redirect leg uses this key.
+    /// The first leg's memo key, saved before a followed redirect rewrote the request. A redirect
+    /// leg decides on its own write lock under the target's key, and notes its answer under
+    /// this key as well, since the first leg's next miss is decided under it.
     std::optional<CryptoHash> uncacheable_memo_redirect_key;
 
     /// True if the response is cacheable because of negative caching configuration.
