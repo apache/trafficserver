@@ -99,6 +99,10 @@ make_cert(char const *cn, char const *san)
   X509     *cert = X509_new();
   REQUIRE(cert != nullptr);
 
+  // X509_new does not document the initial serial number or validity, so set them explicitly.
+  REQUIRE(ASN1_INTEGER_set(X509_get_serialNumber(cert), 1) == 1);
+  REQUIRE(X509_gmtime_adj(X509_getm_notBefore(cert), -60) != nullptr);
+  REQUIRE(X509_gmtime_adj(X509_getm_notAfter(cert), 3600) != nullptr);
   REQUIRE(X509_set_pubkey(cert, key) == 1);
   X509_NAME *name = X509_get_subject_name(cert);
   REQUIRE(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<unsigned char const *>(cn), -1, -1, 0) == 1);
