@@ -378,6 +378,8 @@ Other plugin changes:
   exempt list, and a shutdown hook.
 * Cripts: cache group concepts, geo APIs on ``cripts::IP``, a refactored cache
   key / URL API, and a substantially smaller per-transaction ``Context``.
+* ``jax_fingerprint`` and ``ja4_fingerprint``: JA4 fingerprints of HTTP/3
+  connections start with ``q`` instead of ``t``.
 
 TS API
 ------
@@ -395,6 +397,9 @@ TS API
 * ``TSHttpTxnNextHopStrategySet``, ``TSHttpTxnNextHopStrategyGet`` and
   ``TSHttpTxnParentStrategyGet`` expose next hop strategy selection.
 * ``TSMutexLockGuard`` is an RAII guard for ``TSMutex``.
+* ``TSVConnProtocolStackGet`` and ``TSVConnProtocolStackContains`` get or check
+  the protocols of a net virtual connection, such as whether it is QUIC, before
+  there is a session.
 
 
 What's New in ATS v10.1
