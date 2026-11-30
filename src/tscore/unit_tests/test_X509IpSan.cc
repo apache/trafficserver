@@ -22,8 +22,6 @@
   limitations under the License.
  */
 
-// current phase: Blue
-
 #include <tscore/X509HostnameValidator.h>
 
 #include <catch2/catch_test_macros.hpp>
