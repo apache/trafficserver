@@ -29,8 +29,10 @@
 /*
  * Validate that the certificate is for the specified hostname/IP address
  * @param cert The X509 certificate we match against
- * @param hostname The hostname/IP address that we want to match
- * @param is_ip Is the specified hostname an IP string
+ * @param hostname The hostname to match or, if is_ip is true, the IP address as 4 (IPv4) or 16 (IPv6) octets in
+ *                 network byte order, not its text form. In IP mode the octets are matched against iPAddress
+ *                 subjectAltNames and, if none matches, compared with the common name as if they were text.
+ * @param is_ip Whether hostname holds IP address octets instead of a hostname
  * @param peername If not NULL, the matching value from the certificate will allocated and the ptr adjusted.
  *                 In this case caller must free afterwards with ats_free
  */
@@ -49,7 +51,7 @@ bool validate_hostname(X509 *cert, std::string_view hostname, bool is_ip, char *
  *
  * @return @c true if some iPAddress subjectAltName of @p cert equals
  *   @p address; @c false otherwise, including when the subjectAltName
- *   extension is absent, duplicated, or malformed.
+ *   extension is absent, duplicated, or fails to decode.
  *
  * @pre @p cert is not null.
  * @pre @p address is 4 octets (IPv4) or 16 octets (IPv6).
