@@ -17,12 +17,18 @@
 # A plugin redirect is followed whatever the status, so the first leg's answer
 # is not the one the client gets and is not counted. The escalate plugin sends
 # the first leg's 200 to the same path on another host, and both legs get
-# no-store. The first request notes both URLs once, the second remembers both,
-# and the third skips the write lock on both legs. Counting the first leg's
-# answer as well would remember /memo/plug after one request, and the second
-# request's first leg would skip the lock too. Only the hits count tells the two
-# apart, since both admit two URLs, and the client checks cannot see which leg
-# answered, so the redirect count shows that escalate fired.
+# no-store. Escalate rewrites the request URL in place before it sets the
+# redirect, so the first leg's key must be the one its miss looked up.
+#
+# One request for /memo/one notes both of its URLs once and remembers neither.
+# Counting the first leg's answer as well would remember a URL after that one
+# request, which only the admits count shows. Then the first request for
+# /memo/plug notes both URLs once, the second remembers both, and the third
+# skips the write lock on both legs. A first leg's key taken from the rewritten
+# URL would never be remembered, so the third request's first leg would take
+# the lock and its redirect leg would reuse it, and nothing would count a hit.
+# The client checks cannot see which leg answered, so the redirect count shows
+# that escalate fired.
 
 meta:
   version: "1.0"
@@ -59,20 +65,44 @@ urtest:
           - name: escalate.so
             args: ["200:failover.oof.com:{SERVER_HTTP_PORT}"]
 
-    # Only the third request's two legs skip the write lock, the second request
-    # remembers both URLs, and escalate redirects each request once.
+    # Only the third /memo/plug request's two legs skip the write lock, only its
+    # second request remembers anything, and escalate redirects each request once.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.hits
         value: 2
       - metric: proxy.process.http.cache.remember_uncacheable.admits
         value: 2
       - metric: proxy.process.http.total_x_redirect_count
-        value: 3
+        value: 4
 
 # Both legs send the same path and uuid, so the replay server answers both from
 # one entry.
 sessions:
 - transactions:
+  - client-request:
+      method: GET
+      url: /memo/one
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -o1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, one-o1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: one-o1, as: equal}]
   - client-request:
       method: GET
       url: /memo/plug

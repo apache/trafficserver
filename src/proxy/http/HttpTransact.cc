@@ -3594,7 +3594,8 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
   return true;
 }
 
-/** Save the first leg's memo key before a redirect rewrites the request; a later hop keeps it.
+/** Save the first leg's memo key before a redirect rewrites the request, unless its miss saved
+    it already; a later hop keeps it.
 
     The redirect leg's answer is the first leg's answer too, so it is noted under both keys: the
     first leg's next miss decides on its own write lock under the key saved here.
@@ -3629,7 +3630,15 @@ HttpTransact::should_defer_cache_write(State *s)
     return false;
   }
   CryptoHash hash;
-  if (!uncacheable_memo_key(s, hash) || !UncacheableKeyMemo::instance().contains(hash, ink_get_hrtime())) {
+  if (!uncacheable_memo_key(s, hash)) {
+    return false;
+  }
+  // The lookup URL can be the request's own, which a plugin may rewrite in place before it sets a
+  // redirect, so the first leg's key is kept as its miss computed it.
+  if (!s->redirect_info.redirect_in_process) {
+    s->uncacheable_memo_redirect_key = hash;
+  }
+  if (!UncacheableKeyMemo::instance().contains(hash, ink_get_hrtime())) {
     return false;
   }
   Metrics::Counter::increment(http_rsb.remember_uncacheable_hits);
