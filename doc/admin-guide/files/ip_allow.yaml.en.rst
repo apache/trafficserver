@@ -61,6 +61,7 @@ Format
          - PUSH
          - DELETE
          - TRACE
+         - CONNECT
      - apply: in
        ip_addrs: ::/0
        action: deny
@@ -69,6 +70,7 @@ Format
          - PUSH
          - DELETE
          - TRACE
+         - CONNECT
      - apply: out
        ip_addrs:
          - 0.0.0.0/8
@@ -85,6 +87,15 @@ Format
          - ::ffff:0:0/96
        action: deny
        methods: CONNECT
+
+.. important::
+
+   Upgrade note: newly generated default :file:`ip_allow.yaml` files deny inbound ``CONNECT``
+   requests from every client address except ``127.0.0.1`` and ``::1``. A forward proxy that
+   accepts ``CONNECT`` from a client network needs an ``apply: in`` rule for that network before
+   the ``0/0`` and ``::/0`` rules; see :ref:`ip-allow-forward-proxy-connect`. SNI
+   ``tunnel_route`` and blind tunnel ports do not go through this inbound method check. Existing
+   custom files are not rewritten.
 
 .. important::
 
@@ -163,8 +174,8 @@ the specified methods are denied and all other methods are allowed.
 For example, from the default configuration, the rule for ``127.0.0.1`` is ``allow`` with all
 methods. Therefore an inbound connection from the loopback address (127.0.0.1) is allowed to use any
 method. The general IPv4 rule, covering all IPv4 address, is a ``deny`` rule and therefore when it
-matches the methods "PURGE", "PUSH", "DELETE", and "TRACE", these methods are denied and any other method
-is allowed.
+matches the methods "PURGE", "PUSH", "DELETE", "TRACE", and "CONNECT", these methods are denied and any
+other method is allowed.
 
 The rules are matched in order, by IP address, therefore the general IPv4 rule does not apply to the
 loopback address because the latter is matched first.
@@ -259,6 +270,22 @@ Because the first matching IP range selects the rule, an allow rule with a metho
 methods to the same destination. If the same destination also receives non-``CONNECT`` traffic, add
 those methods to the exception or use ``methods: ALL``.
 
+.. _ip-allow-forward-proxy-connect:
+
+The default configuration denies inbound ``CONNECT`` from every client address except
+``127.0.0.1`` and ``::1``. To accept ``CONNECT`` from a client network, add a rule for that network
+before the ``0/0`` rule. The rule denies the same methods as the default rule, without
+``CONNECT``::
+
+   - apply: in
+     ip_addrs: 192.0.2.0/24
+     action: deny
+     methods: [ PURGE, PUSH, DELETE, TRACE ]
+
+Because the first matching IP range selects the rule, clients in ``192.0.2.0/24`` are no longer
+matched by the default ``0/0`` rule. The outbound ``CONNECT`` destination rules and
+:ts:cv:`proxy.config.http.connect_ports` still apply to their tunnels.
+
 The following example denies to access all servers on a specific subnet::
 
    apply: out
@@ -317,8 +344,8 @@ For the purposes of illustration, here is the default configuration in compact f
    ip_allow: [
      { apply: in, ip_addrs: 127.0.0.1, action: allow },
      { apply: in, ip_addrs: "::1", action: allow },
-     { apply: in, ip_addrs: 0/0, action: deny, methods: [ PURGE, PUSH, DELETE, TRACE ] },
-     { apply: in, ip_addrs: "::/0", action: deny, methods: [ PURGE, PUSH, DELETE, TRACE ] },
+     { apply: in, ip_addrs: 0/0, action: deny, methods: [ PURGE, PUSH, DELETE, TRACE, CONNECT ] },
+     { apply: in, ip_addrs: "::/0", action: deny, methods: [ PURGE, PUSH, DELETE, TRACE, CONNECT ] },
      { apply: out,
        ip_addrs: [ 0.0.0.0/8, 127.0.0.0/8, "::", "::1", 10.0.0.0/8, 172.16.0.0/12,
                    192.168.0.0/16, 169.254.0.0/16, "::/96", "fc00::/7",
