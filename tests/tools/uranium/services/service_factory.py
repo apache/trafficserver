@@ -21,7 +21,6 @@ from collections.abc import Sequence
 from pathlib import Path
 import re
 import shutil
-import socket
 import subprocess
 from typing import Any
 
@@ -63,14 +62,15 @@ class ServiceFactory:
         directory.mkdir(parents=True)
         return directory
 
-    def allocate_port(self, socket_type: int = socket.SOCK_STREAM) -> int:
+    def allocate_port(self, *socket_types: int) -> int:
         """Reserve a listener port for a bespoke support process.
 
-        :param socket_type: Socket type, normally ``SOCK_STREAM`` or
-            ``SOCK_DGRAM``.
+        :param socket_types: Socket kinds the port must be free for, normally
+            ``SOCK_STREAM``, ``SOCK_DGRAM`` or both. ``SOCK_STREAM`` when none
+            is given.
         """
 
-        return self._context.runtime.allocate_port(socket_type)
+        return self._context.runtime.allocate_port(*socket_types)
 
     def resolve_path(self, value: str | Path) -> Path:
         """Resolve a source path, placeholder, or generated test artifact.

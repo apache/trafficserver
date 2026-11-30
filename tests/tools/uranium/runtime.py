@@ -43,9 +43,35 @@ PORT_RESERVATIONS_NAME = ".port-reservations"
 PORT_RANGE_FIRST = 10001
 PORT_RANGE_LAST = 29999
 
+# microDNS listens on UDP and TCP at the same port.
+MICRODNS_SOCKET_TYPES = (socket.SOCK_DGRAM, socket.SOCK_STREAM)
+
+_SOCKET_TYPE_NAMES = {socket.SOCK_STREAM: "TCP", socket.SOCK_DGRAM: "UDP"}
+
 
 class RuntimeConfigError(ValueError):
     """Report an invalid Uranium test runtime."""
+
+
+def _is_port_free(port: int, socket_types: tuple[int, ...]) -> bool:
+    """Bind the loopback port for each socket type in turn, stopping at the first busy one.
+
+    :param port: Candidate port.
+    :param socket_types: Socket kinds the port must be free for.
+    :return: False when a bind reports the port in use.
+    :raises RuntimeConfigError: A bind failed for any other reason.
+    """
+
+    for socket_type in socket_types:
+        with socket.socket(socket.AF_INET, socket_type) as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError as error:
+                if error.errno == errno.EADDRINUSE:
+                    return False
+                kind = _SOCKET_TYPE_NAMES.get(socket_type, str(socket_type))
+                raise RuntimeConfigError(f"{kind} port probe for 127.0.0.1:{port} failed: {error}") from error
+    return True
 
 
 @dataclass(frozen=True)
@@ -124,7 +150,7 @@ class TestRuntime:
 
         return self.build_root / "tests" / "tools" / "plugins" / ".libs"
 
-    def allocate_port(self, socket_type: int = socket.SOCK_STREAM) -> int:
+    def allocate_port(self, *socket_types: int) -> int:
         """Allocate a port no running test on any xdist worker holds.
 
         The port stays reserved for the current test until release_ports()
@@ -132,22 +158,19 @@ class TestRuntime:
         cursor wraps around the range, so the range bounds how many ports
         concurrently running tests hold rather than the session total.
 
-        :param socket_type: Socket kind to probe, normally TCP or UDP.
+        :param socket_types: Socket kinds the port must be free for, normally
+            TCP, UDP or both. TCP when none is given.
         """
 
+        socket_types = socket_types or (socket.SOCK_STREAM,)
         with self._port_state() as (state, cursor, reserved):
             candidate = cursor
             for _ in range(PORT_RANGE_LAST - PORT_RANGE_FIRST + 1):
                 candidate = PORT_RANGE_FIRST if candidate >= PORT_RANGE_LAST else candidate + 1
                 if candidate in reserved:
                     continue
-                with socket.socket(socket.AF_INET, socket_type) as probe:
-                    try:
-                        probe.bind(("127.0.0.1", candidate))
-                    except OSError as error:
-                        if error.errno == errno.EADDRINUSE:
-                            continue
-                        raise RuntimeConfigError(f"Port probe for 127.0.0.1:{candidate} failed: {error}") from error
+                if not _is_port_free(candidate, socket_types):
+                    continue
                 reserved.add(candidate)
                 self._held_ports.append(candidate)
                 self._write_port_state(state, candidate, reserved)
