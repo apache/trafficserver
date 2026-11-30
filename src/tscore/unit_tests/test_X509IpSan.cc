@@ -29,71 +29,81 @@
 #include <openssl/evp.h>
 #include <openssl/x509v3.h>
 
+#include <optional>
 #include <string_view>
 
 namespace
 {
-/// A signed certificate with common name @a cn and, if @a san is not null, the single subjectAltName @a san.
-X509     *make_cert(char const *cn, char const *san);
+// type is GEN_IPADD with the address octets in value, or GEN_DNS with the name's text.
+struct SubjectAltName {
+  int              type;
+  std::string_view value;
+};
+
+// The certificate has common name cn and, if san is set, that single subjectAltName.
+X509     *make_cert(char const *cn, std::optional<SubjectAltName> san);
 EVP_PKEY *make_key();
-void      add_subject_alt_name(X509 *cert, char const *san);
+void      set_subject_and_issuer(X509 *cert, char const *cn);
+void      add_subject_alt_name(X509 *cert, SubjectAltName const &san);
 
-/// The four octets of 127.0.0.1, as an iPAddress subjectAltName holds them.
-constexpr char loopback_v4[] = {'\x7f', '\x00', '\x00', '\x01'};
+// 127.0.0.1
+constexpr std::string_view loopback_v4{"\x7f\x00\x00\x01", 4};
 
-/// The four octets of 65.66.67.68, which read as the text "ABCD".
-constexpr char printable_v4[] = {'A', 'B', 'C', 'D'};
+// 10.0.0.1
+constexpr std::string_view other_v4{"\x0a\x00\x00\x01", 4};
 
-/// The sixteen octets of ::1.
-constexpr char loopback_v6[] = {'\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00',
-                                '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x01'};
+// 65.66.67.68, whose octets read as the text "ABCD"
+constexpr std::string_view printable_v4{"ABCD", 4};
+
+// ::1
+constexpr std::string_view loopback_v6{"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01", 16};
 } // namespace
 
 TEST_CASE("has_ip_san matches an iPAddress subjectAltName with the same octets", "[libts][X509HostnameValidator]")
 {
-  X509 *cert = make_cert("unrelated.example", "IP:127.0.0.1");
+  X509 *cert = make_cert("unrelated.example", SubjectAltName{GEN_IPADD, loopback_v4});
 
-  REQUIRE(has_ip_san(cert, std::string_view{loopback_v4, sizeof(loopback_v4)}));
+  REQUIRE(has_ip_san(cert, loopback_v4));
   X509_free(cert);
 }
 
 TEST_CASE("has_ip_san does not match a common name whose text equals the address octets", "[libts][X509HostnameValidator]")
 {
-  X509 *cert = make_cert("ABCD", nullptr);
+  X509 *cert = make_cert("ABCD", std::nullopt);
 
-  REQUIRE_FALSE(has_ip_san(cert, std::string_view{printable_v4, sizeof(printable_v4)}));
+  REQUIRE_FALSE(has_ip_san(cert, printable_v4));
   X509_free(cert);
 }
 
 TEST_CASE("has_ip_san does not match an iPAddress subjectAltName for a different address", "[libts][X509HostnameValidator]")
 {
-  X509 *cert = make_cert("unrelated.example", "IP:10.0.0.1");
+  X509 *cert = make_cert("unrelated.example", SubjectAltName{GEN_IPADD, other_v4});
 
-  REQUIRE_FALSE(has_ip_san(cert, std::string_view{loopback_v4, sizeof(loopback_v4)}));
+  REQUIRE_FALSE(has_ip_san(cert, loopback_v4));
   X509_free(cert);
 }
 
 TEST_CASE("has_ip_san does not match a dNSName subjectAltName whose text equals the address octets",
           "[libts][X509HostnameValidator]")
 {
-  X509 *cert = make_cert("unrelated.example", "DNS:ABCD");
+  X509 *cert = make_cert("unrelated.example", SubjectAltName{GEN_DNS, "ABCD"});
 
-  REQUIRE_FALSE(has_ip_san(cert, std::string_view{printable_v4, sizeof(printable_v4)}));
+  REQUIRE_FALSE(has_ip_san(cert, printable_v4));
   X509_free(cert);
 }
 
 TEST_CASE("has_ip_san matches an IPv6 iPAddress subjectAltName with the same octets", "[libts][X509HostnameValidator]")
 {
-  X509 *cert = make_cert("unrelated.example", "IP:::1");
+  X509 *cert = make_cert("unrelated.example", SubjectAltName{GEN_IPADD, loopback_v6});
 
-  REQUIRE(has_ip_san(cert, std::string_view{loopback_v6, sizeof(loopback_v6)}));
+  REQUIRE(has_ip_san(cert, loopback_v6));
   X509_free(cert);
 }
 
 namespace
 {
 X509 *
-make_cert(char const *cn, char const *san)
+make_cert(char const *cn, std::optional<SubjectAltName> san)
 {
   EVP_PKEY *key  = make_key();
   X509     *cert = X509_new();
@@ -104,15 +114,9 @@ make_cert(char const *cn, char const *san)
   REQUIRE(X509_gmtime_adj(X509_getm_notBefore(cert), -60) != nullptr);
   REQUIRE(X509_gmtime_adj(X509_getm_notAfter(cert), 3600) != nullptr);
   REQUIRE(X509_set_pubkey(cert, key) == 1);
-  // Some OpenSSL versions return the certificate's own name as const, so build the name separately and set a copy.
-  X509_NAME *name = X509_NAME_new();
-  REQUIRE(name != nullptr);
-  REQUIRE(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<unsigned char const *>(cn), -1, -1, 0) == 1);
-  REQUIRE(X509_set_subject_name(cert, name) == 1);
-  REQUIRE(X509_set_issuer_name(cert, name) == 1);
-  X509_NAME_free(name);
-  if (san != nullptr) {
-    add_subject_alt_name(cert, san);
+  set_subject_and_issuer(cert, cn);
+  if (san) {
+    add_subject_alt_name(cert, *san);
   }
   REQUIRE(X509_sign(cert, key, EVP_sha256()) > 0);
   EVP_PKEY_free(key);
@@ -133,14 +137,35 @@ make_key()
   return key;
 }
 
+// Some OpenSSL versions return the certificate's own name as const, so build the name separately and set a copy.
 void
-add_subject_alt_name(X509 *cert, char const *san)
+set_subject_and_issuer(X509 *cert, char const *cn)
 {
-  X509V3_CTX v3;
-  X509V3_set_ctx(&v3, cert, cert, nullptr, nullptr, 0);
-  X509_EXTENSION *ext = X509V3_EXT_conf_nid(nullptr, &v3, NID_subject_alt_name, san);
-  REQUIRE(ext != nullptr);
-  REQUIRE(X509_add_ext(cert, ext, -1) == 1);
-  X509_EXTENSION_free(ext);
+  X509_NAME *name = X509_NAME_new();
+  REQUIRE(name != nullptr);
+  REQUIRE(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<unsigned char const *>(cn), -1, -1, 0) == 1);
+  REQUIRE(X509_set_subject_name(cert, name) == 1);
+  REQUIRE(X509_set_issuer_name(cert, name) == 1);
+  X509_NAME_free(name);
+}
+
+// Built from GENERAL_NAME objects rather than an extension config string, because not every supported crypto library
+// provides X509V3_EXT_conf_nid.
+void
+add_subject_alt_name(X509 *cert, SubjectAltName const &san)
+{
+  ASN1_STRING *value = san.type == GEN_IPADD ? ASN1_OCTET_STRING_new() : ASN1_IA5STRING_new();
+  REQUIRE(value != nullptr);
+  REQUIRE(ASN1_STRING_set(value, san.value.data(), static_cast<int>(san.value.size())) == 1);
+
+  GENERAL_NAME *name = GENERAL_NAME_new();
+  REQUIRE(name != nullptr);
+  GENERAL_NAME_set0_value(name, san.type, value);
+
+  GENERAL_NAMES *names = GENERAL_NAMES_new();
+  REQUIRE(names != nullptr);
+  REQUIRE(sk_GENERAL_NAME_push(names, name) > 0);
+  REQUIRE(X509_add1_ext_i2d(cert, NID_subject_alt_name, names, 0, X509V3_ADD_DEFAULT) == 1);
+  GENERAL_NAMES_free(names);
 }
 } // namespace
