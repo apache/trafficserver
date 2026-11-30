@@ -32,6 +32,8 @@
 
 using equal_fn = bool (*)(const unsigned char *, size_t, const unsigned char *, size_t);
 
+static bool is_ip_san_for(GENERAL_NAME const *gen, std::string_view address);
+
 /* Return a ptr to a valid wildcard or NULL if not found
  *
  * Using OpenSSL default flags:
@@ -221,50 +223,39 @@ validate_hostname(X509 *x, std::string_view hostname, bool is_ip, char **peernam
 {
   GENERAL_NAMES *gens = nullptr;
   int            i;
-  int            alt_type;
-  bool           retval = false;
-  ;
-  equal_fn    equal;
-  auto const *hostname_data = reinterpret_cast<const unsigned char *>(hostname.data());
-  size_t      hostname_len  = hostname.length();
+  bool           retval        = false;
+  auto const    *hostname_data = reinterpret_cast<const unsigned char *>(hostname.data());
+  size_t         hostname_len  = hostname.length();
 
   if (hostname.empty()) {
     return false;
   }
 
-  if (!is_ip) {
-    alt_type = V_ASN1_IA5STRING;
-    equal    = equal_wildcard;
-  } else {
-    alt_type = V_ASN1_OCTET_STRING;
-    equal    = equal_case;
-  }
+  equal_fn const equal = is_ip ? equal_case : equal_wildcard;
 
   // Check SANs for a match.
-  gens = static_cast<GENERAL_NAMES *>(X509_get_ext_d2i(x, NID_subject_alt_name, nullptr, nullptr));
-  if (gens) {
-    // BoringSSL has sk_GENERAL_NAME_num() return size_t.
-    for (i = 0; i < static_cast<int>(sk_GENERAL_NAME_num(gens)); i++) {
-      GENERAL_NAME *gen;
-      ASN1_STRING  *cstr;
-      gen = sk_GENERAL_NAME_value(gens, i);
-
-      if (is_ip && gen->type == GEN_IPADD) {
-        cstr = gen->d.iPAddress;
-      } else if (!is_ip && gen->type == GEN_DNS) {
-        cstr = gen->d.dNSName;
-      } else {
-        continue;
+  if (is_ip) {
+    if (has_ip_san(x, hostname)) {
+      if (peername) {
+        *peername = ats_strndup(hostname.data(), hostname.size());
       }
-
-      if ((retval = do_check_string(cstr, alt_type, equal, hostname_data, hostname_len, peername)) == true) {
-        // We got a match
-        break;
-      }
+      return true;
     }
-    GENERAL_NAMES_free(gens);
-    if (retval) {
-      return retval;
+  } else {
+    gens = static_cast<GENERAL_NAMES *>(X509_get_ext_d2i(x, NID_subject_alt_name, nullptr, nullptr));
+    if (gens) {
+      // BoringSSL has sk_GENERAL_NAME_num() return size_t.
+      for (i = 0; i < static_cast<int>(sk_GENERAL_NAME_num(gens)); i++) {
+        GENERAL_NAME *gen = sk_GENERAL_NAME_value(gens, i);
+        if (gen->type == GEN_DNS &&
+            (retval = do_check_string(gen->d.dNSName, V_ASN1_IA5STRING, equal_wildcard, hostname_data, hostname_len, peername))) {
+          break;
+        }
+      }
+      GENERAL_NAMES_free(gens);
+      if (retval) {
+        return retval;
+      }
     }
   }
   // No SAN match -- check the subject
@@ -290,4 +281,30 @@ validate_hostname(X509 *x, std::string_view hostname, bool is_ip, char **peernam
     return retval;
   }
   return false;
+}
+
+bool
+has_ip_san(X509 const *cert, std::string_view address)
+{
+  auto *gens = static_cast<GENERAL_NAMES *>(X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr));
+  if (gens == nullptr) {
+    return false;
+  }
+
+  bool      found = false;
+  int const count = static_cast<int>(sk_GENERAL_NAME_num(gens));
+  for (int i = 0; !found && i < count; i++) {
+    found = is_ip_san_for(sk_GENERAL_NAME_value(gens, i), address);
+  }
+  GENERAL_NAMES_free(gens);
+  return found;
+}
+
+// RFC 9525 section 6.4 matches an IP-ID octet-for-octet, so no normalization is done here.
+static bool
+is_ip_san_for(GENERAL_NAME const *gen, std::string_view address)
+{
+  return gen->type == GEN_IPADD &&
+         do_check_string(gen->d.iPAddress, V_ASN1_OCTET_STRING, equal_case, reinterpret_cast<unsigned char const *>(address.data()),
+                         address.size(), nullptr);
 }

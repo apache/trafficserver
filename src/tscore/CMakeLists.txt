@@ -192,6 +192,7 @@ if(BUILD_TESTING)
     unit_tests/test_ArgParser_MutexGroup.cc
     unit_tests/test_ArgParser_OptionDependencies.cc
     unit_tests/test_Allocator.cc
+    unit_tests/test_X509IpSan.cc
   )
   target_link_libraries(
     test_tscore

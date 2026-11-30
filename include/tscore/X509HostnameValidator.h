@@ -36,3 +36,30 @@
  */
 
 bool validate_hostname(X509 *cert, std::string_view hostname, bool is_ip, char **peername);
+
+/** Whether @p cert lists @p address as an iPAddress subjectAltName.
+ *
+ * Unlike validate_hostname, this never falls back to the subject common name,
+ * and octets are compared exactly without normalization, so an IPv4-mapped
+ * IPv6 address does not match an IPv4 entry.
+ *
+ * @param[in] cert    The certificate to search.
+ * @param[in] address The raw address octets in network byte order (4 for IPv4,
+ *                    16 for IPv6), not the address's text form.
+ *
+ * @return @c true if some iPAddress subjectAltName of @p cert equals @p address
+ *   octet for octet; @c false otherwise, including when @p address is empty or
+ *   the subjectAltName extension is absent, duplicated, or malformed.
+ *
+ * @pre @p cert is not null.
+ *
+ * @post If the subjectAltName extension fails to decode, entries may be left on
+ *   the calling thread's OpenSSL error queue.
+ *
+ * @par Thread Safety
+ *   Safe to call concurrently, including on the same @p cert, provided nothing
+ *   modifies @p cert during the call.
+ *
+ * @see validate_hostname
+ */
+bool has_ip_san(X509 const *cert, std::string_view address);
