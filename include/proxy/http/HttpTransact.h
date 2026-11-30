@@ -720,8 +720,9 @@ public:
     /// redirect starts a new leg; only a write under uncacheable_memo_late_lock uses it.
     URL uncacheable_memo_write_url;
 
-    /// True once this leg's deferred miss took, or is taking, its late write lock, so that
-    /// HttpSM::do_cache_prepare_action() writes under uncacheable_memo_write_url.
+    /// Set when this leg's deferred miss issues its late write lock, whether or not it gets it, and
+    /// kept until a redirect starts a new leg, so that every write HttpSM::do_cache_prepare_action()
+    /// opens in the leg, the transform's included, uses uncacheable_memo_write_url.
     bool uncacheable_memo_late_lock = false;
 
     /// True if the response is cacheable because of negative caching configuration.

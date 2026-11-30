@@ -5641,7 +5641,7 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
   // A deferred miss takes the lock only once the response arrives, after a plugin may have
   // rewritten the request URL in place, so it writes under the URL saved when it deferred.
   if (t_state.uncacheable_memo_late_lock) {
-    ink_assert(t_state.uncacheable_memo_write_url.valid());
+    ink_release_assert(t_state.uncacheable_memo_write_url.valid());
     SMDbg(dbg_ctl_http_cache_write, "late write lock: the URL saved at the miss replaces %s", s_url->string_get(&t_state.arena));
     s_url = &t_state.uncacheable_memo_write_url;
   }
