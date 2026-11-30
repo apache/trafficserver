@@ -52,6 +52,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -703,6 +704,10 @@ public:
     /// response headers decide whether to take it.
     bool cache_open_write_deferred = false;
 
+    /// The memo key of the request before a followed redirect rewrote it. The memo is only
+    /// consulted on the first leg, so every memo step on a redirect leg uses this key.
+    std::optional<CryptoHash> uncacheable_memo_redirect_key;
+
     /// True if the response is cacheable because of negative caching configuration.
     ///
     /// This being true implies the following:
@@ -1046,6 +1051,7 @@ public:
     return s->txn_conf->cache_remember_uncacheable > 0;
   }
   static bool uncacheable_memo_key(State *s, CryptoHash &hash);
+  static void note_uncacheable_memo_key_before_redirect(State *s);
   static bool should_defer_cache_write(State *s);
   static bool can_remember_uncacheable(State *s);
   static void remember_uncacheable_response(State *s);

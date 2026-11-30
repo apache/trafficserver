@@ -3571,19 +3571,21 @@ HttpTransact::handle_deferred_cache_write_complete(State *s)
 /** The key the response would be stored under, computed as the cache write computes it.
 
     The key of the lookup is not reused because a compatibility lookup leaves the legacy key
-    behind, and a followed redirect stores under the original URL.
+    behind. On a followed redirect it is the key saved before the redirect rewrote the request:
+    the redirect leg skips the cache lookup, so the first leg's lookup is the only one the memo
+    can answer, and the redirect leg may store under either URL.
  */
 bool
 HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
 {
-  URL *url = nullptr;
   if (s->redirect_info.redirect_in_process) {
-    url = &s->redirect_info.original_url;
-  } else if (s->cache_info.original_url.valid()) {
-    url = &s->cache_info.original_url;
-  } else {
-    url = s->cache_info.lookup_url;
+    if (!s->uncacheable_memo_redirect_key) {
+      return false;
+    }
+    hash = *s->uncacheable_memo_redirect_key;
+    return true;
   }
+  URL *url = s->cache_info.original_url.valid() ? &s->cache_info.original_url : s->cache_info.lookup_url;
   if (url == nullptr || !url->valid()) {
     return false;
   }
@@ -3591,6 +3593,20 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
   s->state_machine->generate_cache_key(&key, url);
   hash = key.hash;
   return true;
+}
+
+/** Save the first leg's memo key before a redirect rewrites the request; a later hop keeps it. */
+void
+HttpTransact::note_uncacheable_memo_key_before_redirect(State *s)
+{
+  ink_assert(is_remember_uncacheable_on(s));
+  if (s->redirect_info.redirect_in_process) {
+    return;
+  }
+  CryptoHash hash;
+  if (uncacheable_memo_key(s, hash)) {
+    s->uncacheable_memo_redirect_key = hash;
+  }
 }
 
 /** Whether a miss should fetch from the origin before taking the cache write lock.
