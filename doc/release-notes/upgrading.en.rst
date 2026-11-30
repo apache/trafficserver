@@ -160,7 +160,8 @@ Changed Defaults
   and a ``tls_bridge`` ingress or peer must add an ``apply: in`` rule for their
   client networks *before* the ``0/0`` and ``::/0`` rules; see
   :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>`.
-  SNI tunnels and blind tunnel ports are not affected.
+  Blind tunnel ports and the SNI ``tunnel_route``, ``forward_route`` and
+  ``partial_blind_route`` actions are not affected.
 
 * :ts:cv:`proxy.config.http2.default_buffer_water_mark` now defaults to ``32768``
   instead of ``-1``, and its accepted range is now ``1024`` to ``4294967295``. A

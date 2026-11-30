@@ -96,12 +96,12 @@ Format
    ``0/0`` and ``::/0`` rules; see :ref:`allowing CONNECT from client networks
    <ip-allow-forward-proxy-connect>`. The same applies to a parent proxy that receives
    ``CONNECT`` from child proxies, and to the ingress and peer of a :doc:`tls_bridge
-   </developer-guide/plugins/example-plugins/tls_bridge.en>` setup. SNI ``tunnel_route``,
-   ``forward_route`` and ``partial_blind_route``, and blind tunnel ports, do not go through this
-   inbound method check.
+   </developer-guide/plugins/example-plugins/tls_bridge.en>` setup. Blind tunnel ports and the
+   SNI ``tunnel_route``, ``forward_route`` and ``partial_blind_route`` actions skip this check.
 
-   Installing over an existing configuration keeps an existing :file:`ip_allow.yaml`, but a
-   package upgrade may replace a file that was never edited. A denied ``CONNECT`` gets a ``403``
+   Installing over an existing configuration keeps an existing :file:`ip_allow.yaml` and writes
+   the new default beside it as ``ip_allow.yaml.default``, but a package upgrade may replace a
+   file that was never edited. A denied ``CONNECT`` gets a ``403``
    response; enable the ``ip_allow`` debug tag to log which rule denied it.
 
 .. important::
@@ -291,8 +291,9 @@ denies the same methods as the default rule, without ``CONNECT``::
 
 Because the first matching IP range selects the rule, clients in ``192.0.2.0/24`` are no longer
 matched by the default ``0/0`` rule. Removing ``CONNECT`` from the ``methods`` lists of the
-default ``0/0`` and ``::/0`` rules instead allows ``CONNECT`` from every client address. The outbound ``CONNECT`` destination rules and
-:ts:cv:`proxy.config.http.connect_ports` still apply to their tunnels.
+default ``0/0`` and ``::/0`` rules instead allows ``CONNECT`` from every client address. The
+outbound ``CONNECT`` destination rules and :ts:cv:`proxy.config.http.connect_ports` still apply
+to their tunnels.
 
 The following example denies to access all servers on a specific subnet::
 

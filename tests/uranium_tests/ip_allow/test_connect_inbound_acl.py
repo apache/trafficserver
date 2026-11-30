@@ -208,7 +208,9 @@ def test_connect_inbound_acl(ats_factory: ATSFactory, services: ServiceFactory, 
     assert result.returncode == 0, result.output
     assert "http_code=200 http_connect=200" in result.stdout
     result = proxied(_opt_in, OUTSIDE_CLIENT, "TRACE", _curl=curl, _origin=_origin)
-    assert "http_code=403" in result.stdout, result.output
+    assert result.returncode == 0, result.output
+    assert "http_code=403" in result.stdout
+    wait_for_file_lines(_opt_in.traffic_out, r"denial for 'TRACE' from 127\.0\.0\.2", 1)
 
     # Removing CONNECT from the default deny lists lets any client tunnel.
     result = connect(_open, OUTSIDE_CLIENT, _curl=curl, _origin=_origin)
