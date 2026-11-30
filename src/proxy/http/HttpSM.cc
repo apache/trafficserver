@@ -335,9 +335,8 @@ HttpSM::init(bool from_early_data)
 
   _http_config_lease        = configProcessor.get_leased(HttpConfig::config_id());
   t_state.http_config_param = static_cast<HttpConfigParams *>(_http_config_lease.get());
-  // Snapshot the global remap / rewrite table.  shared_ptr keeps it alive across the txn
-  // even if reload swaps the global pointer concurrently.
-  m_remap = rewrite_table.load(std::memory_order_acquire);
+  // Acquire a lease on the global remap / rewrite table
+  m_remap = RewriteTable::load_leased();
 
   // Simply point to the global config for the time being, no need to copy this
   // entire struct if nothing is going to change it.

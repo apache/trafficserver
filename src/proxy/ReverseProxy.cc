@@ -78,14 +78,13 @@ struct UrlRewriteDeleter {
 } // end anonymous namespace
 
 // Global Ptrs
-AtomicSharedPtr<UrlRewrite>       rewrite_table;
 thread_local PluginThreadContext *pluginThreadContext = nullptr;
 
 void
 shutdown_url_rewrite()
 {
   // Drain before flag: this ref destructs normally; later drops leak.
-  rewrite_table.exchange(nullptr);
+  RewriteTable::exchange(nullptr);
   rewrite_table_shutdown.store(true, std::memory_order_release);
 }
 
@@ -105,7 +104,7 @@ static void init_table_volume_host_records(UrlRewrite &table);
 int
 init_reverse_proxy()
 {
-  ink_assert(rewrite_table.load(std::memory_order_acquire) == nullptr);
+  ink_assert(RewriteTable::load(std::memory_order_acquire) == nullptr);
   reconfig_mutex     = new_ProxyMutex();
   auto initial_table = std::make_unique<UrlRewrite>();
 
@@ -134,7 +133,7 @@ init_reverse_proxy()
   }
 
   // Publish: shared_ptr semantics replace the prior bespoke acquire()/release() refcount on UrlRewrite.
-  rewrite_table.store(std::shared_ptr<UrlRewrite>(initial_table.release(), UrlRewriteDeleter{}), std::memory_order_release);
+  RewriteTable::store(std::shared_ptr<UrlRewrite>(initial_table.release(), UrlRewriteDeleter{}), std::memory_order_release);
   RecRegisterConfigUpdateCb("proxy.config.reverse_proxy.enabled", url_rewrite_CB, (void *)REVERSE_CHANGED);
 
   return 0;
@@ -191,7 +190,7 @@ reloadUrlRewrite(ConfigContext ctx)
     // ref is dropped; new readers see the new table. The prior race between load() and
     // acquire() on the bespoke refcount cannot revive a table whose refcount was driven to
     // zero, because there is no separate refcount.
-    rewrite_table.exchange(std::shared_ptr<UrlRewrite>(newTable.release(), UrlRewriteDeleter{}), std::memory_order_acq_rel);
+    RewriteTable::exchange(std::shared_ptr<UrlRewrite>(newTable.release(), UrlRewriteDeleter{}), std::memory_order_acq_rel);
 
     Dbg(dbg_ctl_url_rewrite, "%s", msg_buffer.c_str());
     CfgLoadComplete(ctx, "%s finished loading", ts::filename::REMAP);
@@ -261,7 +260,7 @@ init_remap_volume_host_records()
     return;
   }
 
-  auto table = rewrite_table.load(std::memory_order_acquire);
+  auto table = RewriteTable::load(std::memory_order_acquire);
 
   if (!table) {
     return;
@@ -276,7 +275,7 @@ int
 url_rewrite_CB(const char * /* name ATS_UNUSED */, RecDataT /* data_type ATS_UNUSED */, RecData data,
                void * /* cookie ATS_UNUSED */)
 {
-  if (auto table = rewrite_table.load(std::memory_order_acquire); table != nullptr) {
+  if (auto table = RewriteTable::load(std::memory_order_acquire)) {
     table->SetReverseFlag(data.rec_int);
   }
   return 0;
