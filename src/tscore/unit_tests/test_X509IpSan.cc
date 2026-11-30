@@ -104,8 +104,13 @@ make_cert(char const *cn, char const *san)
   REQUIRE(X509_gmtime_adj(X509_getm_notBefore(cert), -60) != nullptr);
   REQUIRE(X509_gmtime_adj(X509_getm_notAfter(cert), 3600) != nullptr);
   REQUIRE(X509_set_pubkey(cert, key) == 1);
-  X509_NAME *name = X509_get_subject_name(cert);
+  // Some OpenSSL versions return the certificate's own name as const, so build the name separately and set a copy.
+  X509_NAME *name = X509_NAME_new();
+  REQUIRE(name != nullptr);
   REQUIRE(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<unsigned char const *>(cn), -1, -1, 0) == 1);
+  REQUIRE(X509_set_subject_name(cert, name) == 1);
+  REQUIRE(X509_set_issuer_name(cert, name) == 1);
+  X509_NAME_free(name);
   if (san != nullptr) {
     add_subject_alt_name(cert, san);
   }
