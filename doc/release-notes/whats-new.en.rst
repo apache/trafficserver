@@ -393,6 +393,20 @@ Sessions are bound to the policy that issued them, so an out-of-scope session
 completes a full handshake rather than reaching this counter, which is normally
 zero.
 
+9.2.17 carries a further set of security fixes, described under ``Security
+Hardening in 9.2.17`` in :ref:`upgrading`, which notes each fix's CVE identifier
+inline. Refer to the security advisory for this release for their severities and
+affected version ranges. The surface they add is:
+
+* A ``hex`` value for a log format's ``escape``, and ``hex`` escaping by default for
+  the client SNI field ``cssn``. See :ref:`admin-logging-defining-format`.
+* An ``allowlistHeader`` entry in the ``esi`` handler configuration, which names a
+  request header that ``$(HTTP_HEADER{...})`` may expand. No header is expanded
+  without one.
+* ``plugin.regex_remap.userinfo_refused``, counting requests ``regex_remap``
+  refused because a substitution added an ``@`` to the authority of the rewritten
+  URL.
+
 New Features
 ------------
 
