@@ -3642,8 +3642,9 @@ HttpTransact::should_defer_cache_write(State *s)
     This mirrors HttpSM::is_redirect_required(), whose status list it must match, less its fresh
     hit test, since only a miss gets here. That one reads the client response, which is not built
     yet when the origin response is classified and was destroyed if a redirect is already being
-    followed. A wrong answer costs collapsing, never a response. A redirect that is not followed,
-    for want of a Location or because a redirect action returns or rejects it, goes unremembered.
+    followed. A wrong answer changes only whether later misses take the write lock, never what
+    the client gets. A redirect that is not followed, for want of a Location or because a redirect
+    action returns or rejects it, goes unremembered.
     A redirect URL or status a plugin sets only after the response is classified, at the
     send-response hook, is missed, so the first leg's answer is counted as well.
  */
