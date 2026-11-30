@@ -59,6 +59,11 @@ Configuration
   unchanged, but a value outside the range is no longer accepted.
 * :file:`ip_allow.yaml` ships default outbound rules denying ``CONNECT`` tunnels
   to unspecified, loopback, private, link-local and IPv4-mapped IPv6 destinations.
+* Added :ts:cv:`proxy.config.stats.deferred_counters`, enabled by default. Event
+  threads now apply counter increments once per event loop turn, so a counter can
+  lag by one turn, and code that increments a counter and reads it back on the
+  same thread no longer sees its own increment immediately. Set it to ``0`` to
+  update counters directly.
 
 Metrics
 -------
