@@ -705,8 +705,9 @@ public:
     bool cache_open_write_deferred = false;
 
     /// The first leg's memo key, saved before a followed redirect rewrote the request. A redirect
-    /// leg decides on its own write lock under the target's key, and notes its answer under
-    /// this key as well, since the first leg's next miss is decided under it.
+    /// leg that holds no write lock decides on one under the target's key. Either way it notes or
+    /// forgets its answer under this key too, since the next miss on the original URL is decided
+    /// under it.
     std::optional<CryptoHash> uncacheable_memo_redirect_key;
 
     /// True if the response is cacheable because of negative caching configuration.
