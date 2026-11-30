@@ -156,8 +156,9 @@ def test_connect_inbound_acl(ats_factory: ATSFactory, services: ServiceFactory, 
     result = connect(_default, OUTSIDE_CLIENT, _curl=curl, _origin=_origin)
     assert result.returncode in (7, 56), result.output
     assert "http_code=000 http_connect=403" in result.stdout
-    diagnostics = _default.diags_log.read_text(errors="replace")
-    assert re.search(r"denial for 'CONNECT' from 127\.0\.0\.2", diagnostics), diagnostics
+    # Debug output goes to stderr by default, which the harness captures as traffic.out.
+    debug_output = _default.traffic_out.read_text(errors="replace")
+    assert re.search(r"denial for 'CONNECT' from 127\.0\.0\.2", debug_output), "no inbound CONNECT denial logged"
 
     # An SNI tunnel_route synthesizes a CONNECT but skips the inbound method check.
     result = sni_tunnel(_default, OUTSIDE_CLIENT, _curl=curl)
