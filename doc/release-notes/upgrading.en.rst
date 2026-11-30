@@ -25,6 +25,156 @@ Upgrading to ATS v9.x
 .. toctree::
    :maxdepth: 1
 
+Security Hardening in 9.2.17
+----------------------------
+
+9.2.17 carries a further set of security fixes. Several of them refuse traffic or
+reject configuration that earlier releases accepted, so review this section before
+upgrading from any earlier 9.2 release. Where a fix has a CVE identifier it is
+noted inline; refer to the security advisory for this release for severities and
+affected version ranges.
+
+This section covers only changes with operator-visible effect. The same work
+included memory-safety and bounds fixes across the core, the protocol stacks and
+the plugins -- use-after-free, out-of-bounds access, null dereference and data
+races -- which change no behavior a configuration can observe and are not listed
+individually.
+
+Changed Defaults
+~~~~~~~~~~~~~~~~
+
+* TLS certificate compression is turned off on every server and client context.
+  This release has no setting for it, but OpenSSL 3.2 and later otherwise
+  negotiate it with every algorithm OpenSSL was built with. Builds against older
+  OpenSSL, or against BoringSSL, are unaffected.
+
+* The ``cssn`` log field (the client SNI) is now written with ``hex`` escaping
+  when a log format does not set ``escape``, so a control character, ``"``, ``\``
+  or a byte at or above ``0x7f`` appears as ``\xHH`` (CVE-2026-150530). Set
+  ``escape: none`` on the format to keep the previous output. See
+  :ref:`admin-logging-defining-format`.
+
+* In :ts:cv:`proxy.config.http.redirect.actions`, ``0.0.0.0/8`` is now a
+  ``loopback`` range, and an IPv4-mapped IPv6 address takes the class of the IPv4
+  address it embeds. Both previously took the ``routable`` action, so under the
+  default ``routable:follow`` a redirect to either form was followed
+  (CVE-2026-150579).
+
+Stricter Request and Response Validation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* A request that applies the ``chunked`` transfer coding more than once, including
+  across duplicate ``Transfer-Encoding`` field lines, is rejected
+  (CVE-2026-150577).
+
+* HTTP/2 and HTTP/3 field names are checked with the same rule the HTTP/1 parser
+  applies, so a name containing a colon or another character not valid in a
+  field name is rejected. A field value containing a control character is
+  rejected, in trailers as well as in headers.
+
+* With :ts:cv:`proxy.config.http2.initial_window_size_in` set below ``65535``,
+  |TS| shrinks the HTTP/2 connection receive window by withholding
+  ``WINDOW_UPDATE``, and now enforces connection-level flow control while it does.
+  A client that sends more ``DATA`` than the window allows is closed with
+  ``FLOW_CONTROL_ERROR`` (CVE-2026-150545).
+
+Access Control Corrections
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These rules now apply as written. Re-check any configuration that relies on them.
+
+* Method rules in :file:`ip_allow.yaml` and remap ACL filters deny every case
+  variant of a denied method, so ``deny`` with ``DELETE`` also denies ``delete``
+  (CVE-2026-150582). Allow lists admit only the spelling they name: an
+  :file:`ip_allow.yaml` ``allow`` list with ``FETCH`` no longer allows ``fetch``.
+  List each spelling your clients send.
+
+* A ``deny`` rule in :file:`ip_allow.yaml` whose ``methods`` list names only
+  nonstandard methods, such as ``FETCH``, denies those methods, and a rule that
+  denies every method also denies nonstandard methods when it is checked after
+  remap, as happens when a remap rule deactivates the ip_allow filter. A
+  well-known header or directive name sent as the method, such as ``Date`` or
+  ``s-maxage``, is checked against an ``allow`` list as a nonstandard method
+  (CVE-2026-150582).
+
+Connection Reuse and TLS
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+* Certificate name verification no longer falls back to the Common Name once the
+  certificate presents a ``dNSName`` or ``iPAddress`` subject alternative name,
+  per :rfc:`9525` (CVE-2026-150537). Origin certificates that only matched via
+  their Common Name are now rejected under ``verify_server_properties`` of
+  ``NAME`` or ``ALL``, with a ``not in certificate`` warning in :file:`diags.log`.
+  See :file:`sni.yaml`.
+
+* An outbound address a plugin sets for a transaction with
+  ``TSHttpTxnOutgoingAddrSet()`` applies to that transaction only
+  (CVE-2026-150542). It previously stayed in place for every later request on the
+  same keep-alive client connection.
+
+Management API
+~~~~~~~~~~~~~~
+
+* A pattern given to ``traffic_ctl config match`` or ``traffic_ctl metric match``
+  is matched against each record name under a cap on backtracking steps, scaled
+  to the length of the name. A name the pattern cannot decide within the cap is
+  skipped and reported with a warning in :file:`diags.log`; the records that did
+  resolve are still returned.
+
+Plugins
+~~~~~~~
+
+* ``uri_signing`` requires ``alg`` on every configured key, and a configuration
+  carrying a key without one fails to load. The plugin documentation already
+  listed ``alg`` as required. A token is verified only against a key whose ``alg``
+  matches the token's own, and a token whose ``alg`` is ``none`` is rejected. No
+  claim in the token is acted on until its signature has been verified, and its
+  ``iss`` must then name the issuer of the key that verified it (CVE-2026-150535).
+
+* ``esi`` no longer expands request headers through ``$(HTTP_HEADER{...})`` unless
+  they are listed in the handler configuration with ``allowlistHeader``
+  (CVE-2026-150546). An ESI document that inserted request header values will
+  expand them to nothing until those headers are allowlisted. There is no
+  wildcard, and ``Cookie`` cannot be allowlisted this way. See
+  :doc:`../admin-guide/plugins/esi.en`.
+
+* ``authproxy`` authorizes internal requests made by other plugins, such as ESI
+  includes or ``background_fetch``, like any other request; only its own
+  authorization requests are exempt (CVE-2026-150525). See
+  :doc:`../admin-guide/plugins/authproxy.en`.
+
+* ``regex_remap`` refuses, with ``403``, a substituted URL whose authority
+  contains more ``@`` characters than the rule itself writes there, and a rule
+  that places a substitution before an ``@`` in the authority fails to load
+  (CVE-2026-150578). Refusals are counted by the new
+  ``plugin.regex_remap.userinfo_refused`` metric. Write a ``/`` between the
+  authority and a substitution, as in ``http://backend:8080/$1``. See
+  :ref:`admin-plugins-regex-remap`.
+
+* ``cachekey`` percent-encodes the host in the default prefix and in the
+  ``--canonical-prefix`` input to ``--capture-prefix``, and, with
+  ``--canonical-prefix``, the strings captured by ``--capture-prefix-uri``
+  (CVE-2026-150527). Cache keys change for hosts containing an escaped character,
+  such as an IPv6 literal (``[`` and ``]``), ``%`` or ``~``, and for
+  ``--capture-prefix-uri`` captures containing one, so those objects are fetched
+  again after the upgrade. Ordinary DNS names and IPv4 addresses keep their keys.
+  See :doc:`../admin-guide/plugins/cachekey.en`. A ``cachekey`` replacement string
+  ending in a bare ``$`` now fails to compile.
+
+* ``rate_limit`` checks the IP reputation sizing: ``--iprep_buckets`` must be
+  ``1`` to ``31`` and a non-zero ``--iprep_bucketsize`` must be at least
+  ``--iprep_buckets`` minus ``1`` and at most ``30``. Any other combination is
+  logged as an error and leaves IP reputation disabled for that limiter. See
+  :ref:`admin-plugins-rate-limit`.
+
+* ``webp_transform`` passes an empty response, or one whose body does not carry
+  the signature of its declared image type, through unchanged, and does not
+  cache a response it passes through in the original format.
+
+* ``lua``'s ``ts.fetch()`` derives a ``Host`` header only from a URL that has
+  ``://``, and ends the host at the first ``/``, ``?`` or ``#`` (CVE-2026-150522).
+  A URL without an authority no longer adds an empty ``Host``.
+
 Security Hardening
 ------------------
 
@@ -79,7 +229,7 @@ The common theme is framing that can be read two ways.
 
 * Chunked parsing is stricter in two further ways: a bare ``LF`` terminating a
   chunked trailer is rejected under strict parsing, and a chunk extension
-  quoted-string value containing ``CR`` or ``LF`` is rejected.
+  quoted-string value containing ``CR`` or ``LF`` is rejected (CVE-2026-24033).
 
 * A header field longer than the 16-bit field-length limit is rejected rather
   than silently truncated to its low 16 bits. A ``Host`` header longer than its
@@ -109,11 +259,11 @@ Headers Now Removed
 ~~~~~~~~~~~~~~~~~~~
 
 * Client-supplied headers whose name begins with ``@`` are stripped before any
-  plugin hook runs, in both directions. ``@`` headers are |TS| internal, and
-  accepting one from a client let a request set state a plugin would read as
-  |TS|'s own. A plugin that relied on reading a client-supplied ``@`` header will
-  no longer see it. The log line reporting a strip is throttled, so a client
-  sending them in volume does not flood the diagnostics (CVE-2026-33267).
+  plugin hook runs, in both directions (CVE-2026-33267). ``@`` headers are |TS|
+  internal, and accepting one from a client let a request set state a plugin would
+  read as |TS|'s own. A plugin that relied on reading a client-supplied ``@``
+  header will no longer see it. The log line reporting a strip is throttled, so a
+  client sending them in volume does not flood the diagnostics (CVE-2026-111810).
 
 * Headers named in the ``Connection`` field are removed per RFC 9110 section
   7.6.1, rather than being forwarded to the next hop.
@@ -132,11 +282,6 @@ Access Control Corrections
 These rules now apply as written. Re-check any configuration that relies on them.
 
 * Nonstandard method matching in remap ACL filtering applies as written.
-
-* Method rules in :file:`ip_allow.yaml` and remap ACL filters deny every case variant of a denied
-  method, so ``deny`` with ``DELETE`` also denies ``delete``. Allow lists admit only the spelling
-  they name: an :file:`ip_allow.yaml` ``allow`` list with ``FETCH`` no longer allows ``fetch``.
-  List each spelling your clients send.
 
 * Loop detection is retained on outbound-transparent ports.
 
