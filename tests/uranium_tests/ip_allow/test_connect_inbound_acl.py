@@ -40,6 +40,17 @@ ALLOW_CLIENT_CONNECT = "  - apply: in\n    ip_addrs: 127.0.0.2\n    action: deny
 OUTSIDE_CLIENT = "127.0.0.2"
 
 
+def without_connect_deny(text: str) -> str:
+    """Remove CONNECT from the default 0/0 and ::/0 inbound deny lists.
+
+    :param text: Complete ip_allow.yaml contents built from the shipped default.
+    """
+
+    inbound_deny = "      - TRACE\n      - CONNECT\n"
+    assert text.count(inbound_deny) == 2, "unexpected inbound deny lists in the default ip_allow.yaml"
+    return text.replace(inbound_deny, "      - TRACE\n")
+
+
 def default_ip_allow(*extra_rules: str) -> str:
     """Return the shipped default ip_allow.yaml with rules placed ahead of its own.
 
@@ -142,10 +153,12 @@ def test_connect_inbound_acl(ats_factory: ATSFactory, services: ServiceFactory, 
     _origin = configure_origin(services)
     _default = configure_ats(ats_factory, "default", default_ip_allow(ALLOW_LOOPBACK_ORIGIN), _origin=_origin)
     _opt_in = configure_ats(ats_factory, "opt-in", default_ip_allow(ALLOW_LOOPBACK_ORIGIN, ALLOW_CLIENT_CONNECT), _origin=_origin)
+    _open = configure_ats(ats_factory, "open", without_connect_deny(default_ip_allow(ALLOW_LOOPBACK_ORIGIN)), _origin=_origin)
 
     _origin.start()
     _default.start()
     _opt_in.start()
+    _open.start()
 
     # Localhost keeps every method, CONNECT included.
     result = connect(_default, "127.0.0.1", _curl=curl, _origin=_origin)
@@ -167,5 +180,10 @@ def test_connect_inbound_acl(ats_factory: ATSFactory, services: ServiceFactory, 
 
     # The documented opt-in rule lets that client network tunnel again.
     result = connect(_opt_in, OUTSIDE_CLIENT, _curl=curl, _origin=_origin)
+    assert result.returncode == 0, result.output
+    assert "http_code=200 http_connect=200" in result.stdout
+
+    # Removing CONNECT from the default deny lists lets any client tunnel.
+    result = connect(_open, OUTSIDE_CLIENT, _curl=curl, _origin=_origin)
     assert result.returncode == 0, result.output
     assert "http_code=200 http_connect=200" in result.stdout

@@ -50,7 +50,47 @@ origin server. The procedures for manual configuration vary among
 browser versions; refer to specific browser documentation for complete
 proxy configuration instructions. You do not need to set any special
 configuration options on Traffic Server if you want to accept requests
-from manually-configured browsers.
+from manually-configured browsers, except to let them reach HTTPS sites;
+see :ref:`forward-proxy-connect`.
+
+.. _forward-proxy-connect:
+
+Allowing HTTPS Through the Proxy
+================================
+
+Browsers reach HTTPS sites through a forward proxy with the ``CONNECT``
+method: the browser asks Traffic Server to open a tunnel to the origin
+and then runs TLS through it. The default :file:`ip_allow.yaml` denies
+inbound ``CONNECT`` from every client address except ``127.0.0.1`` and
+``::1``, so a forward proxy for other clients must allow it.
+
+The recommended way is to allow ``CONNECT`` only from your client
+networks. Add a rule for each network before the ``0/0`` and ``::/0``
+rules. The rule denies the same methods as the default rules, without
+``CONNECT``::
+
+   ip_allow:
+     - apply: in
+       ip_addrs: 192.0.2.0/24
+       action: deny
+       methods: [ PURGE, PUSH, DELETE, TRACE ]
+     # ... the default 127.0.0.1, ::1, 0/0 and ::/0 rules follow
+
+If every client that can reach the proxy should be able to tunnel,
+remove ``CONNECT`` from the ``methods`` lists of the ``0/0`` and
+``::/0`` rules instead. That allows ``CONNECT`` from any address that
+can reach the proxy port, so only do it when the port is not reachable
+from untrusted networks.
+
+Either way, these settings still limit tunnels:
+
+-  :ts:cv:`proxy.config.http.connect_ports` lists the origin ports a
+   tunnel may reach. The default is ``443``.
+-  The default :file:`ip_allow.yaml` also has an ``apply: out`` rule that
+   denies ``CONNECT`` to loopback, private and link-local destination
+   addresses.
+
+See :ref:`ip-allow-forward-proxy-connect` for how these rules match.
 
 .. _using-a-pack-file:
 
