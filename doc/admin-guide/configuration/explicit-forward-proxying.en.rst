@@ -48,10 +48,13 @@ In addition, clients can specify not to use Traffic Server for certain
 sites - in such cases, requests to the listed sites go directly to the
 origin server. The procedures for manual configuration vary among
 browser versions; refer to specific browser documentation for complete
-proxy configuration instructions. You do not need to set any special
-configuration options on Traffic Server if you want to accept requests
-from manually-configured browsers, except to let them reach HTTPS sites;
-see :ref:`forward-proxy-connect`.
+proxy configuration instructions.
+
+By default, Traffic Server answers ``404`` to a request that matches no
+:file:`remap.config` rule. To forward requests for any origin, set
+:ts:cv:`proxy.config.url_remap.remap_required` to ``0``, or add map rules
+for the origins clients may reach. To let browsers reach HTTPS sites, see
+:ref:`forward-proxy-connect`.
 
 .. _forward-proxy-connect:
 
@@ -74,6 +77,10 @@ rules. The rule denies the same methods as the default rules, without
        ip_addrs: 192.0.2.0/24
        action: deny
        methods: [ PURGE, PUSH, DELETE, TRACE ]
+     - apply: in
+       ip_addrs: 2001:db8::/32
+       action: deny
+       methods: [ PURGE, PUSH, DELETE, TRACE ]
      # ... the default 127.0.0.1, ::1, 0/0 and ::/0 rules follow
 
 If every client that can reach the proxy should be able to tunnel,
@@ -90,7 +97,10 @@ Either way, these settings still limit tunnels:
    denies ``CONNECT`` to loopback, private and link-local destination
    addresses.
 
-See :ref:`ip-allow-forward-proxy-connect` for how these rules match.
+A denied ``CONNECT`` gets a ``403`` response. Enable the ``ip_allow``
+debug tag to log which rule denied it. See :ref:`allowing CONNECT from
+client networks <ip-allow-forward-proxy-connect>` for how these rules
+match.
 
 .. _using-a-pack-file:
 

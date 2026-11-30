@@ -59,6 +59,9 @@ Configuration
   unchanged, but a value outside the range is no longer accepted.
 * :file:`ip_allow.yaml` ships default outbound rules denying ``CONNECT`` tunnels
   to unspecified, loopback, private, link-local and IPv4-mapped IPv6 destinations.
+* :file:`ip_allow.yaml` denies inbound ``CONNECT`` from every client address
+  except ``127.0.0.1`` and ``::1`` by default. See
+  :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>`.
 * Added :ts:cv:`proxy.config.stats.deferred_counters`, enabled by default. Event
   threads now apply counter increments once per event loop turn, so a counter can
   lag by one turn, and code that increments a counter and reads it back on the

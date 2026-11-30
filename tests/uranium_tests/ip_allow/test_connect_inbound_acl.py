@@ -14,13 +14,12 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-import re
 import sys
 from pathlib import Path
 
 import pytest
 
-from tools.uranium.services import ATS, ATSFactory, CommandResult, Curl, OriginServer, ServiceFactory
+from tools.uranium.services import ATS, ATSFactory, CommandResult, Curl, OriginServer, ServiceFactory, wait_for_file_lines
 
 pytestmark = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
@@ -63,12 +62,12 @@ def default_ip_allow(*extra_rules: str) -> str:
 
 
 def configure_origin(services: ServiceFactory) -> OriginServer:
-    """Create the TLS endpoint reached through permitted tunnels.
+    """Create the origin: TLS for tunnels, plain HTTP for proxied requests.
 
     :param services: Factory owning support services and their cleanup.
     """
 
-    origin = services.origin("origin", ssl=True)
+    origin = services.origin("origin", both=True)
     origin.add_response(
         {"headers": f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{origin.https_port}\r\n\r\n"},
         {"headers": "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"},
@@ -141,8 +140,29 @@ def sni_tunnel(ats: ATS, client: str, *, _curl: Curl) -> CommandResult:
     )
 
 
+def proxied(ats: ATS, client: str, method: str, *, _curl: Curl, _origin: OriginServer) -> CommandResult:
+    """Send one plain HTTP request through the proxy from the given client address.
+
+    :param ats: Traffic Server instance acting as the forward proxy.
+    :param client: Local source address curl binds to.
+    :param method: Request method.
+    :param _curl: Test-local curl configured by the test.
+    :param _origin: Test-local origin configured by the test.
+    """
+
+    return _curl.run_for(
+        ats,
+        (
+            f"--silent --interface {client} --noproxy does-not-match -X {method} "
+            f"--proxy 'http://127.0.0.1:{ats.http_port}' --output /dev/null "
+            f"--write-out 'http_code=%{{http_code}}\n' 'http://127.0.0.1:{_origin.http_port}/'"
+        ),
+    )
+
+
 def test_connect_inbound_acl(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
-    """The default ip_allow.yaml denies CONNECT from clients outside localhost.
+    """The default ip_allow.yaml denies CONNECT from clients outside localhost, and both documented
+    opt-ins allow it again.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
@@ -170,18 +190,25 @@ def test_connect_inbound_acl(ats_factory: ATSFactory, services: ServiceFactory, 
     assert result.returncode in (7, 56), result.output
     assert "http_code=000 http_connect=403" in result.stdout
     # Debug output goes to stderr by default, which the harness captures as traffic.out.
-    debug_output = _default.traffic_out.read_text(errors="replace")
-    assert re.search(r"denial for 'CONNECT' from 127\.0\.0\.2", debug_output), "no inbound CONNECT denial logged"
+    wait_for_file_lines(_default.traffic_out, r"denial for 'CONNECT' from 127\.0\.0\.2", 1)
+
+    # The default rule denies only its methods: a plain GET from the same client is proxied.
+    result = proxied(_default, OUTSIDE_CLIENT, "GET", _curl=curl, _origin=_origin)
+    assert result.returncode == 0, result.output
+    assert "http_code=200" in result.stdout
 
     # An SNI tunnel_route synthesizes a CONNECT but skips the inbound method check.
     result = sni_tunnel(_default, OUTSIDE_CLIENT, _curl=curl)
     assert result.returncode == 0, result.output
     assert "http_code=200" in result.stdout
 
-    # The documented opt-in rule lets that client network tunnel again.
+    # The documented opt-in rule lets that client network tunnel again and still denies the
+    # other default methods.
     result = connect(_opt_in, OUTSIDE_CLIENT, _curl=curl, _origin=_origin)
     assert result.returncode == 0, result.output
     assert "http_code=200 http_connect=200" in result.stdout
+    result = proxied(_opt_in, OUTSIDE_CLIENT, "TRACE", _curl=curl, _origin=_origin)
+    assert "http_code=403" in result.stdout, result.output
 
     # Removing CONNECT from the default deny lists lets any client tunnel.
     result = connect(_open, OUTSIDE_CLIENT, _curl=curl, _origin=_origin)

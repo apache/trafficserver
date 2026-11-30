@@ -154,6 +154,14 @@ Changed Defaults
   ranges, add a more specific ``apply: out`` allow rule *before* the deny rule:
   the first matching range determines the outcome.
 
+* :file:`ip_allow.yaml` now also denies inbound ``CONNECT`` requests from every
+  client address except ``127.0.0.1`` and ``::1``, answering them with ``403``.
+  A forward proxy, a parent proxy that receives ``CONNECT`` from child proxies,
+  and a ``tls_bridge`` ingress or peer must add an ``apply: in`` rule for their
+  client networks *before* the ``0/0`` and ``::/0`` rules; see
+  :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>`.
+  SNI tunnels and blind tunnel ports are not affected.
+
 * :ts:cv:`proxy.config.http2.default_buffer_water_mark` now defaults to ``32768``
   instead of ``-1``, and its accepted range is now ``1024`` to ``4294967295``. A
   configuration that explicitly set this to ``-1``, or to any value below
