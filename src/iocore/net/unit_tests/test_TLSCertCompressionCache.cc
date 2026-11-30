@@ -76,11 +76,6 @@ struct CachedCtx {
 
   explicit CachedCtx(Algorithm const &a) : alg(a)
   {
-    static bool stats_initialized = false;
-    if (!stats_initialized) {
-      SSLInitializeStatistics();
-      stats_initialized = true;
-    }
     cert_compress_cache_init();
     ctx = SSL_CTX_new(TLS_method());
     REQUIRE(ctx != nullptr);

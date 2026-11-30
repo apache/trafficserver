@@ -23,6 +23,11 @@
 
 #include "iocore/eventsystem/EventSystem.h"
 #include "../P_SSLConfig.h"
+#include "../P_SSLUtils.h"
+#include "../SSLStats.h"
+#include "iocore/net/Net.h"
+#include "iocore/net/NetProcessor.h"
+#include "iocore/net/SSLSNIConfig.h"
 #include "api/LifecycleAPIHooks.h"
 #include "records/RecordsConfig.h"
 #include "tscore/BaseLogFile.h"
@@ -33,6 +38,8 @@
 #include <catch2/reporters/catch_reporter_event_listener.hpp>
 #include <catch2/reporters/catch_reporter_registrars.hpp>
 #include <catch2/interfaces/catch_interfaces_config.hpp>
+
+#include <csignal>
 
 inline static constexpr int test_threads{1};
 
@@ -60,13 +67,22 @@ public:
     // SSL_SECRET hook, so they must be allocated before any secret is loaded.
     init_global_lifecycle_hooks();
 
+    // As in traffic_server, a write to a socket the peer has closed must fail with EPIPE instead of ending the process.
+    signal(SIGPIPE, SIG_IGN);
+
     ink_event_system_init(EVENT_SYSTEM_MODULE_PUBLIC_VERSION);
+    ink_net_init(NET_SYSTEM_MODULE_PUBLIC_VERSION);
+    netProcessor.init();
     eventProcessor.start(test_threads);
 
     EThread *main_thread = new EThread;
     main_thread->set_specific();
 
+    netProcessor.init_socks();
+    SSLInitializeLibrary();
     SSLConfig::startup();
+    SNIConfig::startup();
+    SSLInitializeStatistics();
   }
 
   void
