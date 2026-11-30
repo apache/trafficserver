@@ -16,11 +16,13 @@
 
 # A plugin redirect is followed whatever the status, so the first leg's answer
 # is not the one the client gets and is not counted. The escalate plugin sends
-# every 200 for /memo/plug to the same path on another host, and both legs get
-# no-store. The first request notes both URLs once, the second remembers both,
-# and the third skips the write lock on both legs. Counting the first leg's
-# answer as well would remember /memo/plug after one request, and the second
-# request's first leg would skip the lock too.
+# every 200 to the same path on another host, and both legs get no-store. The
+# first request notes both URLs once, the second remembers both, and the third
+# skips the write lock on both legs. Counting the first leg's answer as well
+# would remember /memo/plug after one request, and the second request's first
+# leg would skip the lock too. Only the hits count tells the two apart, since
+# both admit two URLs, and the client checks cannot see which leg answered, so
+# the redirect count shows that escalate fired.
 
 meta:
   version: "1.0"
@@ -64,8 +66,11 @@ urtest:
         value: 2
       - metric: proxy.process.http.cache.remember_uncacheable.admits
         value: 2
+      - metric: proxy.process.http.total_x_redirect_count
+        value: 3
 
-# Both legs of a request share its key, so one server entry answers both.
+# Both legs send the same path and uuid, so the replay server answers both from
+# one entry.
 sessions:
 - transactions:
   - client-request:

@@ -3639,12 +3639,14 @@ HttpTransact::should_defer_cache_write(State *s)
 /** Whether the state machine may follow the origin's response as a redirect: a plugin set a
     redirect URL, or the response has a redirect status.
 
-    This mirrors HttpSM::is_redirect_required(), whose status list it must match. That one reads
-    the client response, which is not built yet when the origin response is classified and was
-    destroyed if a redirect is already being followed.
+    This mirrors HttpSM::is_redirect_required(), whose status list it must match, less its fresh
+    hit test, since only a miss gets here. That one reads the client response, which is not built
+    yet when the origin response is classified and was destroyed if a redirect is already being
+    followed. It errs toward yes: a redirect that ends up returned to the client, for want of a
+    Location or by a redirect action, only goes unremembered.
  */
 static bool
-origin_response_is_followed_redirect(HttpTransact::State *s)
+origin_response_may_redirect(HttpTransact::State *s)
 {
   HttpSM const *sm = s->state_machine;
   if (!sm->enable_redirection || sm->redirection_tries >= s->txn_conf->number_of_redirections) {
@@ -3682,7 +3684,7 @@ HttpTransact::can_remember_uncacheable(State *s)
 {
   ink_assert(is_remember_uncacheable_on(s));
   if (s->cache_lookup_result != CacheLookupResult_t::MISS || s->method != HTTP_WKSIDX_GET || s->api_server_response_no_store ||
-      s->cache_control.never_cache || !s->hdr_info.server_response.valid() || origin_response_is_followed_redirect(s)) {
+      s->cache_control.never_cache || !s->hdr_info.server_response.valid() || origin_response_may_redirect(s)) {
     return false;
   }
   // A client no-store keeps the response out only when the configuration honors it.

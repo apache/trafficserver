@@ -9253,6 +9253,7 @@ HttpSM::is_redirect_required()
   if (redirect_required == true) {
     HTTPStatus status = t_state.hdr_info.client_response.status_get();
     // check to see if the response from the origin was a 301, 302, or 303
+    // origin_response_may_redirect() in HttpTransact.cc keeps a copy of this list.
     switch (status) {
     case HTTPStatus::MULTIPLE_CHOICES:   // 300
     case HTTPStatus::MOVED_PERMANENTLY:  // 301
