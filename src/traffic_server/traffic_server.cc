@@ -2283,6 +2283,7 @@ main(int /* argc ATS_UNUSED */, const char **argv)
   }
 
   thread_max_heartbeat_mseconds = RecGetRecordInt("proxy.config.thread.max_heartbeat_mseconds").value_or(0);
+  thread_deferred_counters      = RecGetRecordInt("proxy.config.stats.deferred_counters").value_or(0) != 0;
 
 #if TS_USE_LINUX_IO_URING
   configure_io_uring();

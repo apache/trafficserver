@@ -269,6 +269,11 @@ Other configuration changes:
   periodically.
 * JSONRPC now refuses writes to records marked ``RECA_READ_ONLY`` or
   ``RECA_NO_ACCESS``.
+* Added :ts:cv:`proxy.config.stats.deferred_counters`, enabled by default. Event
+  threads now apply counter increments once per event loop turn, so a counter can
+  lag by one turn, and code that increments a counter and reads it back on the
+  same thread no longer sees its own increment immediately. Set it to ``0`` to
+  update counters directly.
 
 Metrics
 -------
