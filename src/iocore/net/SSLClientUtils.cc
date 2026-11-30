@@ -49,6 +49,10 @@ namespace
 DbgCtl dbg_ctl_ssl_verify{"ssl_verify"};
 DbgCtl dbg_ctl_ssl_origin_session_cache{"ssl.origin_session_cache"};
 
+bool             is_cert_for_hostname(X509 *cert, std::string_view hostname, char **matched_name);
+bool             is_cert_for_ip(X509 *cert, sockaddr const *addr, std::string_view addr_text, char **matched_name);
+std::string_view get_ip_san_bytes(sockaddr const *addr);
+
 #if TS_USE_RPK
 // SSL-level (not SSL_CTX-level, unlike the inbound side) ex_data index holding the trusted
 // next-hop raw public keys for this connection. Outbound cert selection is already per-connection
@@ -266,27 +270,28 @@ verify_callback(int signature_ok, X509_STORE_CTX *ctx)
   bool check_name =
     static_cast<uint8_t>(netvc->options.verifyServerProperties) & static_cast<uint8_t>(YamlSNIConfig::Property::NAME_MASK);
   if (check_name) {
+    sockaddr const *remote = netvc->get_effective_remote_addr();
+    char            buff[INET6_ADDRSTRLEN];
+    ats_ip_ntop(remote, buff, INET6_ADDRSTRLEN);
+    // The server must prove the identity the connection expects: the SNI server name if there is one, otherwise the
+    // destination IP address.
+    std::string_view expected_name;
     char            *matched_name = nullptr;
-    std::string_view sni_name;
-    char             buff[INET6_ADDRSTRLEN];
+    bool             verified;
     if (netvc->options.sni_servername) {
-      sni_name = netvc->options.sni_servername.get();
+      expected_name = netvc->options.sni_servername.get();
+      verified      = is_cert_for_hostname(cert, expected_name, &matched_name);
     } else {
-      ats_ip_ntop(netvc->get_effective_remote_addr(), buff, INET6_ADDRSTRLEN);
-      sni_name = buff;
+      expected_name = buff;
+      verified      = is_cert_for_ip(cert, remote, expected_name, &matched_name);
     }
-    if (validate_hostname(cert, sni_name, false, &matched_name)) {
-      Dbg(dbg_ctl_ssl_verify, "Hostname %.*s verified OK, matched %s", static_cast<int>(sni_name.length()), sni_name.data(),
-          matched_name);
+    if (verified) {
+      Dbg(dbg_ctl_ssl_verify, "Hostname %.*s verified OK, matched %s", static_cast<int>(expected_name.length()),
+          expected_name.data(), matched_name ? matched_name : "an IP SAN");
       ats_free(matched_name);
     } else { // Name validation failed
-      // Get the server address if we did't already compute it
-      if (netvc->options.sni_servername) {
-        ats_ip_ntop(netvc->get_effective_remote_addr(), buff, INET6_ADDRSTRLEN);
-      }
-      // If we got here the verification failed
-      Warning("SNI (%.*s) not in certificate. Action=%s server=%s(%s)", static_cast<int>(sni_name.length()), sni_name.data(),
-              enforce_mode ? "Terminate" : "Continue", netvc->options.ssl_servername.get(), buff);
+      Warning("SNI (%.*s) not in certificate. Action=%s server=%s(%s)", static_cast<int>(expected_name.length()),
+              expected_name.data(), enforce_mode ? "Terminate" : "Continue", netvc->options.ssl_servername.get(), buff);
       return !enforce_mode;
     }
   }
@@ -314,6 +319,35 @@ verify_callback(int signature_ok, X509_STORE_CTX *ctx)
   // Made it this far.  All is good
   return true;
 }
+
+namespace
+{
+// Matches hostname against a DNS SAN or the common name.
+bool
+is_cert_for_hostname(X509 *cert, std::string_view hostname, char **matched_name)
+{
+  return validate_hostname(cert, hostname, false, matched_name);
+}
+
+// Matches addr against an IP SAN or, for compatibility, addr_text, the text form of addr, against a DNS SAN or the
+// common name.
+bool
+is_cert_for_ip(X509 *cert, sockaddr const *addr, std::string_view addr_text, char **matched_name)
+{
+  return (ats_is_ip(addr) && has_ip_san(cert, get_ip_san_bytes(addr))) || validate_hostname(cert, addr_text, false, matched_name);
+}
+
+// An IPv4-mapped IPv6 address yields its IPv4 bytes, the form an IPv4 iPAddress subjectAltName holds.
+std::string_view
+get_ip_san_bytes(sockaddr const *addr)
+{
+  std::string_view bytes{reinterpret_cast<char const *>(ats_ip_addr8_cast(addr)), ats_ip_addr_size(addr)};
+  if (addr->sa_family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(&ats_ip6_addr_cast(addr))) {
+    bytes.remove_prefix(12);
+  }
+  return bytes;
+}
+} // end anonymous namespace
 
 #if HAVE_SSL_CREDENTIAL_NEW_RAW_PUBLIC_KEY
 /** Continue a PERMISSIVE handshake past a failure it only warned about, keeping the failure in the verify result.
