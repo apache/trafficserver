@@ -241,10 +241,10 @@ PluginFactory::getRemapPlugin(const fs::path &configPath, int argc, char **argv,
           }
           plugin->release();
         } else {
-          /* Plugin DSO load succeeded but instance init failed. */
-          PluginDbg(_dbg_ctl(), "plugin '%s' instance init failed", configPath.c_str());
-          plugin->unload(error);
-          delete plugin;
+          /* Plugin DSO load succeeded but plugin init failed. A thread that TSRemapInit started can
+             still hold a reference, so the last release unloads the plugin. */
+          PluginDbg(_dbg_ctl(), "plugin '%s' init failed", configPath.c_str());
+          plugin->release();
         }
 
       } else {

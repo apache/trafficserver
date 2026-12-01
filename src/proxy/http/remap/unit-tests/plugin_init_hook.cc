@@ -37,10 +37,11 @@
 TSReturnCode
 TSRemapInit([[maybe_unused]] TSRemapInterface *api_info, [[maybe_unused]] char *errbuf, [[maybe_unused]] int errbuf_size)
 {
-  // The test gives the address of a function to call during TSRemapInit. The function runs in the
-  // test executable, because this DSO has its own copy of the thread-local plugin context.
+  // The test gives the address of a function to call during TSRemapInit, and its result is the
+  // result of TSRemapInit. The function runs in the test executable, because this DSO has its own
+  // copy of the thread-local plugin context.
   if (const char *hook = getenv("TS_TEST_REMAP_INIT_HOOK"); hook != nullptr) {
-    reinterpret_cast<void (*)()>(strtoull(hook, nullptr, 10))();
+    return reinterpret_cast<TSReturnCode (*)()>(strtoull(hook, nullptr, 10))();
   }
   return TS_SUCCESS;
 }

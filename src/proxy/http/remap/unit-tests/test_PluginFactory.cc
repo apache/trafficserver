@@ -447,8 +447,11 @@ SCENARIO("loading plugins", "[plugin][core]")
       // Without a reference during TSRemapInit, a thread from TSThreadCreate that returns there
       // releases the last reference and unloads the plugin.
       static int references_in_init;
-      references_in_init = -1;
-      void (*hook)()     = [] { references_in_init = pluginThreadContext->refcount(); };
+      references_in_init     = -1;
+      TSReturnCode (*hook)() = [] {
+        references_in_init = pluginThreadContext->refcount();
+        return TS_SUCCESS;
+      };
       setenv("TS_TEST_REMAP_INIT_HOOK", std::to_string(reinterpret_cast<uintptr_t>(hook)).c_str(), 1);
       auto             factory = getFactory(tempComponent);
       RemapPluginInst *plugin  = factory->getRemapPlugin(configPath, 0, nullptr, error, isPluginDynamicReloadEnabled());
@@ -461,6 +464,36 @@ SCENARIO("loading plugins", "[plugin][core]")
         CHECK(nullptr != PluginDso::loadedPlugins()->findByEffectivePath(effectivePath, isPluginDynamicReloadEnabled()));
       }
 
+      teardownConfigPathTest();
+    }
+
+    WHEN("plugin initialization fails with a reference still held")
+    {
+      fs::path configPath = fs::path("plugin_init_hook.so");
+      fs::path buildPath  = pluginBuildDir / configPath;
+      setupConfigPathTest(configPath, buildPath, tempComponent, effectivePath, runtimePath);
+
+      // A thread from TSThreadCreate that is still running holds a reference like this one.
+      static PluginThreadContext *held;
+      held                   = nullptr;
+      TSReturnCode (*hook)() = [] {
+        held = pluginThreadContext;
+        held->acquire();
+        return TS_ERROR;
+      };
+      setenv("TS_TEST_REMAP_INIT_HOOK", std::to_string(reinterpret_cast<uintptr_t>(hook)).c_str(), 1);
+      auto             factory = getFactory(tempComponent);
+      RemapPluginInst *plugin  = factory->getRemapPlugin(configPath, 0, nullptr, error, isPluginDynamicReloadEnabled());
+      unsetenv("TS_TEST_REMAP_INIT_HOOK");
+
+      THEN("expect the plugin to stay until the reference is released")
+      {
+        CHECK(nullptr == plugin);
+        CHECK(nullptr == PluginDso::loadedPlugins()->findByEffectivePath(effectivePath, isPluginDynamicReloadEnabled()));
+        CHECK(held->refcount() == 1);
+      }
+
+      held->release();
       teardownConfigPathTest();
     }
 

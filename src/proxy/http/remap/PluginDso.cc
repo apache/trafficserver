@@ -339,14 +339,19 @@ PluginDso::LoadedPlugins::remove(PluginDso *plugin)
   EThread *ethread = this_ethread();
   if (ethread == nullptr) {
     // During static destruction, EThreads are gone. Just delete directly.
-    _list.erase(plugin);
+    if (_list.contains(plugin)) {
+      _list.erase(plugin);
+    }
     delete plugin;
     return;
   }
 
   SCOPED_MUTEX_LOCK(lock, _mutex, ethread);
 
-  _list.erase(plugin);
+  // A plugin whose initialization failed was never added.
+  if (_list.contains(plugin)) {
+    _list.erase(plugin);
+  }
   ethread->schedule_imm(new DeleterContinuation<PluginDso>(plugin));
 }
 
