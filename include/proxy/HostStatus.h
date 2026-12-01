@@ -36,8 +36,10 @@
 #include "tscore/Layout.h"
 #include "tsutil/Bravo.h"
 
+#include <atomic>
 #include <ctime>
 #include <iterator>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -284,6 +286,33 @@ struct HostStatus {
    */
   void loadFromFile(const std::string &path);
 
+  /** Atomically replace a YAML file with the current host records.
+   *
+   * Saves are serialized, and each takes its snapshot after its turn begins, so an older snapshot never replaces a
+   * newer one. Readers see either the previous content or the complete new content. Failures are logged and leave
+   * the previous content in place.
+   *
+   * @param path File to replace. Its directory must be writable, as it also holds the temporary file.
+   * @return Whether the file was replaced. It survives a power failure as well, unless a warning reports that its
+   * directory could not be synced.
+   */
+  bool saveToFile(const std::string &path);
+
+  /** Record that the host records changed and must be saved.
+   *
+   * Saves are coalesced so that a burst of changes cannot occupy every task thread: at most one save is outstanding.
+   *
+   * @return Whether the caller must schedule a call to savePending(). Otherwise the outstanding save covers this change.
+   */
+  bool markSaveNeeded();
+
+  /** Run the outstanding save requested through markSaveNeeded().
+   *
+   * @param path File to replace, as for saveToFile().
+   * @return Whether a change arrived too late to be included, in which case the caller must schedule another call.
+   */
+  bool savePending(const std::string &path);
+
   void         loadRecord(std::string_view name, HostStatRec &h);
   HostStatRec *getHostStatus(const std::string_view name);
   void         getAllHostStatuses(std::vector<HostStatuses> &hosts);
@@ -303,4 +332,12 @@ private:
   std::unordered_map<std::string, HostStatRec *> hosts_statuses;
 
   ts::bravo::shared_mutex host_status_rwlock;
+
+  // Held for the whole of a save, including file I/O, so it must never be acquired with host_status_rwlock held.
+  std::mutex save_mutex;
+
+  // Set by a change, and cleared just before a save takes its snapshot.
+  std::atomic<bool> save_dirty{false};
+  // Set from when a save is scheduled until it has finished.
+  std::atomic<bool> save_scheduled{false};
 };

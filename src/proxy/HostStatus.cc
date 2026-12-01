@@ -29,10 +29,15 @@
 #include "shared/rpc/RPCRequests.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
-#include <fstream>
+#include <cstdio>
+#include <cstring>
 #include <utility>
 #include <vector>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace
 {
@@ -63,6 +68,58 @@ split(std::string_view text, char delimiter)
   parts.push_back(text);
 
   return parts;
+}
+
+// Succeeds only once all of content has reached stable storage. On failure errno holds the cause.
+bool
+write_and_sync(std::string const &path, std::string_view content)
+{
+  int const fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+
+  if (fd < 0) {
+    return false;
+  }
+
+  bool ok = true;
+  while (ok && !content.empty()) {
+    if (auto const n = write(fd, content.data(), content.size()); 0 <= n) {
+      content.remove_prefix(n);
+    } else if (errno != EINTR) {
+      ok = false;
+    }
+  }
+  ok = ok && fsync(fd) == 0;
+
+  int const saved_errno = errno;
+  if (close(fd) != 0) {
+    // Keep the first failure, as it is the cause.
+    if (ok) {
+      return false;
+    }
+  }
+  errno = saved_errno;
+  return ok;
+}
+
+// Makes a rename of path durable. On failure errno holds the error.
+bool
+sync_directory_of(std::string const &path)
+{
+  auto const        slash = path.find_last_of('/');
+  std::string const dir   = slash == std::string::npos ? "." : slash == 0 ? "/" : path.substr(0, slash);
+  int const         fd    = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+  if (fd < 0) {
+    return false;
+  }
+
+  // Some file systems do not support syncing a directory. Nothing more can be done there, so it is not reported on
+  // every save.
+  bool const ok          = fsync(fd) == 0 || errno == EINVAL;
+  int const  saved_errno = errno;
+  close(fd);
+  errno = saved_errno;
+  return ok;
 }
 
 // Neither value can make the subtraction overflow, as both are non-negative, whereas adding the down time to a
@@ -571,7 +628,9 @@ server_set_status(std::string_view id, YAML::Node const &params)
 
     // schedule a write to the persistent store.
     Dbg(dbg_ctl_host_statuses, "updating persistent store");
-    eventProcessor.schedule_imm(HostStatusSync::new_instance(), ET_TASK);
+    if (HostStatus::instance().markSaveNeeded()) {
+      eventProcessor.schedule_imm(HostStatusSync::new_instance(), ET_TASK);
+    }
   } catch (std::exception const &ex) {
     Dbg(dbg_ctl_host_statuses, "Got an error HostCmdInfo decoding: %s", ex.what());
     resp.errata()
@@ -581,18 +640,17 @@ server_set_status(std::string_view id, YAML::Node const &params)
   return resp;
 }
 
-// method to write host status records to the persistent store.
-void
-HostStatusSync::sync_task()
+bool
+HostStatus::saveToFile(const std::string &path)
 {
-  YAML::Node records{YAML::NodeType::Map};
+  std::scoped_lock lock(save_mutex);
 
+  YAML::Node                records{YAML::NodeType::Map};
   YAML::Node                statusList{YAML::NodeType::Sequence};
   std::vector<HostStatuses> statuses;
-  HostStatus               &hs = HostStatus::instance();
-  hs.getAllHostStatuses(statuses);
 
-  for (auto &&h : statuses) {
+  getAllHostStatuses(statuses);
+  for (auto const &h : statuses) {
     YAML::Node host{YAML::NodeType::Map};
     host[HOST_NAME_KEY] = h.hostname;
     host[STATUS_KEY]    = h.status;
@@ -600,13 +658,54 @@ HostStatusSync::sync_task()
   }
   records["statuses"] = statusList;
 
-  std::ofstream fout;
-  fout.open(hostRecordsFile.c_str(), std::ofstream::out | std::ofstream::trunc);
-  if (fout) {
-    fout << records;
-    fout << '\n';
-    fout.close();
-  } else {
-    Warning("failed to open %s for writing", hostRecordsFile.c_str());
+  std::stringstream content;
+  content << records << '\n';
+
+  // A rename is only atomic within a file system, so the temporary file has to be in the same directory.
+  std::string const tmp_path = path + ".tmp";
+
+  if (!write_and_sync(tmp_path, content.str())) {
+    Warning("failed to write %s, %s was not updated : %s", tmp_path.c_str(), path.c_str(), strerror(errno));
+    unlink(tmp_path.c_str());
+    return false;
+  }
+  if (rename(tmp_path.c_str(), path.c_str()) != 0) {
+    Warning("failed to rename %s to %s : %s", tmp_path.c_str(), path.c_str(), strerror(errno));
+    unlink(tmp_path.c_str());
+    return false;
+  }
+  // The new content is already in place, so a failure here only risks losing this save to a power failure.
+  if (!sync_directory_of(path)) {
+    Warning("failed to sync the directory of %s, the update may not survive a power failure : %s", path.c_str(), strerror(errno));
+  }
+  return true;
+}
+
+bool
+HostStatus::markSaveNeeded()
+{
+  save_dirty = true;
+  return !save_scheduled.exchange(true);
+}
+
+bool
+HostStatus::savePending(const std::string &path)
+{
+  // Cleared before the snapshot, so a change that the snapshot might miss sets it again.
+  save_dirty = false;
+  saveToFile(path);
+  save_scheduled = false;
+
+  // A change that saw save_scheduled still set relies on this check to be saved.
+  return save_dirty && !save_scheduled.exchange(true);
+}
+
+// method to write host status records to the persistent store.
+void
+HostStatusSync::sync_task()
+{
+  // Scheduled rather than repeated here, so that a steady stream of changes does not hold this task thread.
+  if (HostStatus::instance().savePending(hostRecordsFile)) {
+    eventProcessor.schedule_imm(HostStatusSync::new_instance(), ET_TASK);
   }
 }
