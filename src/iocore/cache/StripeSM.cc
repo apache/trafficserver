@@ -266,6 +266,22 @@ StripeSM::handle_dir_read(int event, void *data)
     }
   }
 
+  if (!this->_dir_header_is_valid()) {
+    Note("clearing cache directory '%s'", hash_text.get());
+    clear_dir_aio();
+    return EVENT_DONE;
+  }
+  this->_clear_corrupt_dir_segments();
+  CHECK_DIR(this);
+
+  sector_size = directory.header->sector_size;
+
+  return this->recover_data();
+}
+
+bool
+StripeSM::_dir_header_is_valid() const
+{
   if (!(directory.header->magic == STRIPE_MAGIC && directory.footer->magic == STRIPE_MAGIC &&
         CACHE_DB_MAJOR_VERSION_COMPATIBLE <= directory.header->version._major &&
         directory.header->version._major <= CACHE_DB_MAJOR_VERSION)) {
@@ -274,19 +290,32 @@ StripeSM::handle_dir_read(int event, void *data)
          "CACHE_DB_MAJOR_VERSION %d\n",
          STRIPE_MAGIC, directory.header->magic, directory.footer->magic, CACHE_DB_MAJOR_VERSION_COMPATIBLE,
          directory.header->version._major, CACHE_DB_MAJOR_VERSION);
-    Note("clearing cache directory '%s'", hash_text.get());
-    clear_dir_aio();
-    return EVENT_DONE;
+    return false;
   }
+
+  const off_t data_end      = skip + len;
+  auto const  inside_stripe = [&](off_t pos) { return start <= pos && pos <= data_end; };
+
+  if (!inside_stripe(directory.header->write_pos) || !inside_stripe(directory.header->last_write_pos) ||
+      !inside_stripe(directory.header->agg_pos)) {
+    Warning("write position outside the stripe in cache directory for '%s', clearing", hash_text.get());
+    return false;
+  }
+  return true;
+}
+
+void
+StripeSM::_clear_corrupt_dir_segments()
+{
+  // The directory offset of the cache block that holds the last byte of the stripe.
+  const off_t max_offset = this->offset_to_vol_offset(skip + len - 1);
+
   // A directory torn by a crash can pass the magic and sync-serial checks yet hold links recovery cannot clean safely.
-  if (int cleared = directory.clear_corrupt_segments(); cleared > 0) {
-    Warning("cleared %d of %d cache directory segments with corrupt links on '%s'", cleared, directory.segments, hash_text.get());
+  // CacheVC::handleRead() does not bound an entry offset, so an offset past the stripe gives a read past the stripe.
+  if (int cleared = directory.clear_corrupt_segments(max_offset); cleared > 0) {
+    Warning("cleared %d of %d cache directory segments with corrupt links or offsets on '%s'", cleared, directory.segments,
+            hash_text.get());
   }
-  CHECK_DIR(this);
-
-  sector_size = directory.header->sector_size;
-
-  return this->recover_data();
 }
 
 /**
