@@ -388,8 +388,10 @@ public:
     return _manage_object(logObject, true, maxConflicts);
   }
 
-  // return success. A retired manager does not release the object.
-  bool unmanage_api_object(LogObject *logObject);
+  enum class UnmanageResult { RELEASED, NOT_MANAGED, RETIRED };
+
+  // A retired manager does not release the object: the manager of the new LogConfig has it.
+  UnmanageResult unmanage_api_object(LogObject *logObject);
 
   // A retired manager accepts no more API objects, because a new LogConfig replaced its LogConfig.
   // The caller must hold _APImutex.

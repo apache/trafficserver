@@ -251,6 +251,6 @@ TEST_CASE("a retired manager releases no API objects", "[logging][api]")
   manager.retire();
   ink_mutex_release(manager._APImutex);
 
-  CHECK_FALSE(manager.unmanage_api_object(obj));
+  CHECK(manager.unmanage_api_object(obj) == LogObjectManager::UnmanageResult::RETIRED);
   CHECK(manager.has_api_objects());
 }

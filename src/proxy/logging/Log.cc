@@ -130,6 +130,12 @@ Log::change_configuration()
   // Make the new LogConfig active.
   ink_atomic_swap(&Log::config, new_config);
 
+  // Register the new config in the config processor; the old one will now be scheduled for a
+  // future deletion. We don't need to do anything magical with refcounts, since the
+  // configProcessor will keep a reference count, and drop it when the deletion is scheduled.
+  // This is before the retire, so a caller that finds a retired manager gets the new config.
+  configProcessor.set(log_configid, new_config);
+
   // TSTextLogObjectCreate() can wait for this mutex with a pointer to prev_config.
   // The retired manager makes it use the new config instead.
   prev_config->log_object_manager.retire();
@@ -137,16 +143,31 @@ Log::change_configuration()
   ink_mutex_release(prev_config->log_object_manager._APImutex);
   Dbg(dbg_ctl_log_api_mutex, "Log::change_configuration released api mutex");
 
-  // Register the new config in the config processor; the old one will now be scheduled for a
-  // future deletion. We don't need to do anything magical with refcounts, since the
-  // configProcessor will keep a reference count, and drop it when the deletion is scheduled.
-  configProcessor.set(log_configid, new_config);
-
   // If we replaced the logging configuration, flush any log
   // objects that weren't transferred to the new config ...
   prev_config->log_object_manager.flush_all_objects();
 
   Dbg(dbg_ctl_log_config, "... new configuration in place");
+}
+
+bool
+Log::unmanage_api_object(LogObject *object)
+{
+  LogObjectManager::UnmanageResult result;
+
+  // A reload can retire the manager before it takes the object. Then the manager of the new config
+  // has the object. The reference keeps each config until its manager returns.
+  do {
+    auto *current = static_cast<LogConfig *>(configProcessor.get(log_configid));
+
+    if (current == nullptr) {
+      return false;
+    }
+    result = current->log_object_manager.unmanage_api_object(object);
+    configProcessor.release(log_configid, current);
+  } while (result == LogObjectManager::UnmanageResult::RETIRED);
+
+  return result == LogObjectManager::UnmanageResult::RELEASED;
 }
 
 /*-------------------------------------------------------------------------
