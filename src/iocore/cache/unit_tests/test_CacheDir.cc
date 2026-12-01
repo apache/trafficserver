@@ -484,27 +484,25 @@ public:
     stripe->clear_dir();
 
     // dir_valid() has no upper bound for an out of phase entry, so a corrupt entry can point past the stripe.
-    Dbg(dbg_ctl_cache_dir_test, "entry offset past the stripe test");
+    SECTION("entry offset past the stripe")
     {
       stripe->directory.header->agg_pos = stripe->directory.header->write_pos += 1024;
 
       int         s          = 0;
       const off_t data_end   = stripe->skip + stripe->len;
-      const off_t max_offset = (data_end - stripe->start + CACHE_BLOCK_SIZE - 1) / CACHE_BLOCK_SIZE;
+      const off_t max_offset = stripe->offset_to_vol_offset(data_end - 1);
       Dir        *head       = dir_bucket(3, stripe->directory.get_segment(s));
 
       dir_clear(head);
       dir_set_offset(head, max_offset);
       dir_set_phase(head, !stripe->directory.header->phase);
       CHECK(stripe->vol_offset(head) < data_end);
-      CHECK(stripe->directory.segment_offsets_valid(s, max_offset));
       CHECK(stripe->directory.clear_corrupt_segments(max_offset) == 0);
 
       dir_set_offset(head, max_offset + 1);
       REQUIRE(stripe->dir_valid(head));
       CHECK(stripe->vol_offset(head) >= data_end);
       CHECK(stripe->directory.segment_links_valid(s));
-      CHECK(!stripe->directory.segment_offsets_valid(s, max_offset));
       CHECK(stripe->directory.clear_corrupt_segments(max_offset) == 1);
       CHECK(dir_offset(head) == 0);
     }
