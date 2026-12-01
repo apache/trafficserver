@@ -43,6 +43,7 @@ extern "C" {
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 }
 
@@ -64,15 +65,20 @@ constexpr std::string_view loopback_v4_mapped{"\x00\x00\x00\x00\x00\x00\x00\x00\
 // that the stall is reported as a timeout rather than left unreported.
 constexpr auto handshake_inactivity_timeout = std::chrono::seconds(5);
 constexpr auto result_wait_timeout          = std::chrono::seconds(10);
-constexpr int  server_accept_timeout_ms     = 10000;
 static_assert(handshake_inactivity_timeout < result_wait_timeout);
+
+// The server bounds each of its waits, so that its thread exits and the test can join it even if the client never
+// connects or never closes the connection. The client's inactivity timeout comes first, so that the client, not the
+// server, decides how a stalled handshake is reported.
+constexpr auto server_wait_timeout = std::chrono::seconds(10);
+static_assert(handshake_inactivity_timeout < server_wait_timeout);
 
 enum class ConnectResult { handshake_completed, handshake_failed, timed_out };
 
 std::ostream &operator<<(std::ostream &os, ConnectResult result);
 
-// Connects without SNI, enforcing name verification only.
-ConnectResult connect_with_enforced_name_check(sockaddr const *destination);
+// Connects without SNI, checking only the server's name, and acting on a mismatch according to policy.
+ConnectResult connect_with_name_check(sockaddr const *destination, YamlSNIConfig::Policy policy);
 
 // The mapped address keeps v4's port.
 swoc::IPEndpoint make_ipv4_mapped(sockaddr const *v4);
@@ -84,8 +90,12 @@ EVP_PKEY *make_key();
 X509 *make_self_signed_cert(EVP_PKEY *key, char const *cn, std::string_view ip_san_octets);
 
 SSL_CTX *make_server_ctx(X509 *cert, EVP_PKEY *key);
-void     set_subject_and_issuer(X509 *cert, char const *cn);
-void     add_ip_subject_alt_name(X509 *cert, std::string_view ip_octets);
+
+// Bounds blocking reads and writes on fd by server_wait_timeout. Returns whether both bounds were set.
+bool set_io_timeouts(int fd);
+
+void set_subject_and_issuer(X509 *cert, char const *cn);
+void add_ip_subject_alt_name(X509 *cert, std::string_view ip_octets);
 
 // A TLS server on 127.0.0.1 that accepts one connection and completes the handshake if the client allows it.
 class TLSTestServer
@@ -145,12 +155,22 @@ private:
 };
 } // namespace
 
+// Each rejection case has a permissive twin with the same certificate and destination. The twin's handshake completes,
+// so the enforced rejection comes from the name check and not from a TLS setup that cannot complete a handshake.
+
 TEST_CASE("Name verification without SNI rejects an IP SAN for a different address")
 {
   TLSTestServer server{"unrelated.example", other_loopback_v4};
 
-  REQUIRE(connect_with_enforced_name_check(server.get_addr()) == ConnectResult::handshake_failed);
+  REQUIRE(connect_with_name_check(server.get_addr(), YamlSNIConfig::Policy::ENFORCED) == ConnectResult::handshake_failed);
   REQUIRE(server.has_served_handshake());
+}
+
+TEST_CASE("Permissive name verification without SNI completes the handshake despite an IP SAN for a different address")
+{
+  TLSTestServer server{"unrelated.example", other_loopback_v4};
+
+  REQUIRE(connect_with_name_check(server.get_addr(), YamlSNIConfig::Policy::PERMISSIVE) == ConnectResult::handshake_completed);
 }
 
 TEST_CASE("Name verification without SNI rejects an IPv4-mapped IPv6 IP SAN for an IPv4-mapped IPv6 destination")
@@ -158,8 +178,17 @@ TEST_CASE("Name verification without SNI rejects an IPv4-mapped IPv6 IP SAN for 
   TLSTestServer    server{"unrelated.example", loopback_v4_mapped};
   swoc::IPEndpoint destination = make_ipv4_mapped(server.get_addr());
 
-  REQUIRE(connect_with_enforced_name_check(&destination.sa) == ConnectResult::handshake_failed);
+  REQUIRE(connect_with_name_check(&destination.sa, YamlSNIConfig::Policy::ENFORCED) == ConnectResult::handshake_failed);
   REQUIRE(server.has_served_handshake());
+}
+
+TEST_CASE("Permissive name verification without SNI completes the handshake despite an IPv4-mapped IPv6 IP SAN for an "
+          "IPv4-mapped IPv6 destination")
+{
+  TLSTestServer    server{"unrelated.example", loopback_v4_mapped};
+  swoc::IPEndpoint destination = make_ipv4_mapped(server.get_addr());
+
+  REQUIRE(connect_with_name_check(&destination.sa, YamlSNIConfig::Policy::PERMISSIVE) == ConnectResult::handshake_completed);
 }
 
 namespace
@@ -213,11 +242,15 @@ void
 TLSTestServer::serve_one()
 {
   pollfd pfd{_listen_fd, POLLIN, 0};
-  if (poll(&pfd, 1, server_accept_timeout_ms) <= 0) {
+  if (poll(&pfd, 1, std::chrono::milliseconds(server_wait_timeout).count()) <= 0) {
     return;
   }
   int fd = accept(_listen_fd, nullptr, nullptr);
   if (fd < 0) {
+    return;
+  }
+  if (!set_io_timeouts(fd)) {
+    close(fd);
     return;
   }
   SSL *ssl = SSL_new(_ctx);
@@ -286,6 +319,15 @@ make_server_ctx(X509 *cert, EVP_PKEY *key)
   return ctx;
 }
 
+bool
+set_io_timeouts(int fd)
+{
+  timeval const timeout{static_cast<time_t>(server_wait_timeout.count()), 0};
+
+  return setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
+         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0;
+}
+
 // Some OpenSSL versions return the certificate's own name as const, so build the name separately and set a copy.
 void
 set_subject_and_issuer(X509 *cert, char const *cn)
@@ -320,11 +362,11 @@ add_ip_subject_alt_name(X509 *cert, std::string_view ip_octets)
 }
 
 ConnectResult
-connect_with_enforced_name_check(sockaddr const *destination)
+connect_with_name_check(sockaddr const *destination, YamlSNIConfig::Policy policy)
 {
   // The client is not deleted: the net system may still hold it after the result is reported.
   auto *client                        = new ConnectClient(destination);
-  client->opts.verifyServerPolicy     = YamlSNIConfig::Policy::ENFORCED;
+  client->opts.verifyServerPolicy     = policy;
   client->opts.verifyServerProperties = YamlSNIConfig::Property::NAME_MASK;
   return client->connect();
 }
