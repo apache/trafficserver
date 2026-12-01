@@ -285,6 +285,47 @@ SCENARIO("Testing NextHopConsistentHash class (all firstcalls), using policy 'co
   }
 }
 
+SCENARIO("Testing NextHopConsistentHash with hosts that are neither up nor down", "[NextHopConsistentHash]")
+{
+  // We need this to build a HdrHeap object in build_request();
+  // No thread setup, forbid use of thread local allocators.
+  cmd_disable_pfreelist = true;
+  // Get all of the HTTP WKS items populated.
+  http_init();
+
+  GIVEN("Loading the consistent-hash-tests.yaml config for 'consistent_hash' tests.")
+  {
+    NextHopStrategyFactory nhf(TS_SRC_DIR "/consistent-hash-tests.yaml");
+    HostStatus            &hs = HostStatus::instance();
+    HttpSM                 sm;
+    ParentResult          *result = &sm.t_state.parent_result;
+    TSHttpTxn              txnp   = reinterpret_cast<TSHttpTxn>(&sm);
+
+    REQUIRE(nhf.strategies_loaded == true);
+
+    for (auto const bad : {TSHostStatus::TS_HOST_STATUS_INIT, static_cast<TSHostStatus>(3)}) {
+      WHEN("the first choice has status " + std::to_string(static_cast<int>(bad)))
+      {
+        NextHopSelectionStrategy *const strategy = nhf.strategyInstance("consistent-hash-1");
+
+        REQUIRE(strategy != nullptr);
+        hs.setHostStatus("p1.foo.com", bad, 0, 0);
+
+        THEN("it is still selected.")
+        {
+          build_request(30001, &sm, nullptr, "rabbit.net", nullptr);
+          result->reset();
+          strategy->findNextHop(txnp);
+          CHECK(result->result == ParentResultType::SPECIFIED);
+          CHECK(std::string_view{result->hostname ? result->hostname : ""} == "p1.foo.com");
+        }
+        hs.setHostStatus("p1.foo.com", TSHostStatus::TS_HOST_STATUS_UP, 0, 0);
+      }
+    }
+    br_destroy(sm);
+  }
+}
+
 SCENARIO("Testing NextHop ignore_self_detect false", "[NextHopConsistentHash]")
 {
   // We need this to build a HdrHeap object in build_request();

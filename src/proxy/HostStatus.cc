@@ -28,8 +28,11 @@
 #include "mgmt/rpc/jsonrpc/JsonRPC.h"
 #include "shared/rpc/RPCRequests.h"
 
+#include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -47,6 +50,40 @@ struct HostCmdInfo {
 
 DbgCtl dbg_ctl_host_statuses{"host_statuses"};
 
+// Always returns at least one element, and keeps empty elements so that callers can detect them.
+std::vector<std::string_view>
+split(std::string_view text, char delimiter)
+{
+  std::vector<std::string_view> parts;
+
+  for (auto pos = text.find(delimiter); pos != std::string_view::npos; pos = text.find(delimiter)) {
+    parts.push_back(text.substr(0, pos));
+    text.remove_prefix(pos + 1);
+  }
+  parts.push_back(text);
+
+  return parts;
+}
+
+// Neither value can make the subtraction overflow, as both are non-negative, whereas adding the down time to a
+// timestamp loaded from the file could. long long holds every time_t and unsigned int value.
+bool
+down_time_elapsed(time_t now, time_t marked_down, unsigned int down_time)
+{
+  return static_cast<long long>(now - marked_down) > static_cast<long long>(down_time);
+}
+
+// Succeeds only if all of text is a non-negative decimal number that is in range for T.
+template <typename T>
+bool
+parse_number(std::string_view text, T &value)
+{
+  auto const end       = text.data() + text.size();
+  auto const [ptr, ec] = std::from_chars(text.data(), end, value);
+
+  return ec == std::errc{} && ptr == end && T{0} <= value;
+}
+
 } // namespace
 
 swoc::Rv<YAML::Node> server_get_status(std::string_view const id, YAML::Node const &params);
@@ -63,80 +100,76 @@ HostStatRec::HostStatRec()
     local_down_time(0),
     manual_down_time(0){};
 
-HostStatRec::HostStatRec(std::string str)
+std::optional<HostStatRec>
+HostStatRec::parse(std::string_view text, std::string &error)
 {
-  std::vector<std::string> v1;
-  std::stringstream        ss1(str);
+  struct ReasonField {
+    std::string_view name;
+    unsigned int     reason;
+    time_t HostStatRec::*marked_down;
+    unsigned int HostStatRec::*down_time; // null if the reason has no duration.
+  };
+  static constexpr ReasonField REASON_FIELDS[] = {
+    {"ACTIVE",      Reason::ACTIVE,      &HostStatRec::active_marked_down,      &HostStatRec::active_down_time},
+    {"LOCAL",       Reason::LOCAL,       &HostStatRec::local_marked_down,       &HostStatRec::local_down_time },
+    {"MANUAL",      Reason::MANUAL,      &HostStatRec::manual_marked_down,      &HostStatRec::manual_down_time},
+    {"SELF_DETECT", Reason::SELF_DETECT, &HostStatRec::self_detect_marked_down, nullptr                       },
+  };
 
-  reasons = 0;
+  auto const fail = [&error](std::string_view what, std::string_view value) -> std::optional<HostStatRec> {
+    error.assign(what).append(" '").append(value).append("'");
+    return std::nullopt;
+  };
 
-  // parse the csv strings from the stat record value string.
-  while (ss1.good()) {
-    char b1[64];
-    ss1.getline(b1, 64, ',');
-    v1.push_back(b1);
+  HostStatRec rec;
+  auto const  fields = split(text, ',');
+
+  if (fields[0] == host_status_name(TSHostStatus::TS_HOST_STATUS_UP)) {
+    rec.status = TSHostStatus::TS_HOST_STATUS_UP;
+  } else if (fields[0] == host_status_name(TSHostStatus::TS_HOST_STATUS_DOWN)) {
+    rec.status = TSHostStatus::TS_HOST_STATUS_DOWN;
+  } else {
+    return fail("unsupported status", fields[0]);
   }
 
-  // v1 contains 5 strings.
-  ink_assert(v1.size() == 5);
+  if (fields.size() != 1 + std::size(REASON_FIELDS)) {
+    return fail("wrong number of fields in", text);
+  }
 
-  // set the status and reasons fields.
-  for (unsigned int i = 0; i < v1.size(); i++) {
-    if (i == 0) { // set the status field
-      if (v1.at(i).compare("HOST_STATUS_UP") == 0) {
-        status = TS_HOST_STATUS_UP;
-      } else if (v1.at(i).compare("HOST_STATUS_DOWN") == 0) {
-        status = TS_HOST_STATUS_DOWN;
-      }
-    } else { // parse and set remaining reason fields.
-      std::vector<std::string> v2;
-      v2.clear();
-      std::stringstream ss2(v1.at(i));
-      while (ss2.good()) {
-        char b2[64];
-        ss2.getline(b2, 64, ':');
-        v2.push_back(b2);
-      }
-      // v2 contains 4 strings.
-      ink_assert(v2.size() == 3 || v2.size() == 4);
+  // With the field count fixed, rejecting duplicates also guarantees that no reason is missing.
+  unsigned int seen = 0;
+  for (size_t i = 1; i < fields.size(); ++i) {
+    auto const parts = split(fields[i], ':');
+    auto const spec  = std::find_if(std::begin(REASON_FIELDS), std::end(REASON_FIELDS),
+                                    [&parts](ReasonField const &f) { return f.name == parts[0]; });
 
-      if (v2.at(0).compare("ACTIVE") == 0) {
-        if (v2.at(1).compare("DOWN") == 0) {
-          reasons |= Reason::ACTIVE;
-        } else if (reasons & Reason::ACTIVE) {
-          reasons ^= Reason::ACTIVE;
-        }
-        active_marked_down = atoi(v2.at(2).c_str());
-        active_down_time   = atoi(v2.at(3).c_str());
-      }
-      if (v2.at(0).compare("LOCAL") == 0) {
-        if (v2.at(1).compare("DOWN") == 0) {
-          reasons |= Reason::LOCAL;
-        } else if (reasons & Reason::LOCAL) {
-          reasons ^= Reason::LOCAL;
-        }
-        local_marked_down = atoi(v2.at(2).c_str());
-        local_down_time   = atoi(v2.at(3).c_str());
-      }
-      if (v2.at(0).compare("MANUAL") == 0) {
-        if (v2.at(1).compare("DOWN") == 0) {
-          reasons |= Reason::MANUAL;
-        } else if (reasons & Reason::MANUAL) {
-          reasons ^= Reason::MANUAL;
-        }
-        manual_marked_down = atoi(v2.at(2).c_str());
-        manual_down_time   = atoi(v2.at(3).c_str());
-      }
-      if (v2.at(0).compare("SELF_DETECT") == 0) {
-        if (v2.at(1).compare("DOWN") == 0) {
-          reasons |= Reason::SELF_DETECT;
-        } else if (reasons & Reason::SELF_DETECT) {
-          reasons ^= Reason::SELF_DETECT;
-        }
-        self_detect_marked_down = atoi(v2.at(2).c_str());
-      }
+    if (spec == std::end(REASON_FIELDS)) {
+      return fail("unknown reason", fields[i]);
+    }
+    if (seen & spec->reason) {
+      return fail("duplicate reason", fields[i]);
+    }
+    seen |= spec->reason;
+
+    if (parts.size() != (spec->down_time ? 4 : 3)) {
+      return fail("wrong number of values in", fields[i]);
+    }
+    if (parts[1] == ReasonStatus[1]) {
+      rec.reasons |= spec->reason;
+    } else if (parts[1] != ReasonStatus[0]) {
+      return fail("unknown reason state in", fields[i]);
+    }
+    if (!parse_number(parts[2], rec.*(spec->marked_down)) || (spec->down_time && !parse_number(parts[3], rec.*(spec->down_time)))) {
+      return fail("invalid number in", fields[i]);
     }
   }
+
+  // Only a reason can expire or be cleared, so without one the host could stay out of service indefinitely.
+  if (rec.status == TSHostStatus::TS_HOST_STATUS_DOWN && rec.reasons == 0) {
+    return fail("down without a reason in", text);
+  }
+
+  return rec;
 }
 
 HostStatus::HostStatus()
@@ -159,21 +192,57 @@ HostStatus::~HostStatus()
 void
 HostStatus::loadFromPersistentStore()
 {
-  YAML::Node  records;
   std::string fileStore = getHostStatusPersistentFilePath();
+
   if (access(fileStore.c_str(), R_OK) == 0) {
+    loadFromFile(fileStore);
+  }
+}
+
+void
+HostStatus::loadFromFile(const std::string &path)
+{
+  YAML::Node statusList;
+
+  try {
+    YAML::Node const records = YAML::LoadFile(path);
+
+    if (!records.IsMap() || !records["statuses"] || !records["statuses"].IsSequence()) {
+      Warning("Error loading %s : no 'statuses' list found, no host statuses were restored", path.c_str());
+      return;
+    }
+    statusList = records["statuses"];
+  } catch (std::exception const &ex) {
+    Warning("Error loading and decoding %s : %s", path.c_str(), ex.what());
+    return;
+  }
+
+  for (size_t i = 0; i < statusList.size(); ++i) {
+    std::string hostName;
+
     try {
-      records               = YAML::LoadFile(fileStore.c_str());
-      YAML::Node statusList = records["statuses"];
-      for (YAML::const_iterator it = statusList.begin(); it != statusList.end(); ++it) {
-        const YAML::Node &host     = *it;
-        std::string       hostName = host[HOST_NAME_KEY].as<std::string>();
-        std::string       status   = host[STATUS_KEY].as<std::string>();
-        HostStatRec       h(std::move(status));
-        loadRecord(hostName, h);
+      YAML::Node const host = statusList[i];
+
+      if (!host.IsMap() || !host[HOST_NAME_KEY] || !host[STATUS_KEY]) {
+        Warning("%s : ignoring entry %zu, a map with '%s' and '%s' is required", path.c_str(), i, HOST_NAME_KEY.c_str(),
+                STATUS_KEY.c_str());
+        continue;
+      }
+      hostName = host[HOST_NAME_KEY].as<std::string>();
+      if (hostName.empty()) {
+        Warning("%s : ignoring entry %zu, the hostname is empty", path.c_str(), i);
+        continue;
+      }
+
+      std::string error;
+      if (auto rec = HostStatRec::parse(host[STATUS_KEY].as<std::string>(), error); rec) {
+        loadRecord(hostName, *rec);
+      } else {
+        Warning("%s : ignoring entry %zu for host '%s', which is treated as up until its status is set : %s", path.c_str(), i,
+                hostName.c_str(), error.c_str());
       }
     } catch (std::exception const &ex) {
-      Warning("Error loading and decoding %s : %s", fileStore.c_str(), ex.what());
+      Warning("%s : ignoring entry %zu for host '%s' : %s", path.c_str(), i, hostName.c_str(), ex.what());
     }
   }
 }
@@ -199,7 +268,11 @@ HostStatus::loadRecord(std::string_view name, HostStatRec &h)
 void
 HostStatus::setHostStatus(const std::string_view name, TSHostStatus status, const unsigned int down_time, const unsigned int reason)
 {
-  std::string stat_name;
+  if (status != TSHostStatus::TS_HOST_STATUS_UP && status != TSHostStatus::TS_HOST_STATUS_DOWN) {
+    Warning("Ignoring unsupported status %d (%s) for host %.*s", static_cast<int>(status), host_status_name(status),
+            static_cast<int>(name.size()), name.data());
+    return;
+  }
 
   // update / insert status.
   // using the hash table pointer to store the TSHostStatus value.
@@ -216,7 +289,7 @@ HostStatus::setHostStatus(const std::string_view name, TSHostStatus status, cons
     }
     if (reason & Reason::ACTIVE) {
       Dbg(dbg_ctl_host_statuses, "for host %.*s set status: %s, Reason:ACTIVE", int(name.size()), name.data(),
-          HostStatusNames[status]);
+          host_status_name(status));
       if (status == TSHostStatus::TS_HOST_STATUS_DOWN) {
         host_stat->active_marked_down  = time(0);
         host_stat->active_down_time    = down_time;
@@ -231,7 +304,7 @@ HostStatus::setHostStatus(const std::string_view name, TSHostStatus status, cons
     }
     if (reason & Reason::LOCAL) {
       Dbg(dbg_ctl_host_statuses, "for host %.*s set status: %s, Reason:LOCAL", int(name.size()), name.data(),
-          HostStatusNames[status]);
+          host_status_name(status));
       if (status == TSHostStatus::TS_HOST_STATUS_DOWN) {
         host_stat->local_marked_down  = time(0);
         host_stat->local_down_time    = down_time;
@@ -246,7 +319,7 @@ HostStatus::setHostStatus(const std::string_view name, TSHostStatus status, cons
     }
     if (reason & Reason::MANUAL) {
       Dbg(dbg_ctl_host_statuses, "for host %.*s set status: %s, Reason:MANUAL", int(name.size()), name.data(),
-          HostStatusNames[status]);
+          host_status_name(status));
       if (status == TSHostStatus::TS_HOST_STATUS_DOWN) {
         host_stat->manual_marked_down  = time(0);
         host_stat->manual_down_time    = down_time;
@@ -261,7 +334,7 @@ HostStatus::setHostStatus(const std::string_view name, TSHostStatus status, cons
     }
     if (reason & Reason::SELF_DETECT) {
       Dbg(dbg_ctl_host_statuses, "for host %.*s set status: %s, Reason:SELF_DETECT", int(name.size()), name.data(),
-          HostStatusNames[status]);
+          host_status_name(status));
       if (status == TSHostStatus::TS_HOST_STATUS_DOWN) {
         host_stat->self_detect_marked_down  = time(0);
         host_stat->reasons                 |= Reason::SELF_DETECT;
@@ -276,10 +349,10 @@ HostStatus::setHostStatus(const std::string_view name, TSHostStatus status, cons
       if (host_stat->reasons == 0) {
         host_stat->status = TSHostStatus::TS_HOST_STATUS_UP;
       }
-      Dbg(dbg_ctl_host_statuses, "reasons: %d, status: %s", host_stat->reasons, HostStatusNames[host_stat->status]);
+      Dbg(dbg_ctl_host_statuses, "reasons: %d, status: %s", host_stat->reasons, host_status_name(host_stat->status));
     } else {
       host_stat->status = status;
-      Dbg(dbg_ctl_host_statuses, "reasons: %d, status: %s", host_stat->reasons, HostStatusNames[host_stat->status]);
+      Dbg(dbg_ctl_host_statuses, "reasons: %d, status: %s", host_stat->reasons, host_status_name(host_stat->status));
     }
   }
 
@@ -346,7 +419,7 @@ HostStatus::getHostStatus(const std::string_view name)
   if (lookup && _status->status == TSHostStatus::TS_HOST_STATUS_DOWN) {
     unsigned int reasons = _status->reasons;
     if ((_status->reasons & Reason::ACTIVE) && _status->active_down_time > 0) {
-      if ((_status->active_down_time + _status->active_marked_down) < now) {
+      if (down_time_elapsed(now, _status->active_marked_down, _status->active_down_time)) {
         Dbg(dbg_ctl_host_statuses, "name: %.*s, now: %ld, down_time: %d, marked_down: %ld, reason: %s", int(name.size()),
             name.data(), now, _status->active_down_time, _status->active_marked_down, Reason::ACTIVE_REASON);
         setHostStatus(name, TSHostStatus::TS_HOST_STATUS_UP, 0, Reason::ACTIVE);
@@ -354,7 +427,7 @@ HostStatus::getHostStatus(const std::string_view name)
       }
     }
     if ((_status->reasons & Reason::LOCAL) && _status->local_down_time > 0) {
-      if ((_status->local_down_time + _status->local_marked_down) < now) {
+      if (down_time_elapsed(now, _status->local_marked_down, _status->local_down_time)) {
         Dbg(dbg_ctl_host_statuses, "name: %.*s, now: %ld, down_time: %d, marked_down: %ld, reason: %s", int(name.size()),
             name.data(), now, _status->local_down_time, _status->local_marked_down, Reason::LOCAL_REASON);
         setHostStatus(name, TSHostStatus::TS_HOST_STATUS_UP, 0, Reason::LOCAL);
@@ -362,7 +435,7 @@ HostStatus::getHostStatus(const std::string_view name)
       }
     }
     if ((_status->reasons & Reason::MANUAL) && _status->manual_down_time > 0) {
-      if ((_status->manual_down_time + _status->manual_marked_down) < now) {
+      if (down_time_elapsed(now, _status->manual_marked_down, _status->manual_down_time)) {
         Dbg(dbg_ctl_host_statuses, "name: %.*s, now: %ld, down_time: %d, marked_down: %ld, reason: %s", int(name.size()),
             name.data(), now, _status->manual_down_time, _status->manual_marked_down, Reason::MANUAL_REASON);
         setHostStatus(name, TSHostStatus::TS_HOST_STATUS_UP, 0, Reason::MANUAL);
