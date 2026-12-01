@@ -100,6 +100,7 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
 
         self._cachekey: cachekey.CacheKeySection | None = None  # the collected CACHEKEY section; None until one is visited
         self._program_has_cachekey: bool = False  # the rule has a CACHEKEY section, so every section must respect it
+        self._cachekey_ahead: bool = False  # the CACHEKEY section comes later in the source, so a break in REMAP would skip it
 
     def _sandbox_check(self, ctx, check_fn) -> bool:
         """Run a sandbox check, trapping any denial error into the error collector.
@@ -774,6 +775,7 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
             program_items = ctx.programItem()
 
             self._program_has_cachekey = any(item.section() and self._is_cachekey_section(item.section()) for item in program_items)
+            self._cachekey_ahead = self._program_has_cachekey
 
             for idx, item in enumerate(program_items):
                 start_length = len(self.output)
@@ -803,6 +805,8 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
                         self.visitProcedureDecl(item.procedureDecl())
                 elif item.section():
                     seen_sections = True
+                    if self._is_cachekey_section(item.section()):
+                        self._cachekey_ahead = False
                     self.visit(item.section())
                     if idx < len(program_items) - 1 and len(self.output) > start_length:
                         if any(next_item.section() for next_item in program_items[idx + 1 :]):
@@ -1148,13 +1152,13 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
 
         func and args are the statement's function name and arguments, or None and [] if it isn't a
         function call.
-        cache.* key operators belong in CACHEKEY. With a CACHEKEY section, a break in REMAP would
-        skip it, a hand-written run-plugin cachekey.so would split the key between two instances
+        cache.* key operators belong in CACHEKEY. With a CACHEKEY section, a break in a REMAP above
+        it would skip it, a hand-written run-plugin cachekey.so would split the key between two instances
         (ATS keeps the first cache key but the last parent selection URL), and a write to an
         @Hrw4u- header would forge a key part.
         """
         if ctx.BREAK():
-            if self.current_section is SectionType.REMAP and self._program_has_cachekey:
+            if self.current_section is SectionType.REMAP and self._cachekey_ahead:
                 raise SymbolResolutionError("CACHEKEY", "break in REMAP would skip CACHEKEY")
             return
 
