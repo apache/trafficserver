@@ -122,7 +122,7 @@ NextHopRoundRobin::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, time_
   // should be retried
   do {
     HostStatRec *hst = pStatus.getHostStatus(cur_host->hostname.c_str());
-    host_stat        = (hst) ? hst->status : TSHostStatus::TS_HOST_STATUS_UP;
+    host_stat        = effective_host_status(hst);
     // if the config ignore_self_detect is set to true and the host is down due to SELF_DETECT reason
     // ignore the down status and mark it as available
     if (ignore_self_detect && (hst && hst->status == TS_HOST_STATUS_DOWN)) {
@@ -174,11 +174,11 @@ NextHopRoundRobin::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, time_
       }
     }
     NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] parentUp: %s, hostname: %s, host status: %s", sm_id, parentUp ? "true" : "false",
-           cur_host->hostname.c_str(), HostStatusNames[host_stat]);
+           cur_host->hostname.c_str(), host_status_name(host_stat));
 
     // The selected host is available or retryable, return the search result.
     if (parentUp == true && host_stat != TS_HOST_STATUS_DOWN) {
-      NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] status for %s: %s", sm_id, cur_host->hostname.c_str(), HostStatusNames[host_stat]);
+      NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] status for %s: %s", sm_id, cur_host->hostname.c_str(), host_status_name(host_stat));
       result->result      = ParentResultType::SPECIFIED;
       result->hostname    = cur_host->hostname.c_str();
       result->port        = cur_host->getPort(scheme);
