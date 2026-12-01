@@ -3611,8 +3611,9 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
     wrongly. Deferring can also change the URL a write goes under, when a plugin rewrites the URL
     after the miss: a deferred miss writes under the URL saved at the miss, while a miss that does
     not defer takes its lock under the URL as it is when the lock is issued, after the origin DNS
-    hook when a lookup follows the miss, and a transform's write under the URL as it is once the
-    response arrives.
+    hook when a lookup follows the miss. A transform writes under that lock, unless it also caches
+    the untransformed copy and so opens its own lock once the response arrives, under the URL as
+    it is then.
  */
 static bool
 leg_memo_key(HttpTransact::State *s, CryptoHash &hash)
