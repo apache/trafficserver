@@ -100,7 +100,6 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
 
         self._cachekey: cachekey.CacheKeySection | None = None  # the collected CACHEKEY section; None until one is visited
         self._program_has_cachekey: bool = False  # the rule has a CACHEKEY section, so every section must respect it
-        self._cachekey_comments: list[str] = []  # top-level comments right above CACHEKEY, which move with it
 
     def _sandbox_check(self, ctx, check_fn) -> bool:
         """Run a sandbox check, trapping any denial error into the error collector.
@@ -806,20 +805,11 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
                     seen_sections = True
                     self.visit(item.section())
                     if idx < len(program_items) - 1 and len(self.output) > start_length:
-                        next_items = program_items[idx + 1 :]
-                        if any(
-                            next_item.section() and not self._is_cachekey_section(next_item.section()) for next_item in next_items
-                        ):
+                        if any(next_item.section() for next_item in program_items[idx + 1 :]):
                             self.emit_separator()
                 elif item.commentLine() and self.preserve_comments:
-                    comment_text = item.commentLine().COMMENT().getText()
-                    if self._precedes_cachekey(program_items[idx + 1 :]):
-                        self._cachekey_comments.append(comment_text)
-                    else:
-                        self.output.append(comment_text)
+                    self.output.append(item.commentLine().COMMENT().getText())
             self._flush_condition()
-            if self._cachekey is not None:
-                self._emit_cachekey()
             return self.get_final_output()
 
     def visitSection(self, ctx) -> None:
@@ -1022,7 +1012,7 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
                     # Only reachable via parser error recovery, which already reported the error.
                     return
 
-    # CACHEKEY: collected while visiting, emitted at the end of the output.
+    # CACHEKEY: collected while visiting, emitted in place.
 
     def _visit_cachekey_section(self, ctx: hrw4uParser.SectionContext) -> None:
         if self._cachekey is not None:
@@ -1036,6 +1026,8 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
         for error in self._cachekey.conflicts():
             with self.trap(error.statement.source or ctx):
                 raise error
+
+        self.output.extend(self._cachekey.render())
 
     def _visit_cachekey_items(self, items: Sequence[hrw4uParser.SectionBodyContext | hrw4uParser.BlockItemContext]) -> None:
         """Visit the items of the section body or an arm's block.
@@ -1147,14 +1139,6 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
             name = value.paramRef().IDENT().getText()
             raise SymbolResolutionError(f"${name}", f"procedure parameter '${name}' must be quoted here: write \"${name}\"")
 
-    @classmethod
-    def _precedes_cachekey(cls, items: Sequence[hrw4uParser.ProgramItemContext]) -> bool:
-        """True if the first item that isn't a comment is the CACHEKEY section."""
-        for item in items:
-            if not item.commentLine():
-                return bool(item.section()) and cls._is_cachekey_section(item.section())
-        return False
-
     @staticmethod
     def _is_cachekey_section(section_ctx: hrw4uParser.SectionContext) -> bool:
         return section_ctx.name is not None and section_ctx.name.text == SectionType.CACHEKEY
@@ -1185,16 +1169,6 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
             raise SymbolResolutionError("CACHEKEY", "run-plugin cachekey.so conflicts with CACHEKEY")
         if func is None and name and cachekey.names_reserved_header(name):
             raise SymbolResolutionError(name, cachekey.RESERVED_HEADER_ERROR)
-
-    def _emit_cachekey(self) -> None:
-        """Append the compiled CACHEKEY section, and the comments above it, after a blank line.
-
-        REMAP_PSEUDO_HOOK rules run in file order, and the key must be set after every REMAP rule.
-        Other hooks keep their own rule lists, so the end of the output is always late enough.
-        """
-        if self.output and self.output[-1] != "":
-            self.emit_separator()
-        self.output.extend([*self._cachekey_comments, *self._cachekey.render()])
 
     def visitVariables(self, ctx) -> None:
         with self.debug_context("visitVariables"):

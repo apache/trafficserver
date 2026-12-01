@@ -1,0 +1,6 @@
+cond %{REMAP_PSEUDO_HOOK} [AND]
+    run-plugin "cachekey.so" "--key-type=cache_key,parent_selection_url" "--include-headers=X-Region"
+
+# The key has the client's X-Region; the origin gets this one.
+cond %{REMAP_PSEUDO_HOOK} [AND]
+    set-header X-Region "us"
