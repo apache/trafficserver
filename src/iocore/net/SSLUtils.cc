@@ -2505,9 +2505,29 @@ SSLContextLeafKeyAlgorithm(SSL_CTX *ctx)
   return algorithm != nullptr && OBJ_obj2txt(name, sizeof(name), algorithm.get(), 0) > 0 ? name : std::string{};
 }
 
+SSLCertContextType
+TLSCertificateContextType([[maybe_unused]] X509 *cert)
+{
+#ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
+  std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> public_key(X509_get_pubkey(cert), &EVP_PKEY_free);
+
+  if (public_key != nullptr) {
+    switch (EVP_PKEY_id(public_key.get())) {
+    case EVP_PKEY_EC:
+      return SSLCertContextType::EC;
+    case EVP_PKEY_RSA:
+      return SSLCertContextType::RSA;
+    default:
+      break;
+    }
+  }
+#endif
+  return SSLCertContextType::GENERIC;
+}
+
 SSL_CTX *
 SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigParams *sslMultiCertSettings, const char *cert_path,
-                       const char *key_path, std::optional<size_t> cert_index)
+                       const char *key_path, SSLCertContextType ctx_type, std::optional<size_t> cert_index)
 {
   SSLMultiCertConfigLoader                       loader(params);
   std::vector<X509 *>                            cert_list;
@@ -2537,62 +2557,85 @@ SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigPa
 
   std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(nullptr, &SSL_CTX_free);
 
-  std::vector<SSLLoadingContext> ctxs = loader.init_server_ssl_ctx(data, sslMultiCertSettings);
-  for (auto const &loaderctx : ctxs) {
-    ctx.reset(loaderctx.ctx);
+  // Where each certificate of the line has a context of its own, the new certificate goes into the one of the certificate it
+  // replaces, which also holds that certificate's chain. Without a type, it goes into the last.
+  std::vector<SSLLoadingContext> ctxs   = loader.init_server_ssl_ctx(data, sslMultiCertSettings);
+  size_t                         chosen = ctxs.empty() ? 0 : ctxs.size() - 1;
+  if (ctx_type != SSLCertContextType::GENERIC) {
+    auto const found = std::find_if(ctxs.begin(), ctxs.end(), [ctx_type](auto const &c) { return c.ctx_type == ctx_type; });
 
-    if (ctx && cert_path) {
-      // An update of a name served by one certificate has to keep the key algorithm of the line's certificate at the name's
-      // position.
-      bool const   must_keep_algorithm = cert_index.has_value();
-      KeyAlgorithm replaced_algorithm{nullptr, &ASN1_OBJECT_free};
-
-      if (must_keep_algorithm) {
-        replaced_algorithm = leaf_key_algorithm(ctx.get());
+    if (found != ctxs.end()) {
+      chosen = static_cast<size_t>(found - ctxs.begin());
+    } else if (!cert_index.has_value() || ctxs.size() != 1) {
+      // The line's context of that type did not load, and the others hold other certificates. A name served by one certificate
+      // has only that certificate's context, which may be of another type after a secret rotation; the caller compares the key
+      // algorithms.
+      SSLError("SSLCreateServerContext(): the line has no loaded certificate of the type being replaced");
+      for (auto const &c : ctxs) {
+        SSL_CTX_free(c.ctx);
       }
+      return nullptr;
+    }
+  }
+  for (size_t i = 0; i < ctxs.size(); i++) {
+    if (i == chosen) {
+      ctx.reset(ctxs[i].ctx);
+    } else {
+      SSL_CTX_free(ctxs[i].ctx);
+    }
+  }
 
-      if (must_keep_algorithm && replaced_algorithm == nullptr) {
-        SSLError("SSLCreateServerContext(): cannot read the key algorithm of the certificate the name is served by");
+  if (ctx && cert_path) {
+    // An update of a name served by one certificate has to keep the key algorithm of the line's certificate at the name's
+    // position.
+    bool const   must_keep_algorithm = cert_index.has_value();
+    KeyAlgorithm replaced_algorithm{nullptr, &ASN1_OBJECT_free};
+
+    if (must_keep_algorithm) {
+      replaced_algorithm = leaf_key_algorithm(ctx.get());
+    }
+
+    if (must_keep_algorithm && replaced_algorithm == nullptr) {
+      SSLError("SSLCreateServerContext(): cannot read the key algorithm of the certificate the name is served by");
+      ctx = nullptr;
+    } else if (!SSL_CTX_use_certificate_file(ctx.get(), cert_path, SSL_FILETYPE_PEM)) {
+      SSLError("SSLCreateServerContext(): failed to load server certificate file: %s",
+               (!cert_path || cert_path[0] == '\0') ? "[empty file]" : cert_path);
+      ctx = nullptr;
+    } else if (auto const new_algorithm = leaf_key_algorithm(ctx.get());
+               must_keep_algorithm && (new_algorithm == nullptr || OBJ_cmp(new_algorithm.get(), replaced_algorithm.get()) != 0)) {
+      SSLError("SSLCreateServerContext(): the certificate in %s has a %s key, but the line's certificate for the name has a %s "
+               "key, and an update has to keep the key algorithm",
+               cert_path, key_algorithm_name(new_algorithm.get()).c_str(), key_algorithm_name(replaced_algorithm.get()).c_str());
+      ctx = nullptr;
+    } else if (!key_path || key_path[0] == '\0') {
+      key_path = cert_path;
+    }
+    if (ctx) {
+      if (!SSL_CTX_use_PrivateKey_file(ctx.get(), key_path, SSL_FILETYPE_PEM)) {
+        SSLError("SSLCreateServerContext(): failed to load server private key: %s",
+                 (!key_path || key_path[0] == '\0') ? "[empty file]" : key_path);
         ctx = nullptr;
-      } else if (!SSL_CTX_use_certificate_file(ctx.get(), cert_path, SSL_FILETYPE_PEM)) {
-        SSLError("SSLCreateServerContext(): failed to load server certificate file: %s",
+      } else if (!SSL_CTX_check_private_key(ctx.get())) {
+        SSLError("SSLCreateServerContext(): server private key: %s does not match server certificate: %s",
+                 (!key_path || key_path[0] == '\0') ? "[empty file]" : key_path,
                  (!cert_path || cert_path[0] == '\0') ? "[empty file]" : cert_path);
         ctx = nullptr;
-      } else if (auto const new_algorithm = leaf_key_algorithm(ctx.get());
-                 must_keep_algorithm && (new_algorithm == nullptr || OBJ_cmp(new_algorithm.get(), replaced_algorithm.get()) != 0)) {
-        SSLError("SSLCreateServerContext(): the certificate in %s has a %s key, but the line's certificate for the name has a %s "
-                 "key, and an update has to keep the key algorithm",
-                 cert_path, key_algorithm_name(new_algorithm.get()).c_str(), key_algorithm_name(replaced_algorithm.get()).c_str());
-        ctx = nullptr;
-      } else if (!key_path || key_path[0] == '\0') {
-        key_path = cert_path;
       }
-      if (ctx) {
-        if (!SSL_CTX_use_PrivateKey_file(ctx.get(), key_path, SSL_FILETYPE_PEM)) {
-          SSLError("SSLCreateServerContext(): failed to load server private key: %s",
-                   (!key_path || key_path[0] == '\0') ? "[empty file]" : key_path);
-          ctx = nullptr;
-        } else if (!SSL_CTX_check_private_key(ctx.get())) {
-          SSLError("SSLCreateServerContext(): server private key: %s does not match server certificate: %s",
-                   (!key_path || key_path[0] == '\0') ? "[empty file]" : key_path,
-                   (!cert_path || cert_path[0] == '\0') ? "[empty file]" : cert_path);
-          ctx = nullptr;
-        }
-      }
-      // Stapling was set up for the line's certificates; the replaced one must not keep its response, and the new one
-      // gets its own.
-      if (ctx && SSLConfigParams::ssl_ocsp_enabled) {
-        // The certificate just loaded is the context's current one; its chain is the one the context holds for it.
-        X509 *cert            = SSL_CTX_get0_certificate(ctx.get());
-        STACK_OF(X509) *chain = nullptr;
+    }
+    // Stapling was set up for the line's certificates; the replaced one must not keep its response, and the new one
+    // gets its own.
+    if (ctx && SSLConfigParams::ssl_ocsp_enabled) {
+      // The certificate just loaded is the context's current one; its chain is the one the context holds for it.
+      X509 *cert            = SSL_CTX_get0_certificate(ctx.get());
+      STACK_OF(X509) *chain = nullptr;
 
-        if (SSL_CTX_get0_chain_certs(ctx.get(), &chain) != 1) {
-          chain = nullptr;
-        }
-        ssl_stapling_remove_replaced_certs(ctx.get());
-        if (!ssl_stapling_init_cert(ctx.get(), cert, chain, cert_path, nullptr)) {
-          Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", cert_path);
-        }
+      if (SSL_CTX_get0_chain_certs(ctx.get(), &chain) != 1) {
+        chain = nullptr;
+      }
+      ssl_stapling_remove_replaced_certs(ctx.get());
+      if (!ssl_stapling_init_cert(ctx.get(), cert, chain, cert_path, nullptr)) {
+        Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", cert_path);
       }
     }
   }
@@ -3227,22 +3270,10 @@ SSLMultiCertConfigLoader::load_certs_and_cross_reference_names(
     }
 
     if (certType != nullptr) {
+      *certType = TLSCertificateContextType(cert);
 #ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
-      std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> public_key(X509_get_pubkey(cert), &EVP_PKEY_free);
-      int                                                 pkey_id = EVP_PKEY_id(public_key.get());
-
-      switch (pkey_id) {
-      case EVP_PKEY_EC:
-        *certType = SSLCertContextType::EC;
-        break;
-      case EVP_PKEY_RSA:
-        *certType = SSLCertContextType::RSA;
-        break;
-      default:
-        ink_assert(false);
-      }
-#else
-      *certType = SSLCertContextType::GENERIC;
+      // Each certificate's context is chosen by RSA or EC; other key types are not supported here.
+      ink_assert(*certType != SSLCertContextType::GENERIC);
 #endif
       data.cert_type_list.push_back(*certType);
     }

@@ -9117,8 +9117,9 @@ TSSslServerCertUpdate(const char *cert_path, const char *key_path)
 
     Dbg(dbg_ctl_ssl_cert_update, "Updating from %s with common name %.*s", cert_path, static_cast<int>(common_name_str.size()),
         common_name_str.data());
-    // Update context to use cert
-    cc = lookup->find(common_name_str);
+    // Update the context of the certificate's key type, where a line has one per certificate.
+    SSLCertContextType const new_type = TLSCertificateContextType(cert.get());
+    cc                                = lookup->find(common_name_str, new_type);
     if (cc == nullptr) {
       return TS_ERROR;
     }
@@ -9127,8 +9128,21 @@ TSSslServerCertUpdate(const char *cert_path, const char *key_path)
     // restoring the context the rotation superseded.
     auto const [expected_ctx, cert_index] = cc->getCtxAndCertIndex();
     if (expected_ctx) {
-      test_ctx =
-        shared_SSL_CTX(SSLCreateServerContext(config, cc->userconfig.get(), cert_path, key_path, cert_index), SSLReleaseContext);
+      // The certificate the context serves tells which certificate is replaced. That matters for the context of a name only one
+      // certificate of the line has, which is typed by no key type, and for an entry a secret rotation left serving another key
+      // type than the one it is filed under.
+      SSLCertContextType const replaced_type = TLSCertificateContextType(SSL_CTX_get0_certificate(expected_ctx.get()));
+
+      // The lookup falls back to the RSA contexts when the line has none of the new certificate's type. A certificate must not
+      // replace one of another type, or the entry would hold a certificate of another type than the one it is filed under.
+      if (cc->ctx_type != SSLCertContextType::GENERIC && replaced_type != new_type) {
+        SSLError("Failed to update server cert %s: the entry for %s has no certificate of the update's key type", cert_path,
+                 common_name_str.c_str());
+        return TS_ERROR;
+      }
+
+      test_ctx = shared_SSL_CTX(
+        SSLCreateServerContext(config, cc->userconfig.get(), cert_path, key_path, replaced_type, cert_index), SSLReleaseContext);
       if (!test_ctx) {
         return TS_ERROR;
       }
