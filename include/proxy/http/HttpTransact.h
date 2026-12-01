@@ -715,9 +715,9 @@ public:
     /// Only a redirect leg reads it.
     std::optional<CryptoHash> uncacheable_memo_first_leg_key;
 
-    /// The URL a deferred miss takes its late write lock under: the one the lock would have used
-    /// had it been taken before the origin was contacted. Saved when a miss defers and kept until a
-    /// redirect starts a new leg; only a write under uncacheable_memo_late_lock uses it.
+    /// The URL a deferred miss takes its late write lock under: the one a lock taken at the miss
+    /// would have used. Saved when a miss defers and kept until a redirect starts a new leg; only a
+    /// write under uncacheable_memo_late_lock uses it.
     URL uncacheable_memo_write_url;
 
     /// Set when this leg's deferred miss issues its late write lock, whether or not it gets it, and

@@ -3568,8 +3568,8 @@ HttpTransact::handle_deferred_cache_write_complete(State *s)
   handle_no_cache_operation_on_forward_server_response(s);
 }
 
-/** The URL this leg's cache write would use now, chosen as HttpSM::do_cache_prepare_action()
-    chooses it for a write lock taken before the origin is contacted.
+/** The URL this leg's cache write would use now, chosen by the same branches as
+    HttpSM::do_cache_prepare_action().
 
     A followed redirect looks up the target and writes under the target when it takes a write lock
     of its own, so on a redirect leg the URL is the target's.
@@ -3608,9 +3608,10 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
 /** This leg's memo key as its miss looked it up, or as it is now for a leg that saved none: one
     that had no miss, or whose transaction turned the setting on after its miss. That key may come
     from a URL a plugin has since rewritten, which can make a later miss defer or not defer
-    wrongly. Deferring changes the URL a write goes under only when a plugin rewrites the URL after
-    the miss, at the origin DNS hook or before a transform's write: a deferred miss writes under
-    the URL saved at the miss, a lock taken without deferring under the URL as it is by then.
+    wrongly. Deferring can also change the URL a write goes under, when a plugin rewrites the URL
+    after the miss: a deferred miss writes under the URL saved at the miss, while a miss that does
+    not defer takes its lock under the URL as it is when the lock is issued, after the origin DNS
+    hook when a lookup follows the miss, and opens a transform's write once the response arrives.
  */
 static bool
 leg_memo_key(HttpTransact::State *s, CryptoHash &hash)
@@ -3630,8 +3631,8 @@ leg_memo_key(HttpTransact::State *s, CryptoHash &hash)
     leg that replayed a request body is the exception: replaying it clears redirect_in_process,
     so that leg's answer is noted or forgotten under its own key only. The first leg's key is kept
     before the reset clears it, and only once: the redirect_in_process test stops a later hop's
-    key from being kept when the first leg kept none, unless a body replay has cleared it, and the
-    uncacheable_memo_first_leg_key test stops it from replacing the kept key after a body
+    key from being kept when the first leg kept none, unless a body replay has cleared that flag,
+    and the uncacheable_memo_first_leg_key test stops it from replacing the kept key after a body
     replay. The reset runs with the setting off too, since a plugin may have turned it off after
     the first leg's miss.
  */
