@@ -3249,7 +3249,11 @@ Http2ConnectionState::_get_configured_receive_session_window_size() const
     return this->_get_configured_initial_window_size();
   case Http2FlowControlPolicy::LARGE_SESSION_AND_STATIC_STREAM:
   case Http2FlowControlPolicy::LARGE_SESSION_AND_DYNAMIC_STREAM:
-    return this->_get_configured_initial_window_size() * this->_get_configured_max_concurrent_streams();
+    // The connection flow-control window must not exceed HTTP2_MAX_WINDOW_SIZE.
+    // Multiply in a wider type to avoid overflow before applying that limit.
+    uint64_t const session_window = static_cast<uint64_t>(this->_get_configured_initial_window_size()) *
+                                    this->_get_configured_max_concurrent_streams();
+    return static_cast<uint32_t>(std::min(session_window, static_cast<uint64_t>(HTTP2_MAX_WINDOW_SIZE)));
   }
 
   // This is unreachable, but adding a return here quiets a compiler warning.
