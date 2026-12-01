@@ -134,11 +134,11 @@ struct HostStatRec {
   /** Parse the serialized form produced by the stream insertion operator.
    *
    * Only the operational statuses, UP and DOWN, are accepted. Each reason must be present exactly once.
-   * A DOWN record must have at least one reason that is down.
+   * A DOWN record must have at least one reason that is down, and an UP record must have none.
    *
    * @param text Status value of one host_records.yaml entry.
    * @param error Set to the cause when @a text is rejected, otherwise unmodified.
-   * @return The complete record, or an empty optional if any part of @a text is malformed.
+   * @return Empty if any part of @a text is malformed, so a record is never partially restored.
    */
   static std::optional<HostStatRec> parse(std::string_view text, std::string &error);
 
@@ -271,7 +271,8 @@ struct HostStatus {
    * @param name Host name or IP address of the parent, as parent selection looks it up.
    * @param status Must be UP or DOWN. Any other value is logged and ignored, leaving existing state untouched.
    * @param down_time Seconds until the host is eligible to be marked up again, 0 for indefinitely.
-   * @param reason Bitwise OR of @c Reason values the update applies to.
+   * @param reason Bitwise OR of @c Reason values the update applies to. Unknown bits are ignored, and MANUAL applies if
+   * no known reason is given.
    */
   void setHostStatus(const std::string_view name, const TSHostStatus status, const unsigned int down_time,
                      const unsigned int reason);

@@ -287,10 +287,8 @@ SCENARIO("Testing NextHopConsistentHash class (all firstcalls), using policy 'co
 
 SCENARIO("Testing NextHopConsistentHash with hosts that are neither up nor down", "[NextHopConsistentHash]")
 {
-  // We need this to build a HdrHeap object in build_request();
-  // No thread setup, forbid use of thread local allocators.
+  // build_request() allocates a HdrHeap, and without thread setup it cannot use the thread local allocators.
   cmd_disable_pfreelist = true;
-  // Get all of the HTTP WKS items populated.
   http_init();
 
   GIVEN("Loading the consistent-hash-tests.yaml config for 'consistent_hash' tests.")
