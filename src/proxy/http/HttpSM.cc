@@ -1973,8 +1973,11 @@ HttpSM::state_http_server_open(int event, void *data)
 
     if (this->plugin_tunnel_type == HttpPluginTunnel_t::NONE) {
       SMDbg(dbg_ctl_http_connect, "setting handler for connection handshake timeout %" PRId64, this->get_server_connect_timeout());
-      // Just want to get a write-ready event so we know that the connection handshake is complete.
-      // The buffer we create will be handed over to the eventually created server session
+      // Wait for the connection handshake to complete. Write readiness reports it for a plain
+      // connection. For a TLS origin, the zero-byte read lets incoming handshake data drive the
+      // handshake, and signals VC_EVENT_READ_COMPLETE when it completes; on a plain connection it
+      // does nothing. The buffer we create will be handed over to the eventually created server session.
+      _netvc->do_io_read(this, 0, _netvc_read_buffer);
       _netvc->do_io_write(this, 1, _netvc_reader);
       _netvc->set_inactivity_timeout(this->get_server_connect_timeout());
 
@@ -2029,6 +2032,10 @@ HttpSM::state_http_server_open(int event, void *data)
     // mutually exclusive. Timestamps were recorded in real-time by
     // sslClientHandShakeEvent(); we copy them into milestones here.
     SMDbg(dbg_ctl_http_ss, "Connection handshake complete");
+    // Either side can report the completed handshake. Stop both so the other side's report cannot
+    // reach this handler again; the server session sets up its own reads and writes.
+    _netvc->do_io_read(nullptr, 0, nullptr);
+    _netvc->do_io_write(nullptr, 0, nullptr);
     if (auto tbs = _netvc->get_service<TLSBasicSupport>()) {
       milestones[TS_MILESTONE_SERVER_TLS_HANDSHAKE_START] = tbs->get_tls_handshake_begin_time();
       milestones[TS_MILESTONE_SERVER_TLS_HANDSHAKE_END]   = tbs->get_tls_handshake_end_time();
@@ -2057,6 +2064,7 @@ HttpSM::state_http_server_open(int event, void *data)
         t_state.set_connect_fail(_netvc->lerrno);
       }
       this->server_connection_provided_cert = _netvc->provided_cert();
+      _netvc->do_io_read(nullptr, 0, nullptr);
       _netvc->do_io_write(nullptr, 0, nullptr);
       _netvc->do_io_close();
       _netvc = nullptr;
