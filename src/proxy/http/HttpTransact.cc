@@ -3608,7 +3608,7 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
 /** This leg's memo key as its miss looked it up, or as it is now for a leg that saved none: one
     that had no miss, or whose transaction turned the setting on after its miss. That key may come
     from a URL a plugin has since rewritten, which can make a later miss defer or not defer
-    wrongly but never changes the key a response is stored under.
+    wrongly but never changes the URL the cache write lock is taken under.
  */
 static bool
 leg_memo_key(HttpTransact::State *s, CryptoHash &hash)
@@ -3623,13 +3623,15 @@ leg_memo_key(HttpTransact::State *s, CryptoHash &hash)
 /** Start a redirect leg: keep the first leg's memo key, then forget this leg's key and late write
     lock.
 
-    The redirect leg's answer is the first leg's answer too, so it is noted under both keys: the
-    first leg's next miss decides on its own write lock under the key kept here. A leg that
-    replayed a request body is the exception: replaying it clears redirect_in_process, so that
-    leg's answer is noted under its own key only. The first leg's key is kept before the reset
-    clears it, and only once; the second check is defensive, since after a body replay
-    redirect_in_process alone cannot tell a later hop from the first. The reset runs with the
-    setting off too, since a plugin may have turned it off after the first leg's miss.
+    The redirect leg's answer is the first leg's answer too, so it is noted or forgotten under
+    both keys: the first leg's next miss decides on its own write lock under the key kept here. A
+    leg that replayed a request body is the exception: replaying it clears redirect_in_process,
+    so that leg's answer is noted or forgotten under its own key only. The first leg's key is kept
+    before the reset clears it, and only once: the redirect_in_process test stops a later hop's
+    key from being kept when the first leg kept none, and the uncacheable_memo_first_leg_key test
+    stops it from replacing the kept key after a body replay has cleared redirect_in_process. The
+    reset runs with the setting off too, since a plugin may have turned it off after the first
+    leg's miss.
  */
 void
 HttpTransact::start_uncacheable_memo_leg(State *s)
