@@ -1497,7 +1497,10 @@ uds-group
    This setting is not a destination host or address policy. Use outbound rules in
    :file:`ip_allow.yaml` to control which destination IP addresses may be used for ``CONNECT``
    tunnels. The default :file:`ip_allow.yaml` denies ``CONNECT`` tunnels to unspecified,
-   loopback, private, link-local, and IPv4-mapped IPv6 destination ranges.
+   loopback, private, link-local, and IPv4-mapped IPv6 destination ranges. It also denies
+   inbound ``CONNECT`` requests from clients other than ``127.0.0.1`` and ``::1``; see
+   :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>` to accept
+   ``CONNECT`` from a client network.
 
 
 .. ts:cv:: CONFIG proxy.config.http.forward_connect_method INT 0
