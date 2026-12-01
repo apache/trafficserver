@@ -26,13 +26,17 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <unistd.h>
+#include <yaml-cpp/yaml.h>
 
 namespace
 {
@@ -321,4 +325,186 @@ TEST_CASE("Only an explicit down status makes a host ineligible", "[HostStatus]"
   }
   rec.status = TS_HOST_STATUS_DOWN;
   CHECK(effective_host_status(&rec) == TS_HOST_STATUS_DOWN);
+}
+
+TEST_CASE("A save replaces the whole file", "[HostStatus]")
+{
+  StoreFile   store{std::string(1 << 20, '#')};
+  HostStatus &hs = HostStatus::instance();
+
+  hs.setHostStatus("save-down.test", TS_HOST_STATUS_DOWN, 0, Reason::MANUAL);
+  REQUIRE(hs.saveToFile(store.path()));
+  CHECK_FALSE(std::filesystem::exists(store.path() + ".tmp"));
+
+  bool       found   = false;
+  auto const records = YAML::LoadFile(store.path());
+  for (auto const &entry : records["statuses"]) {
+    std::string error;
+    auto const  rec = HostStatRec::parse(entry["status"].as<std::string>(), error);
+
+    CAPTURE(error);
+    REQUIRE(rec.has_value());
+    if (entry["hostname"].as<std::string>() == "save-down.test") {
+      found = true;
+      CHECK(rec->status == TS_HOST_STATUS_DOWN);
+      CHECK(rec->reasons == Reason::MANUAL);
+    }
+  }
+  CHECK(found);
+}
+
+TEST_CASE("A failed save preserves the existing file", "[HostStatus]")
+{
+  std::string const original{"statuses:\n  []\n"};
+  StoreFile         store{original};
+  StoreFile         blocker{""};
+  HostStatus       &hs = HostStatus::instance();
+
+  SECTION("the temporary file cannot be opened")
+  {
+    std::string const tmp_path = store.path() + ".tmp";
+
+    REQUIRE(std::filesystem::create_directory(tmp_path));
+    CHECK_FALSE(hs.saveToFile(store.path()));
+    std::filesystem::remove(tmp_path);
+
+    std::ifstream in{store.path()};
+    CHECK(std::string(std::istreambuf_iterator<char>{in}, {}) == original);
+  }
+  SECTION("the temporary file cannot be renamed")
+  {
+    std::filesystem::remove(blocker.path());
+    REQUIRE(std::filesystem::create_directory(blocker.path()));
+    CHECK_FALSE(hs.saveToFile(blocker.path()));
+    CHECK(std::filesystem::is_directory(blocker.path()));
+    CHECK_FALSE(std::filesystem::exists(blocker.path() + ".tmp"));
+  }
+}
+
+TEST_CASE("Concurrent saves never expose a partial file", "[HostStatus]")
+{
+  constexpr int HOSTS = 200;
+  constexpr int SAVES = 25;
+
+  HostStatus &hs = HostStatus::instance();
+  for (int i = 0; i < HOSTS; ++i) {
+    hs.setHostStatus("concurrent-" + std::to_string(i) + ".test", TS_HOST_STATUS_UP, 0, Reason::MANUAL);
+  }
+
+  StoreFile store{""};
+  REQUIRE(hs.saveToFile(store.path()));
+  auto const expected = YAML::LoadFile(store.path())["statuses"].size();
+
+  std::atomic<int>         active{2};
+  std::atomic<int>         failures{0};
+  std::vector<std::thread> writers;
+  for (int t = 0; t < 2; ++t) {
+    writers.emplace_back([&, t] {
+      for (int i = 0; i < SAVES; ++i) {
+        // Status changes vary the length of the file.
+        hs.setHostStatus("concurrent-" + std::to_string(t) + ".test", i % 2 ? TS_HOST_STATUS_UP : TS_HOST_STATUS_DOWN, 0,
+                         Reason::MANUAL);
+        if (!hs.saveToFile(store.path())) {
+          ++failures;
+        }
+      }
+      --active;
+    });
+  }
+
+  // Assertions wait until the writers are joined, as a failure would otherwise destroy joinable threads.
+  int bad_reads = 0;
+  do {
+    try {
+      auto const  records = YAML::LoadFile(store.path());
+      std::string error;
+
+      if (records["statuses"].size() != expected) {
+        ++bad_reads;
+      }
+      for (auto const &entry : records["statuses"]) {
+        if (!HostStatRec::parse(entry["status"].as<std::string>(), error)) {
+          ++bad_reads;
+        }
+      }
+    } catch (std::exception const &) {
+      ++bad_reads;
+    }
+  } while (0 < active);
+
+  for (auto &writer : writers) {
+    writer.join();
+  }
+  CHECK(failures == 0);
+  CHECK(bad_reads == 0);
+  CHECK(YAML::LoadFile(store.path())["statuses"].size() == expected);
+}
+
+TEST_CASE("Saves are coalesced while one is outstanding", "[HostStatus]")
+{
+  StoreFile   store{""};
+  HostStatus &hs = HostStatus::instance();
+
+  REQUIRE(hs.markSaveNeeded());
+  CHECK_FALSE(hs.markSaveNeeded());
+  hs.setHostStatus("coalesced.test", TS_HOST_STATUS_DOWN, 0, Reason::MANUAL);
+  CHECK_FALSE(hs.markSaveNeeded());
+
+  CHECK_FALSE(hs.savePending(store.path()));
+  bool found = false;
+  for (auto const &entry : YAML::LoadFile(store.path())["statuses"]) {
+    found = found || entry["hostname"].as<std::string>() == "coalesced.test";
+  }
+  CHECK(found);
+
+  CHECK(hs.markSaveNeeded());
+  CHECK_FALSE(hs.savePending(store.path()));
+}
+
+TEST_CASE("Coalesced saves include every change", "[HostStatus]")
+{
+  constexpr int CHANGES = 200;
+
+  StoreFile   store{""};
+  HostStatus &hs = HostStatus::instance();
+
+  // Stands in for the event system: each queued entry is one scheduled call to savePending().
+  std::atomic<int>  queued{0};
+  std::atomic<int>  overlaps{0};
+  std::atomic<bool> done{false};
+  std::thread       changer([&] {
+    for (int i = 0; i < CHANGES; ++i) {
+      hs.setHostStatus("coalesce-" + std::to_string(i) + ".test", TS_HOST_STATUS_DOWN, 0, Reason::MANUAL);
+      if (hs.markSaveNeeded() && 1 < ++queued) {
+        ++overlaps;
+      }
+    }
+    done = true;
+  });
+
+  while (!done || 0 < queued) {
+    if (0 < queued) {
+      --queued;
+      if (hs.savePending(store.path()) && 1 < ++queued) {
+        ++overlaps;
+      }
+    } else {
+      std::this_thread::yield();
+    }
+  }
+  changer.join();
+
+  CHECK(overlaps == 0);
+  int saved = 0;
+  for (auto const &entry : YAML::LoadFile(store.path())["statuses"]) {
+    std::string error;
+
+    if (entry["hostname"].as<std::string>().starts_with("coalesce-")) {
+      auto const rec = HostStatRec::parse(entry["status"].as<std::string>(), error);
+      if (rec && rec->status == TS_HOST_STATUS_DOWN) {
+        ++saved;
+      }
+    }
+  }
+  CHECK(saved == CHANGES);
 }
