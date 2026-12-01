@@ -36,8 +36,10 @@
 #include "tscore/Layout.h"
 #include "tsutil/Bravo.h"
 
+#include <atomic>
 #include <ctime>
 #include <iterator>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -274,6 +276,15 @@ struct HostStatus {
 
   void loadFromFile(const std::string &path);
 
+  /** @param path Its directory must be writable, as it also holds the temporary file. */
+  bool saveToFile(const std::string &path);
+
+  /** @return Whether the caller must schedule savePending(). Otherwise the outstanding save covers this change. */
+  bool markSaveNeeded();
+
+  /** @return Whether a change arrived too late to be included, in which case the caller must schedule another call. */
+  bool savePending(const std::string &path);
+
   void         loadRecord(std::string_view name, HostStatRec &h);
   HostStatRec *getHostStatus(const std::string_view name);
   void         getAllHostStatuses(std::vector<HostStatuses> &hosts);
@@ -293,4 +304,12 @@ private:
   std::unordered_map<std::string, HostStatRec *> hosts_statuses;
 
   ts::bravo::shared_mutex host_status_rwlock;
+
+  // Held for the whole of a save, including file I/O, so it must never be acquired with host_status_rwlock held.
+  std::mutex save_mutex;
+
+  // Set by a change, and cleared just before a save takes its snapshot.
+  std::atomic<bool> save_dirty{false};
+  // Set from when a save is scheduled until it has finished.
+  std::atomic<bool> save_scheduled{false};
 };
