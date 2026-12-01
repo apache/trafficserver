@@ -443,8 +443,8 @@ A special section `VARS` is used to declare variables. There is no equivalent in
 transactions on the same client connection (session).
 
 The `CACHEKEY` section sets the cache key and the parent selection URL. It has
-no hook of its own: the compiler emits it on ``REMAP_PSEUDO_HOOK`` at the end of
-the output, so it runs after every `REMAP` rule. See :ref:`hrw4u-cache-keys`.
+no hook of its own: the compiler emits it on ``REMAP_PSEUDO_HOOK`` where it's
+written, so it sees the `REMAP` rules above it. See :ref:`hrw4u-cache-keys`.
 
 Variables and State Slots
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -832,8 +832,8 @@ compiler makes sure only one runs per request:
 
 - A rule has at most one `CACHEKEY` section, with at most one chain and no
   nested ``if``.
-- `REMAP` can't use ``break`` when the rule has a `CACHEKEY` section: it
-  would skip the key.
+- A `REMAP` section above `CACHEKEY` can't use ``break``: it would skip the
+  key. One below it can.
 - A hand-written ``run-plugin("cachekey.so", ...)`` can't be combined with
   `CACHEKEY`.
 - ``cache.url.*`` and ``cache.key.*`` fail to compile outside `CACHEKEY`.
@@ -846,13 +846,24 @@ The compiler sees only the hrw4u file, so it can't catch another
 in :file:`plugin.config`. Don't add either: ATS also logs an error for every
 request.
 
-Because `CACHEKEY` runs after `REMAP`, make request changes in `REMAP`. The key
-and its conditions see headers and cookies as `REMAP` left them. URL conditions
-are the exception: ``inbound.url.*`` reads the URL the client sent, while the
-key starts from the URL `REMAP` left. After `REMAP` rewrites ``/legacy/*`` to
-``/v2/*``, a `CACHEKEY` branch on ``/v2/`` never matches; test ``/legacy/``. To
-key on a computed value that other rules also need, set it into an ``@`` header
-in `REMAP` and add that header with ``cache.key.headers.add()``.
+`CACHEKEY` sees the `REMAP` rules above it and not the ones below:
+header_rewrite runs the rules of a hook in file order. Place `CACHEKEY` first
+to key on the request before any `REMAP` rule. A `REMAP` below can then
+rewrite a header the key reads: the key keeps the client's value, and the
+origin gets the rewritten one. Place `CACHEKEY` after a `REMAP` to key on what
+that `REMAP` computes.
+
+The key and its conditions see headers and cookies as the `REMAP` rules above
+left them. URL conditions are the exception: ``inbound.url.*`` reads the URL
+the client sent, while the key starts from the URL those rules left. After a
+`REMAP` above rewrites ``/legacy/*`` to ``/v2/*``, a `CACHEKEY` branch on
+``/v2/`` never matches; test ``/legacy/``. To key on a computed value that
+other rules also need, set it into an ``@`` header in a `REMAP` above and add
+that header with ``cache.key.headers.add()``.
+
+Rules from outside the hrw4u file that run earlier on ``REMAP_PSEUDO_HOOK``,
+such as a ``header_rewrite.so`` instance listed before this one on the remap
+rule, run before `CACHEKEY` wherever it sits.
 
 To skip the cache entirely, call ``cache.bypass()`` in `REMAP`. It compiles to
 ``set-config "proxy.config.http.cache.http" 0``::

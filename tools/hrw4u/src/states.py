@@ -36,7 +36,7 @@ class SectionType(str, Enum):
     TXN_START = intern_section("TXN_START")
     TXN_CLOSE = intern_section("TXN_CLOSE")
     VARS = intern_section("VARS")
-    # Not an ATS hook: the compiler emits it as REMAP rules, after every REMAP rule set.
+    # Not an ATS hook: the compiler emits it as REMAP rules where it's written, so it sees the REMAP rules above it.
     CACHEKEY = intern_section("CACHEKEY")
 
     @property
@@ -66,14 +66,14 @@ class SectionType(str, Enum):
     @property
     def hook_note(self) -> str:
         """Appended where the LSP shows the hook, for a section with no hook of its own."""
-        return "" if self.has_own_hook else f", after every {self.emits_as.value} rule"
+        return "" if self.has_own_hook else f"; sees the {self.emits_as.value} rules above it"
 
     @property
     def lsp_description(self) -> str:
         if self == SectionType.VARS:
             return "This section declares variables that can be used throughout the configuration."
         if self == SectionType.CACHEKEY:
-            return "This section sets the cache key and parent selection URL, as `run-plugin cachekey.so` after every `REMAP` rule."
+            return "This section sets the cache key and parent selection URL, as `run-plugin cachekey.so` where it's written: it sees the `REMAP` rules above it."
         return f"This section processes requests/responses at the `{self.hook_name}` hook point in ATS."
 
     @classmethod

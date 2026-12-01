@@ -173,9 +173,9 @@ resolved from the directory containing the rule file.
 ### Cache keys
 
 A `CACHEKEY` section sets the cache key and the parent selection URL from the
-same statements. It compiles to `run-plugin "cachekey.so"` after every
-`REMAP` rule, and holds only `cache.url.*` and `cache.key.*` statements, and
-procedures made of them:
+same statements. It compiles to `run-plugin "cachekey.so"` where it's
+written, so it sees the `REMAP` rules above it. It holds only `cache.url.*`
+and `cache.key.*` statements, and procedures made of them:
 
 ```
 CACHEKEY {
