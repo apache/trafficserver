@@ -3277,7 +3277,8 @@ TSReturnCode TSHostStatusGet(const char *hostname, const size_t hostname_len, TS
 
 /*
  * Sets the status of hostname in status, down_time, and reason.
- * The reason is a logical-or combination of the reasons in TSHostStatusReason.
+ * The reason is a logical-or combination of the reasons in TSHostStatusReason. Other bits are ignored, and
+ * TS_HOST_STATUS_MANUAL applies if no known reason is given.
  * The status must be TS_HOST_STATUS_UP or TS_HOST_STATUS_DOWN. Any other value is logged and ignored.
  */
 void TSHostStatusSet(const char *hostname, const size_t hostname_len, TSHostStatus status, const unsigned int down_time,
