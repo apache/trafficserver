@@ -606,7 +606,8 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
       this->read.triggered = 0;
       this->_readSignalError(nh, err);
     } else if (ret == SSL_HANDSHAKE_WANT_READ || ret == SSL_HANDSHAKE_WANT_ACCEPT) {
-      if (SSLConfigParams::ssl_handshake_timeout_in > 0) {
+      // The limit is for handshakes with clients. An outbound handshake is left to the timeouts of the code that opened it.
+      if (SSLConfigParams::ssl_handshake_timeout_in > 0 && this->get_context() == NET_VCONNECTION_IN) {
         double handshake_time = (static_cast<double>(ink_get_hrtime() - this->get_tls_handshake_begin_time()) / 1000000000);
         Dbg(dbg_ctl_ssl, "ssl handshake for vc %p, took %.3f seconds, configured handshake_timer: %d", this, handshake_time,
             SSLConfigParams::ssl_handshake_timeout_in);
