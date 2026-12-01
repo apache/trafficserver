@@ -122,6 +122,10 @@ NetVConnection::has_proxy_protocol(IOBufferReader *reader, int max_header_size)
 bool
 NetVConnection::has_proxy_protocol(char *buffer, int64_t *bytes_r)
 {
+  if (*bytes_r <= 0) {
+    return false;
+  }
+
   swoc::TextView tv;
   tv.assign(buffer, *bytes_r);
 

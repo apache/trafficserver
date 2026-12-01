@@ -353,6 +353,8 @@ SSLNetVConnection::read_raw_data()
     }
   }
 
+  // A read that returned no data, such as EAGAIN after a deferred accept timed out, must not use up the
+  // PROXY header check: the header is in the first bytes that do arrive.
   if (!this->haveCheckedProxyProtocol && r > 0) {
     // The PROXY Protocol, by spec, is designed to require only the first TCP packet of bytes
     // because it is under typical MTU. So we only need to perform the following inspection on the
