@@ -48,7 +48,7 @@ const std::string STATUS_KEY{"status"};
 
 struct HostCmdInfo {
   TSHostStatus             type{TSHostStatus::TS_HOST_STATUS_INIT};
-  unsigned int             reasonType{0};
+  unsigned int             reasonType{Reason::MANUAL};
   std::vector<std::string> hosts;
   int                      time{0};
 };
@@ -70,7 +70,7 @@ split(std::string_view text, char delimiter)
   return parts;
 }
 
-// Succeeds only once all of content has reached stable storage. On failure errno holds the cause.
+// Succeeds only once all of content has reached stable storage. On failure errno holds the first error.
 bool
 write_and_sync(std::string const &path, std::string_view content)
 {
@@ -82,8 +82,12 @@ write_and_sync(std::string const &path, std::string_view content)
 
   bool ok = true;
   while (ok && !content.empty()) {
-    if (auto const n = write(fd, content.data(), content.size()); 0 <= n) {
+    if (auto const n = write(fd, content.data(), content.size()); 0 < n) {
       content.remove_prefix(n);
+    } else if (n == 0) {
+      // No error is reported for a lack of progress, and retrying could block every later save.
+      errno = EIO;
+      ok    = false;
     } else if (errno != EINTR) {
       ok = false;
     }
@@ -92,7 +96,6 @@ write_and_sync(std::string const &path, std::string_view content)
 
   int const saved_errno = errno;
   if (close(fd) != 0) {
-    // Keep the first failure, as it is the cause.
     if (ok) {
       return false;
     }
@@ -225,6 +228,10 @@ HostStatRec::parse(std::string_view text, std::string &error)
   if (rec.status == TSHostStatus::TS_HOST_STATUS_DOWN && rec.reasons == 0) {
     return fail("down without a reason in", text);
   }
+  // A leftover reason would stop the host from being marked up again after it is next marked down.
+  if (rec.status == TSHostStatus::TS_HOST_STATUS_UP && rec.reasons != 0) {
+    return fail("up with a down reason in", text);
+  }
 
   return rec;
 }
@@ -323,12 +330,19 @@ HostStatus::loadRecord(std::string_view name, HostStatRec &h)
 }
 
 void
-HostStatus::setHostStatus(const std::string_view name, TSHostStatus status, const unsigned int down_time, const unsigned int reason)
+HostStatus::setHostStatus(const std::string_view name, TSHostStatus status, const unsigned int down_time,
+                          const unsigned int requested_reason)
 {
   if (status != TSHostStatus::TS_HOST_STATUS_UP && status != TSHostStatus::TS_HOST_STATUS_DOWN) {
     Warning("Ignoring unsupported status %d (%s) for host %.*s", static_cast<int>(status), host_status_name(status),
             static_cast<int>(name.size()), name.data());
     return;
+  }
+
+  // A down without a known reason would ignore its down time, and the loader rejects its record.
+  unsigned int reason = requested_reason & Reason::ALL;
+  if (reason == 0) {
+    reason = Reason::MANUAL;
   }
 
   // update / insert status.
@@ -473,14 +487,14 @@ HostStatus::getHostStatus(const std::string_view name)
   }
 
   // if the host was marked down and it's down_time has elapsed, mark it up.
+  // Clearing reasons only through setHostStatus() keeps stale values from being written back. These checks do not hold
+  // the lock, so a reason that another thread renews after its check can still be cleared.
   if (lookup && _status->status == TSHostStatus::TS_HOST_STATUS_DOWN) {
-    unsigned int reasons = _status->reasons;
     if ((_status->reasons & Reason::ACTIVE) && _status->active_down_time > 0) {
       if (down_time_elapsed(now, _status->active_marked_down, _status->active_down_time)) {
         Dbg(dbg_ctl_host_statuses, "name: %.*s, now: %ld, down_time: %d, marked_down: %ld, reason: %s", int(name.size()),
             name.data(), now, _status->active_down_time, _status->active_marked_down, Reason::ACTIVE_REASON);
         setHostStatus(name, TSHostStatus::TS_HOST_STATUS_UP, 0, Reason::ACTIVE);
-        reasons ^= Reason::ACTIVE;
       }
     }
     if ((_status->reasons & Reason::LOCAL) && _status->local_down_time > 0) {
@@ -488,7 +502,6 @@ HostStatus::getHostStatus(const std::string_view name)
         Dbg(dbg_ctl_host_statuses, "name: %.*s, now: %ld, down_time: %d, marked_down: %ld, reason: %s", int(name.size()),
             name.data(), now, _status->local_down_time, _status->local_marked_down, Reason::LOCAL_REASON);
         setHostStatus(name, TSHostStatus::TS_HOST_STATUS_UP, 0, Reason::LOCAL);
-        reasons ^= Reason::LOCAL;
       }
     }
     if ((_status->reasons & Reason::MANUAL) && _status->manual_down_time > 0) {
@@ -496,10 +509,8 @@ HostStatus::getHostStatus(const std::string_view name)
         Dbg(dbg_ctl_host_statuses, "name: %.*s, now: %ld, down_time: %d, marked_down: %ld, reason: %s", int(name.size()),
             name.data(), now, _status->manual_down_time, _status->manual_marked_down, Reason::MANUAL_REASON);
         setHostStatus(name, TSHostStatus::TS_HOST_STATUS_UP, 0, Reason::MANUAL);
-        reasons ^= Reason::MANUAL;
       }
     }
-    _status->reasons = reasons;
   }
 
   return _status;
@@ -700,7 +711,6 @@ HostStatus::savePending(const std::string &path)
   return save_dirty && !save_scheduled.exchange(true);
 }
 
-// method to write host status records to the persistent store.
 void
 HostStatusSync::sync_task()
 {

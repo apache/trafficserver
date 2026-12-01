@@ -43,7 +43,6 @@ namespace
 const std::string VALID_UP{"HOST_STATUS_UP,ACTIVE:UP:0:0,LOCAL:UP:0:0,MANUAL:UP:0:0,SELF_DETECT:UP:0"};
 const std::string VALID_DOWN{"HOST_STATUS_DOWN,ACTIVE:DOWN:101:11,LOCAL:DOWN:102:12,MANUAL:DOWN:103:13,SELF_DETECT:DOWN:104"};
 
-// A host status file that is removed when the test case ends.
 class StoreFile
 {
 public:
@@ -188,6 +187,64 @@ TEST_CASE("HostStatRec requires a reason for a down status", "[HostStatus]")
   }
 }
 
+TEST_CASE("HostStatRec rejects an up status with a down reason", "[HostStatus]")
+{
+  auto const  reason = GENERATE(Reason::ACTIVE, Reason::LOCAL, Reason::MANUAL, Reason::SELF_DETECT);
+  HostStatRec original;
+  std::string error;
+
+  original.status  = TS_HOST_STATUS_UP;
+  original.reasons = reason;
+
+  auto const text = serialize(original);
+
+  CAPTURE(text);
+  CHECK_FALSE(HostStatRec::parse(text, error).has_value());
+  CHECK(error.starts_with("up with a down reason"));
+}
+
+TEST_CASE("A down reason loaded with an up status does not keep a recovered host down", "[HostStatus]")
+{
+  StoreFile   store{"statuses:\n"
+                    "  - hostname: load-up-reason.test\n"
+                    "    status: HOST_STATUS_UP,ACTIVE:UP:0:0,LOCAL:UP:0:0,MANUAL:DOWN:0:0,SELF_DETECT:UP:0\n"};
+  HostStatus &hs = HostStatus::instance();
+
+  hs.loadFromFile(store.path());
+  CHECK(hs.getHostStatus("load-up-reason.test") == nullptr);
+
+  hs.setHostStatus("load-up-reason.test", TS_HOST_STATUS_DOWN, 0, Reason::ACTIVE);
+  hs.setHostStatus("load-up-reason.test", TS_HOST_STATUS_UP, 0, Reason::ACTIVE);
+
+  auto *rec = hs.getHostStatus("load-up-reason.test");
+  REQUIRE(rec != nullptr);
+  CHECK(rec->status == TS_HOST_STATUS_UP);
+  CHECK(rec->reasons == 0);
+}
+
+TEST_CASE("Only expired reasons are cleared by a lookup", "[HostStatus]")
+{
+  StoreFile   store{"statuses:\n"
+                    "  - hostname: expire-all.test\n"
+                    "    status: HOST_STATUS_DOWN,ACTIVE:DOWN:101:11,LOCAL:DOWN:102:12,MANUAL:DOWN:103:13,SELF_DETECT:UP:0\n"
+                    "  - hostname: expire-some.test\n"
+                    "    status: HOST_STATUS_DOWN,ACTIVE:DOWN:101:11,LOCAL:DOWN:102:12,MANUAL:DOWN:103:0,SELF_DETECT:UP:0\n"};
+  HostStatus &hs = HostStatus::instance();
+
+  hs.loadFromFile(store.path());
+
+  auto *all = hs.getHostStatus("expire-all.test");
+  REQUIRE(all != nullptr);
+  CHECK(all->status == TS_HOST_STATUS_UP);
+  CHECK(all->reasons == 0);
+
+  // A down time of 0 never expires.
+  auto *some = hs.getHostStatus("expire-some.test");
+  REQUIRE(some != nullptr);
+  CHECK(some->status == TS_HOST_STATUS_DOWN);
+  CHECK(some->reasons == Reason::MANUAL);
+}
+
 TEST_CASE("A lookup does not expire a reason marked down at the largest time", "[HostStatus]")
 {
   auto const  max = std::to_string(std::numeric_limits<time_t>::max());
@@ -280,7 +337,6 @@ TEST_CASE("A malformed entry does not affect other entries", "[HostStatus]")
     CHECK(hs.getHostStatus(name) == nullptr);
   }
 
-  // A skipped host can still be managed.
   hs.setHostStatus("load-empty.test", TS_HOST_STATUS_DOWN, 0, Reason::MANUAL);
   auto *skipped = hs.getHostStatus("load-empty.test");
   REQUIRE(skipped != nullptr);
@@ -312,6 +368,37 @@ TEST_CASE("Unsupported statuses cannot be set", "[HostStatus]")
 
   hs.setHostStatus("set-known.test", bad, 10, Reason::ALL);
   CHECK(serialize(*rec) == before);
+}
+
+TEST_CASE("An update without a known reason applies to the manual reason", "[HostStatus]")
+{
+  HostStatus  &hs        = HostStatus::instance();
+  unsigned int requested = GENERATE(0u, 0x10u);
+  std::string  host      = "no-reason-" + std::to_string(requested) + ".test";
+
+  hs.setHostStatus(host, TS_HOST_STATUS_DOWN, 0, requested);
+  auto *rec = hs.getHostStatus(host);
+  REQUIRE(rec != nullptr);
+  CHECK(rec->status == TS_HOST_STATUS_DOWN);
+  CHECK(rec->reasons == Reason::MANUAL);
+
+  std::string error;
+  auto const  restored = HostStatRec::parse(serialize(*rec), error);
+  CAPTURE(error);
+  REQUIRE(restored.has_value());
+  CHECK(restored->status == TS_HOST_STATUS_DOWN);
+
+  hs.setHostStatus(host, TS_HOST_STATUS_UP, 0, requested);
+  CHECK(rec->status == TS_HOST_STATUS_UP);
+  CHECK(rec->reasons == 0);
+
+  std::string const active = "no-reason-active-" + std::to_string(requested) + ".test";
+  hs.setHostStatus(active, TS_HOST_STATUS_DOWN, 0, Reason::ACTIVE);
+  hs.setHostStatus(active, TS_HOST_STATUS_UP, 0, requested);
+  rec = hs.getHostStatus(active);
+  REQUIRE(rec != nullptr);
+  CHECK(rec->status == TS_HOST_STATUS_DOWN);
+  CHECK(rec->reasons == Reason::ACTIVE);
 }
 
 TEST_CASE("Only an explicit down status makes a host ineligible", "[HostStatus]")

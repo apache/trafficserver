@@ -268,7 +268,8 @@ struct HostStatus {
    * @param name Host name or IP address of the parent, as parent selection looks it up.
    * @param status Must be UP or DOWN. Any other value is logged and ignored, leaving existing state untouched.
    * @param down_time Seconds until the host is eligible to be marked up again, 0 for indefinitely.
-   * @param reason Bitwise OR of @c Reason values the update applies to.
+   * @param reason Bitwise OR of @c Reason values the update applies to. Unknown bits are ignored, and MANUAL applies if
+   * no known reason is given.
    */
   void setHostStatus(const std::string_view name, const TSHostStatus status, const unsigned int down_time,
                      const unsigned int reason);
