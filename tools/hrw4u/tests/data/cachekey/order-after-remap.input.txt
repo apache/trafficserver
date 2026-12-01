@@ -2,10 +2,6 @@ REMAP {
     inbound.req.X-Region = "us";
 }
 
-SEND_RESPONSE {
-    inbound.resp.X-B = "1";
-}
-
 CACHEKEY {
     cache.key.headers.add("X-Region");
 }

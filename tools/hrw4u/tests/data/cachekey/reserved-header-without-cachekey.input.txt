@@ -1,0 +1,3 @@
+REMAP {
+    inbound.req.@Hrw4u-Header-X-User-Id = "1";
+}

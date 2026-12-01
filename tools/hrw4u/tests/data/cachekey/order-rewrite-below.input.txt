@@ -1,8 +1,0 @@
-CACHEKEY {
-    cache.key.headers.add("X-Region");
-}
-
-# The key has the client's X-Region; the origin gets this one.
-REMAP {
-    inbound.req.X-Region = "us";
-}
