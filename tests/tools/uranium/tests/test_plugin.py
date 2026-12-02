@@ -28,6 +28,7 @@ import os
 import subprocess
 import sys
 
+from tools.uranium import plugin as uranium_plugin
 from tools.uranium.plugin import (
     RUNTIME_CACHE_NAME,
     _mark_manual_tests,
@@ -281,6 +282,38 @@ def test_procedural_sandbox_retention_policy(
     assert sandbox.exists() is is_retained
 
 
+def _port_item(runtime: UraniumRuntime) -> SimpleNamespace:
+    """Return a procedural item whose config carries @a runtime, as get_runtime() leaves it.
+
+    :param runtime: Session runtime the hook finds on the pytest config.
+    """
+
+    config = SimpleNamespace(getoption=lambda name: False)
+    setattr(config, RUNTIME_CACHE_NAME, runtime)
+    return SimpleNamespace(
+        config=config,
+        nodeid="uranium_tests/example/test_example.py::test_example",
+        get_closest_marker=lambda name: pytest.mark.uranium_procedural.mark if name == "uranium_procedural" else None,
+    )
+
+
+def _send_report(item: SimpleNamespace, phase: str, outcome: str) -> pytest.TestReport:
+    """Send one phase's report through the plugin's makereport hook and return it.
+
+    :param item: Item from _port_item().
+    :param phase: setup, call, or teardown.
+    :param outcome: passed, failed, or skipped.
+    """
+
+    report = pytest.TestReport(item.nodeid, ("test_example.py", 0, "test_example"), {}, outcome, None, phase)
+    hook = pytest_runtest_makereport(item, SimpleNamespace(when=phase))  # type: ignore[arg-type]
+    next(hook)
+    with pytest.raises(StopIteration) as returned:
+        hook.send(report)
+    assert returned.value.value is report
+    return report
+
+
 def _run_phases(runtime: UraniumRuntime, failed_phase: str | None) -> int:
     """Allocate a port in setup and send every phase's report through the plugin's makereport hook.
 
@@ -289,21 +322,10 @@ def _run_phases(runtime: UraniumRuntime, failed_phase: str | None) -> int:
     :return: The port the test allocated.
     """
 
-    config = SimpleNamespace(getoption=lambda name: False)
-    setattr(config, RUNTIME_CACHE_NAME, runtime)
-    item = SimpleNamespace(
-        config=config,
-        nodeid="uranium_tests/example/test_example.py::test_example",
-        get_closest_marker=lambda name: pytest.mark.uranium_procedural.mark if name == "uranium_procedural" else None,
-    )
+    item = _port_item(runtime)
     port = runtime.allocate_port()
     for phase in ("setup", "call", "teardown"):
-        report = SimpleNamespace(when=phase, failed=phase == failed_phase)
-        hook = pytest_runtest_makereport(item, SimpleNamespace(when=phase))  # type: ignore[arg-type]
-        next(hook)
-        with pytest.raises(StopIteration) as returned:
-            hook.send(report)
-        assert returned.value.value is report
+        _send_report(item, phase, "failed" if phase == failed_phase else "passed")
     return port
 
 
@@ -357,6 +379,156 @@ def test_failed_test_keeps_its_ports_for_the_session(port_runtime: UraniumRuntim
     assert _reserved_ports(tmp_path) == {failed_port}
     (tmp_path / PORT_COUNTER_NAME).write_text(str(failed_port - 1))
     assert port_runtime.allocate_port() == passed_port
+
+
+def test_ports_settle_when_sandbox_cleanup_raises(
+    port_runtime: UraniumRuntime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Return a passed test's ports even when sandbox cleanup raises, so the next test cannot carry them.
+
+    :param port_runtime: Runtime with a fresh port counter.
+    :param tmp_path: Session sandbox root.
+    :param monkeypatch: Make sandbox cleanup raise.
+    """
+
+    item = _port_item(port_runtime)
+    cleanup = uranium_plugin._update_sandbox_retention
+
+    def fail_cleanup(cleaned: Any, report: pytest.TestReport) -> None:
+        """Raise the way a broken sandbox cleanup would, for this test's item only.
+
+        The outer session runs the same plugin, so its own items keep the real cleanup.
+
+        :param cleaned: Item whose sandbox is being settled.
+        :param report: Report for the item's current phase.
+        """
+
+        if cleaned is not item:
+            cleanup(cleaned, report)
+            return
+        raise OSError(errno.EIO, "sandbox cleanup failed")
+
+    monkeypatch.setattr(uranium_plugin, "_update_sandbox_retention", fail_cleanup)
+    port = port_runtime.allocate_port()
+    for phase in ("setup", "call", "teardown"):
+        with pytest.raises(OSError, match="sandbox cleanup failed"):
+            _send_report(item, phase, "passed")
+    assert port not in _reserved_ports(tmp_path)
+    assert port_runtime.keep_ports() == []
+
+
+PORT_OUTCOME_TESTS = """
+import pytest
+
+from tools.uranium.plugin import RUNTIME_CACHE_NAME
+
+
+@pytest.fixture
+def port(request):
+    allocated = getattr(request.config, RUNTIME_CACHE_NAME).allocate_port()
+    with open(request.config.getoption("sandbox") + "/allocated", "a") as allocated_ports:
+        allocated_ports.write(f"{request.node.name} {allocated}\\n")
+    return allocated
+
+
+@pytest.fixture
+def broken(port):
+    raise RuntimeError("setup failed")
+
+
+def test_pass(port):
+    pass
+
+
+def test_skip(port):
+    pytest.skip("skipped")
+
+
+@pytest.mark.xfail(reason="expected")
+def test_xfail(port):
+    assert False
+
+
+@pytest.mark.xfail(reason="expected")
+def test_xpass(port):
+    pass
+
+
+@pytest.mark.xfail(reason="expected", strict=True)
+def test_strict_xpass(port):
+    pass
+
+
+def test_fail(port):
+    assert False
+
+
+def test_failed_setup(broken):
+    pass
+"""
+
+PORT_OUTCOME_CONFTEST = """
+from pathlib import Path
+
+from tools.uranium.plugin import RUNTIME_CACHE_NAME
+from tools.uranium.runtime import TestRuntime
+
+
+def pytest_configure(config):
+    root = Path(config.getoption("sandbox"))
+    setattr(config, RUNTIME_CACHE_NAME, TestRuntime(root, root, root, root, root, {}, {}))
+"""
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_real_outcomes_decide_which_ports_are_kept(tmp_path: Path, workers: int) -> None:
+    """Keep the ports of failures, errors, xfails and strict xpasses; return those of passes, skips and xpasses.
+
+    :param tmp_path: Directory holding the inner test session and its sandbox.
+    :param workers: Number of xdist workers, or zero for one process.
+    """
+
+    directory = tmp_path / "tests"
+    directory.mkdir()
+    (directory / "conftest.py").write_text(PORT_OUTCOME_CONFTEST)
+    (directory / "test_outcomes.py").write_text(PORT_OUTCOME_TESTS)
+    sandbox = tmp_path / "sandbox"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "tools.uranium.plugin",
+            "--import-mode=importlib",
+            "-p",
+            "no:cacheprovider",
+            "--sandbox",
+            str(sandbox),
+            "-n",
+            str(workers),
+            "-rA",
+            str(directory),
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[3])},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert "1 passed, 1 skipped, 1 xfailed, 1 xpassed" in output, output
+    assert "2 failed" in output and "1 error" in output, output
+    allocated = dict(line.split() for line in (sandbox / "allocated").read_text().splitlines())
+    kept = {"test_xfail", "test_strict_xpass", "test_fail", "test_failed_setup"}
+    assert set(allocated) == kept | {"test_pass", "test_skip", "test_xpass"}
+    assert _reserved_ports(sandbox) == {int(allocated[name]) for name in kept}
+    summary = output.split("Uranium ports kept by failed and xfailed tests", 1)[1]
+    for name in kept:
+        assert f"test_outcomes.py::{name}: {allocated[name]}" in summary, output
+    for name in allocated.keys() - kept:
+        assert f"::{name}:" not in summary, output
 
 
 def _shard_membership(monkeypatch: pytest.MonkeyPatch, nodeids: list[str], shard_count: int) -> dict[str, int]:

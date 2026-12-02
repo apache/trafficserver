@@ -51,6 +51,9 @@ class MarkableItem(Protocol):
 
 # pytest.Config attribute caching the TestRuntime that get_runtime() builds.
 RUNTIME_CACHE_NAME = "_uranium_test_runtime"
+# Teardown-report user property naming the ports a failed test kept.
+KEPT_PORTS_PROPERTY = "uranium_kept_ports"
+KEPT_PORTS_PLUGIN_NAME = "uranium-kept-ports"
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -82,6 +85,7 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "uranium_sandbox_collision: Uranium test whose sandbox name is not unique")
     if getattr(config.option, "numprocesses", None) and getattr(config.option, "dist", None) == "load":
         config.option.dist = "loadgroup"
+    config.pluginmanager.register(KeptPortsReport(), KEPT_PORTS_PLUGIN_NAME)
 
 
 def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> pytest.File | None:
@@ -199,25 +203,75 @@ def pytest_runtest_makereport(
 ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
     """Discard successful Uranium sandboxes and settle the test's ports after fixture teardown.
 
-    A test that passed every phase returns its ports to the pool. A test that
-    failed any phase keeps them for the rest of the session: replays stop their
-    processes in the call phase and procedural tests in teardown, and a failed
-    stop can leave a process holding a port.
-
     :param item: Pytest item whose phase just completed.
     :param call: Result information for the completed pytest phase.
     """
 
     report = yield
-    _update_sandbox_retention(item, report)
-    if report.failed:
-        setattr(item, "_uranium_ports_failed", True)
-    if report.when == "teardown" and (runtime := getattr(item.config, RUNTIME_CACHE_NAME, None)) is not None:
-        if getattr(item, "_uranium_ports_failed", False):
-            runtime.keep_ports()
-        else:
-            runtime.release_ports()
+    try:
+        _update_sandbox_retention(item, report)
+    finally:
+        _settle_ports(item, report)
     return report
+
+
+def _settle_ports(item: pytest.Item, report: pytest.TestReport) -> None:
+    """Return a test's ports to the pool after its teardown, or keep them if the test failed.
+
+    A test with no failed phase returns its ports, and so do a skip and a
+    non-strict xpass. A test that failed any phase, or an xfail, whose body
+    raised, keeps them for the rest of the session: replays stop their
+    processes in the call phase and procedural tests in teardown, and a failed
+    stop can leave a process holding a port. The kept ports go on the teardown
+    report so the terminal summary can name them.
+
+    :param item: Pytest item whose phase just completed.
+    :param report: Report for the item's current setup, call, or teardown phase.
+    """
+
+    if report.failed or (report.skipped and hasattr(report, "wasxfail")):
+        setattr(item, "_uranium_ports_failed", True)
+    if report.when != "teardown" or (runtime := getattr(item.config, RUNTIME_CACHE_NAME, None)) is None:
+        return
+    if not getattr(item, "_uranium_ports_failed", False):
+        runtime.release_ports()
+    elif kept := runtime.keep_ports():
+        report.user_properties = [*report.user_properties, (KEPT_PORTS_PROPERTY, kept)]
+
+
+class KeptPortsReport:
+    """Collect the ports failed and xfailed tests kept and list them at the end of the session.
+
+    It runs on the xdist controller as well as without xdist, since the
+    teardown report carries the ports from the worker.
+    """
+
+    def __init__(self) -> None:
+        self.kept: list[tuple[str, list[int]]] = []
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        """Record the ports a failed or xfailed test kept.
+
+        :param report: Report for one phase of one test, from this process or an xdist worker.
+        """
+
+        if report.when != "teardown":
+            return
+        for name, value in report.user_properties:
+            if name == KEPT_PORTS_PROPERTY:
+                self.kept.append((report.nodeid, list(value)))
+
+    def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
+        """Name each failed or xfailed test whose ports stay reserved for the rest of the session.
+
+        :param terminalreporter: Terminal reporter of the controller or the only process.
+        """
+
+        if not self.kept:
+            return
+        terminalreporter.section("Uranium ports kept by failed and xfailed tests")
+        for nodeid, ports in self.kept:
+            terminalreporter.line(f"{nodeid}: {' '.join(str(port) for port in ports)}")
 
 
 def _update_sandbox_retention(item: pytest.Item, report: pytest.TestReport) -> None:

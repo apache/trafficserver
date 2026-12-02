@@ -15,7 +15,7 @@
 #  limitations under the License.
 """Unit tests for procedural Uranium service objects."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
@@ -281,8 +281,9 @@ def test_port_counter_never_reuses_held_ports(tmp_path: Path, monkeypatch: pytes
     (tmp_path / ".port-reservations").write_text("".join(f"{port}\n" for port in range(10001, 29999)))
 
     assert runtime.allocate_port() == 29999
-    with pytest.raises(RuntimeConfigError, match="Exhausted"):
+    with pytest.raises(RuntimeConfigError, match="Exhausted") as exhausted:
         runtime.allocate_port()
+    assert f"19999 are reserved by running tests and failed ones in {tmp_path / '.port-reservations'}" in str(exhausted.value)
     runtime.release_ports()
     assert runtime.allocate_port() == 29999
 
@@ -426,21 +427,14 @@ def test_port_counter_probes_tcp_by_default(tmp_path: Path, monkeypatch: pytest.
     assert attempted == [(socket.AF_INET, socket.SOCK_STREAM, 10001), (socket.AF_INET6, socket.SOCK_STREAM, 10001)]
 
 
-@pytest.mark.parametrize("error_number", [errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT, errno.EACCES])
-def test_port_probe_treats_an_unusable_ipv6_loopback_as_free(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_number: int
-) -> None:
-    """Allocate on a host without IPv6, where the IPv6 probe cannot bind at all.
+def refuse_ipv6_binds(error_number: int) -> Callable[[socket.socket, tuple[str, int]], None]:
+    """Return a bind replacement that binds nothing and fails every IPv6 bind with @a error_number.
 
-    :param tmp_path: Isolated session root.
-    :param monkeypatch: Refuse every IPv6 bind with an error that does not mean the port is in use.
-    :param error_number: Operating-system error raised by the IPv6 bind.
+    :param error_number: Operating-system error raised by each IPv6 bind.
     """
 
-    runtime = make_runtime(tmp_path)
-
     def bind(probe: socket.socket, address: tuple[str, int]) -> None:
-        """Bind nothing, and fail every IPv6 bind the way a host without IPv6 does.
+        """Bind nothing, and refuse IPv6.
 
         :param probe: Unbound socket under test.
         :param address: Requested loopback address and port.
@@ -449,8 +443,62 @@ def test_port_probe_treats_an_unusable_ipv6_loopback_as_free(
         if probe.family == socket.AF_INET6:
             raise OSError(error_number, os.strerror(error_number))
 
-    monkeypatch.setattr(socket.socket, "bind", bind)
+    return bind
+
+
+@pytest.mark.parametrize("error_number", [errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT], ids=["EADDRNOTAVAIL", "EAFNOSUPPORT"])
+def test_port_probe_treats_a_host_without_ipv6_loopback_as_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_number: int
+) -> None:
+    """Allocate on a host whose ::1 bind fails the way it does when the host has no IPv6.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Fail every IPv6 bind the way a host without IPv6 does.
+    :param error_number: Operating-system error raised by the IPv6 bind.
+    """
+
+    runtime = make_runtime(tmp_path)
+    monkeypatch.setattr(socket.socket, "bind", refuse_ipv6_binds(error_number))
     assert runtime.allocate_port(*MICRODNS_SOCKET_TYPES) == 10001
+
+
+def test_port_probe_treats_a_host_that_cannot_create_ipv6_sockets_as_free(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Allocate on a host booted without IPv6, where socket(AF_INET6) itself fails.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Refuse to create IPv6 sockets and bind nothing on IPv4.
+    """
+
+    runtime = make_runtime(tmp_path)
+    real_socket = socket.socket
+
+    def create(family: int = socket.AF_INET, socket_type: int = socket.SOCK_STREAM, *args: Any) -> socket.socket:
+        """Fail IPv6 sockets with EAFNOSUPPORT, as a kernel without IPv6 does.
+
+        :param family: Address family.
+        :param socket_type: Socket kind.
+        """
+
+        if family == socket.AF_INET6:
+            raise OSError(errno.EAFNOSUPPORT, os.strerror(errno.EAFNOSUPPORT))
+        return real_socket(family, socket_type, *args)
+
+    monkeypatch.setattr(real_socket, "bind", lambda *_args: None)
+    monkeypatch.setattr(socket, "socket", create)
+    assert runtime.allocate_port(*MICRODNS_SOCKET_TYPES) == 10001
+
+
+def test_port_probe_reports_other_ipv6_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Raise an IPv6 probe error that does not mean the host lacks IPv6, as the IPv4 probe does.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Refuse every IPv6 bind with EACCES.
+    """
+
+    runtime = make_runtime(tmp_path)
+    monkeypatch.setattr(socket.socket, "bind", refuse_ipv6_binds(errno.EACCES))
+    with pytest.raises(RuntimeConfigError, match=r"UDP port probe for \[::1\]:10001 failed"):
+        runtime.allocate_port(*MICRODNS_SOCKET_TYPES)
 
 
 @pytest.mark.parametrize("socket_type", [socket.SOCK_STREAM, socket.SOCK_DGRAM], ids=["tcp", "udp"])
@@ -476,7 +524,11 @@ def held_only_on_ipv6(socket_type: int) -> Iterator[int]:
     """
 
     for port in range(20001, 20101):
-        with socket.socket(socket.AF_INET6, socket_type) as holder:
+        try:
+            holder = socket.socket(socket.AF_INET6, socket_type)
+        except OSError as error:
+            pytest.skip(f"No IPv6 sockets: {error}")
+        with holder:
             try:
                 holder.bind(("::1", port))
             except OSError as error:
