@@ -289,11 +289,7 @@ public:
         completion and inline I/O error. A Processor that defines its own
         sentinels MUST use other values.
 
-  @note @p _x is substituted without parentheses. Parenthesize an argument
-        that contains an operator binding more loosely than @c <<, for
-        example @c MAKE_ACTION_RESULT((c ? 3 : 4)).
-
   @par Thread Safety
   Thread-safe.
 */
-#define MAKE_ACTION_RESULT(_x) (Action *)(((uintptr_t)((_x << 1) + 1)))
+#define MAKE_ACTION_RESULT(_x) (reinterpret_cast<Action *>(static_cast<uintptr_t>(((_x) << 1) + 1)))
