@@ -98,6 +98,10 @@ if(BUILD_TESTING)
   add_executable(test_WatchdogPolicy unit_tests/test_WatchdogPolicy.cc)
   target_link_libraries(test_WatchdogPolicy ts::inkevent configmanager Catch2::Catch2WithMain)
   add_catch2_test(NAME test_WatchdogPolicy COMMAND test_WatchdogPolicy)
+
+  add_executable(test_ScheduleAfterShutdown unit_tests/test_ScheduleAfterShutdown.cc)
+  target_link_libraries(test_ScheduleAfterShutdown ts::inkevent configmanager Catch2::Catch2WithMain)
+  add_catch2_test(NAME test_ScheduleAfterShutdown COMMAND test_ScheduleAfterShutdown)
 endif()
 
 clang_tidy_check(inkevent)
