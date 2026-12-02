@@ -19,6 +19,7 @@
 function read_response()
   if ts.server_response.header['X-Ignore-Query'] then
     ts.http.config_int_set(TS_LUA_CONFIG_HTTP_CACHE_IGNORE_QUERY, 1)
+    ts.debug('cache.ignore_query is now ' .. ts.http.config_int_get(TS_LUA_CONFIG_HTTP_CACHE_IGNORE_QUERY))
   end
   return 0
 end

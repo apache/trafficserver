@@ -717,12 +717,19 @@ public:
 
     /// The URL a deferred miss takes its late write lock under: the one a lock taken at the miss
     /// would have used. Saved when a miss defers and kept until a redirect starts a new leg; only a
-    /// write under uncacheable_memo_late_lock uses it, with uncacheable_memo_leg_key as its hash.
+    /// write under uncacheable_memo_late_lock uses it.
     URL uncacheable_memo_write_url;
+
+    /// The cache key hash of uncacheable_memo_write_url, computed when it is saved. The hash also
+    /// depends on the transaction's ignore_query and generation settings, which a plugin may change
+    /// before the response arrives, so a late write lock uses this hash rather than one computed
+    /// then. Saved and cleared with uncacheable_memo_write_url.
+    std::optional<CryptoHash> uncacheable_memo_write_hash;
 
     /// Set when this leg's deferred miss issues its late write lock, whether or not it gets it, and
     /// kept until a redirect starts a new leg, so that every write HttpSM::do_cache_prepare_action()
-    /// opens in the leg, the transform's included, uses uncacheable_memo_write_url.
+    /// opens in the leg, the transform's included, uses uncacheable_memo_write_url and
+    /// uncacheable_memo_write_hash.
     bool uncacheable_memo_late_lock = false;
 
     /// True if the response is cacheable because of negative caching configuration.

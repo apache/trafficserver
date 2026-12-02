@@ -53,7 +53,8 @@ urtest:
     remap_config:
       - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/remember_uncacheable_late_ignore_query.lua"
 
-    # The third request skips the write lock, and only the fifth is a cache hit.
+    # The third request defers its write lock. These counts are the same without the fix; the
+    # X-Which checks on the fourth and fifth requests are what tell the two apart.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.hits
         value: 1
@@ -68,6 +69,8 @@ urtest:
         contains:
           - expression: 'late write lock: the URL saved at the miss replaces'
             description: 'The third answer took its late write lock'
+          - expression: 'cache.ignore_query is now 1'
+            description: 'The Lua script turned on ignore_query before the late write lock'
 
 sessions:
 - transactions:

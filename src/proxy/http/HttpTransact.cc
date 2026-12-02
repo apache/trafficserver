@@ -3608,10 +3608,11 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
 /** This leg's memo key as its miss looked it up, or as it is now for a leg that saved none: one
     that had no miss, or whose transaction turned the setting on after its miss. That key may come
     from a URL a plugin has since rewritten, which can make a later miss defer or not defer
-    wrongly. Deferring can also change the URL a write goes under, when a plugin rewrites the URL
-    after the miss: a deferred miss writes under the URL saved at the miss, while a miss that does
-    not defer takes its lock under the URL as it is when the lock is issued, after the origin DNS
-    hook when a lookup follows the miss. A transform writes under that lock, unless it also caches
+    wrongly. Deferring can also change the key a write goes under, when a plugin rewrites the URL
+    or changes the ignore_query or generation setting after the miss: a deferred miss writes under
+    the URL and key saved when it deferred, while a miss that does not defer takes its lock under
+    them as they are when the lock is issued, after the origin DNS hook when a lookup follows the
+    miss. A transform writes under that lock, unless it also caches
     the untransformed copy and so opens its own lock once the response arrives, under the URL as
     it is then.
  */
@@ -3649,6 +3650,7 @@ HttpTransact::start_uncacheable_memo_leg(State *s)
   }
   s->uncacheable_memo_leg_key.reset();
   s->uncacheable_memo_write_url.destroy();
+  s->uncacheable_memo_write_hash.reset();
   s->uncacheable_memo_late_lock = false;
 }
 
@@ -3922,10 +3924,13 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
     // turns out to be cacheable. Concurrent misses on this key are not collapsed.
     s->cache_open_write_deferred = true;
     s->cache_info.action         = CacheAction_t::NO_ACTION;
-    // The lock is taken once the response arrives, by when a plugin may have rewritten the URL, so
-    // the URL it would use now is saved, once per leg like the memo key. A miss with no URL to
-    // save does not defer.
+    // The lock is taken once the response arrives, by when a plugin may have rewritten the URL or
+    // changed the settings its key depends on, so the URL and key it would use now are saved, once
+    // per leg like the memo key. A miss with no URL to save does not defer.
     if (!s->uncacheable_memo_write_url.valid()) {
+      CryptoHash hash;
+      uncacheable_memo_key(s, hash);
+      s->uncacheable_memo_write_hash = hash;
       s->uncacheable_memo_write_url.create(nullptr);
       s->uncacheable_memo_write_url.copy(uncacheable_memo_url(s));
     }
