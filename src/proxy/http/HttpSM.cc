@@ -335,9 +335,8 @@ HttpSM::init(bool from_early_data)
 
   _http_config_lease        = configProcessor.get_leased(HttpConfig::config_id());
   t_state.http_config_param = static_cast<HttpConfigParams *>(_http_config_lease.get());
-  // Snapshot the global remap / rewrite table.  shared_ptr keeps it alive across the txn
-  // even if reload swaps the global pointer concurrently.
-  m_remap = rewrite_table.load(std::memory_order_acquire);
+  // Acquire a lease on the global remap / rewrite table
+  m_remap = RewriteTable::load_leased();
 
   // Simply point to the global config for the time being, no need to copy this
   // entire struct if nothing is going to change it.
@@ -1346,6 +1345,11 @@ HttpSM::state_common_wait_for_transform_read(HttpTransformInfo *t_info, HttpSMHa
       c = tunnel.get_consumer(t_info->vc);
       ink_assert(c != nullptr);
     }
+    // The tunnel can complete while the cache write for the transformed copy
+    // is still open (see state_cache_open_write). On this error path the
+    // transformed copy is not stored, so cancel that open write. Otherwise its
+    // callback arrives after the error response has started.
+    pending_action = nullptr;
     vc_table.cleanup_entry(t_info->entry);
     t_info->entry = nullptr;
     // In Case 1: error due to transform write, and when the tunnel
@@ -2058,7 +2062,6 @@ HttpSM::state_read_server_response_header(int event, void *data)
 
   switch (event) {
   case VC_EVENT_EOS:
-    log_server_close_with_origin(t_state, "Server closed connection while reading response header.");
     server_entry->eos = true;
     // If we have received any bytes for this transaction do not retry
     if (server_response_hdr_bytes > 0) {
@@ -2103,6 +2106,17 @@ HttpSM::state_read_server_response_header(int event, void *data)
     t_state.hdr_info.server_response.parse_resp(&http_parser, server_txn->get_remote_reader(), &bytes_used, server_entry->eos);
 
   server_response_hdr_bytes += bytes_used;
+
+  // EOS alone does not mean the origin cut the header short: an HTTP/2 origin
+  // stream reports EOS when a bodyless response's HEADERS frame carries
+  // END_STREAM, with the complete header arriving on that same EOS. Log when
+  // the header failed to parse, or when this EOS brought no header bytes. At
+  // EOF the parser reports DONE for an empty input, both for an empty
+  // response and for an HTTP/1.1 header cut off at a line boundary, whose
+  // earlier bytes arrived on a prior read.
+  if (server_entry->eos && (state != ParseResult::DONE || bytes_used == 0)) {
+    log_server_close_with_origin(t_state, "Server closed connection while reading response header.");
+  }
 
   // Don't allow HTTP 0.9 (unparsable headers) on resued connections.
   // And don't allow empty headers from closed connections
@@ -2567,6 +2581,17 @@ HttpSM::state_cache_open_write(int event, void *data)
 {
   STATE_ENTER(state_cache_open_write, event);
 
+  // The tunnel that feeds the response transform can complete while the cache
+  // write for the transformed copy is still open. This event does not come from
+  // the cache, so the open write is still pending. Do not touch pending_action
+  // here: an assignment cancels the pending open write, its callback is then
+  // dropped, and the transaction stalls until the client times out.
+  if (event == HTTP_TUNNEL_EVENT_DONE) {
+    ink_release_assert(t_state.next_action == HttpTransact::StateMachineAction_t::CACHE_ISSUE_WRITE_TRANSFORM);
+    state_common_wait_for_transform_read(&transform_info, &HttpSM::tunnel_handler, event, data);
+    return 0;
+  }
+
   // The cache action has already delivered this callback, so drop it before any
   // thread adjustment below can assign over it. Assigning to pending_action
   // cancels whatever it holds, and canceling the cache SM's reusable captive
@@ -2652,19 +2677,6 @@ HttpSM::state_cache_open_write(int event, void *data)
     t_state.cache_info.write_lock_state  = HttpTransact::CacheWriteLock_t::READ_RETRY;
     break;
 
-  case HTTP_TUNNEL_EVENT_DONE:
-    // In the case where we have issued a cache write for the
-    //  transformed copy, the tunnel from the origin server to
-    //  the transform may complete while we are waiting for
-    //  the cache write.  If this is the case, forward the event
-    //  to the transform read state as it will know how to
-    //  handle it
-    if (t_state.next_action == HttpTransact::StateMachineAction_t::CACHE_ISSUE_WRITE_TRANSFORM) {
-      state_common_wait_for_transform_read(&transform_info, &HttpSM::tunnel_handler, event, data);
-
-      return 0;
-    }
-  // Fallthrough
   default:
     ink_release_assert(0);
   }

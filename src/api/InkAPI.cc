@@ -8921,6 +8921,34 @@ TSHttpSsnClientProtocolStackContains(TSHttpSsn ssnp, const char *tag)
   return cs->protocol_contains(std::string_view{tag});
 }
 
+TSReturnCode
+TSVConnProtocolStackGet(TSVConn vconn, int count, const char **result, int *actual)
+{
+  sdk_assert(sdk_sanity_check_iocore_structure(vconn) == TS_SUCCESS);
+  sdk_assert(count == 0 || result != nullptr);
+  auto const *vc        = reinterpret_cast<NetVConnection *>(vconn);
+  int         new_count = 0;
+  if (count > 0) {
+    auto mem  = static_cast<std::string_view *>(alloca(sizeof(std::string_view) * count));
+    new_count = vc->populate_protocol(mem, count);
+    for (int i = 0; i < new_count; ++i) {
+      result[i] = mem[i].data();
+    }
+  }
+  if (actual) {
+    *actual = new_count;
+  }
+  return TS_SUCCESS;
+}
+
+const char *
+TSVConnProtocolStackContains(TSVConn vconn, const char *tag)
+{
+  sdk_assert(sdk_sanity_check_iocore_structure(vconn) == TS_SUCCESS);
+  NetVConnection *vc = reinterpret_cast<NetVConnection *>(vconn);
+  return vc->protocol_contains(std::string_view{tag});
+}
+
 const char *
 TSHttpTxnServerProtocolStackContains(TSHttpTxn txnp, const char *tag)
 {
@@ -9374,7 +9402,8 @@ TSLogStringUnmarshal(char **buf, char *dest, int len)
   // of the alignment.
   if (int l = strlen(*buf); l < len) {
     memcpy(dest, *buf, l);
-    return {l, l};
+    // TSLogStringMarshal also wrote the terminating NUL, so the field occupies one more byte than was written to dest.
+    return {l + 1, l};
   } else {
     return {-1, -1};
   }

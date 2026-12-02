@@ -406,6 +406,9 @@ ssl_client_hello_callback(const SSL_CLIENT_HELLO *client_hello)
         return CLIENT_HELLO_RETRY;
       }
     }
+    if (SSLNetVConnection *netvc = SSLNetVCAccess(s); netvc && netvc->getSSLHandShakeRejected()) {
+      return CLIENT_HELLO_ERROR;
+    }
   } else {
     Dbg(dbg_ctl_ssl_error, "ssl_client_hello_callback call back on stale netvc");
     return CLIENT_HELLO_ERROR;
@@ -505,6 +508,8 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
         // stop the accept processing
         if (!reenabled) {
           retval = -1; // Pause
+        } else if (sslnetvc && sslnetvc->getSSLHandShakeRejected()) {
+          retval = 0; // A plugin rejected the handshake
         }
       }
     } else {
@@ -1948,6 +1953,16 @@ SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigPa
                    (!key_path || key_path[0] == '\0') ? "[empty file]" : key_path,
                    (!cert_path || cert_path[0] == '\0') ? "[empty file]" : cert_path);
           ctx = nullptr;
+        }
+      }
+      // Stapling was set up for the line's certificates; the replaced one must not keep its response, and the new one
+      // gets its own.
+      if (ctx && SSLConfigParams::ssl_ocsp_enabled) {
+        // The certificate just loaded is the context's current one.
+        X509 *cert = SSL_CTX_get0_certificate(ctx.get());
+        ssl_stapling_remove_replaced_certs(ctx.get());
+        if (!ssl_stapling_init_cert(ctx.get(), cert, cert_path, nullptr)) {
+          Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", cert_path);
         }
       }
     }

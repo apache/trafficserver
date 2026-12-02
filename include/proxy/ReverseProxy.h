@@ -43,14 +43,15 @@
 #include "proxy/http/remap/UrlMapping.h"
 #include "mgmt/config/ConfigContext.h"
 
-#include "tsutil/AtomicSharedPtr.h"
+#include "tsutil/ThreadLeasedGlobal.h"
 
 #define EMPTY_PORT_MAPPING (int32_t) ~0
 
 class url_mapping;
 struct host_hdr_info;
 
-extern AtomicSharedPtr<UrlRewrite> rewrite_table;
+// The global remap table.
+using RewriteTable = ThreadLeasedGlobal<UrlRewrite>;
 
 // API Functions
 int init_reverse_proxy();
@@ -64,7 +65,7 @@ bool urlRewriteVerify();
 
 void init_remap_volume_host_records();
 
-// Synchronously drops rewrite_table.  Call from a Continuation context
+// Synchronously drops the global remap table.  Call from a Continuation context
 // before TSSystemState::shut_down_event_system() so plugin doneInstance()
 // has this_ethread() for TSMutexLock.
 void shutdown_url_rewrite();

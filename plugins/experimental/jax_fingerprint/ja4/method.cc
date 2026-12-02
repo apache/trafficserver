@@ -40,7 +40,9 @@ on_client_hello(JAxContext *ctx, TSVConn vconn)
   if (!ch) {
     Dbg(dbg_ctl, "Could not get TSClientHello object.");
   } else {
-    TLSClientHelloSummary datasource{ja4::Datasource::Protocol::TLS, ch};
+    auto const protocol =
+      TSVConnProtocolStackContains(vconn, "quic") ? ja4::Datasource::Protocol::QUIC : ja4::Datasource::Protocol::TLS;
+    TLSClientHelloSummary datasource{protocol, ch};
 
     generate_fingerprint(fingerprint, datasource);
 

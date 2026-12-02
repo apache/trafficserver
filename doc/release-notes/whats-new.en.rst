@@ -269,6 +269,11 @@ Other configuration changes:
   periodically.
 * JSONRPC now refuses writes to records marked ``RECA_READ_ONLY`` or
   ``RECA_NO_ACCESS``.
+* Added :ts:cv:`proxy.config.stats.deferred_counters`, enabled by default. Event
+  threads now apply counter increments once per event loop turn, so a counter can
+  lag by one turn, and code that increments a counter and reads it back on the
+  same thread no longer sees its own increment immediately. Set it to ``0`` to
+  update counters directly.
 
 Metrics
 -------
@@ -373,6 +378,8 @@ Other plugin changes:
   exempt list, and a shutdown hook.
 * Cripts: cache group concepts, geo APIs on ``cripts::IP``, a refactored cache
   key / URL API, and a substantially smaller per-transaction ``Context``.
+* ``jax_fingerprint`` and ``ja4_fingerprint``: JA4 fingerprints of HTTP/3
+  connections start with ``q`` instead of ``t``.
 
 TS API
 ------
@@ -390,6 +397,9 @@ TS API
 * ``TSHttpTxnNextHopStrategySet``, ``TSHttpTxnNextHopStrategyGet`` and
   ``TSHttpTxnParentStrategyGet`` expose next hop strategy selection.
 * ``TSMutexLockGuard`` is an RAII guard for ``TSMutex``.
+* ``TSVConnProtocolStackGet`` and ``TSVConnProtocolStackContains`` get or check
+  the protocols of a net virtual connection, such as whether it is QUIC, before
+  there is a session.
 
 
 What's New in ATS v10.1
