@@ -265,9 +265,11 @@ TEST_CASE("SNIConfig reconfigure callback is invoked")
   RecSetRecordString("proxy.config.ssl.servername.filename", _XSTR(LIBINKNET_UNIT_TEST_DIR) "/sni_conf_test.yaml",
                      REC_SOURCE_EXPLICIT);
 
-  // Checked before the callback is replaced below, in one case so that test order cannot change it.
+  // Checked before the callback is replaced below, in one case so that test order cannot change it. The suite's startup
+  // also loads the SNI configuration, so only the call from this reload is counted.
+  int const calls_before_reload{startup_callback_calls};
   REQUIRE(SNIConfig::reconfigure() == 1);
-  CHECK(startup_callback_calls == 1);
+  CHECK(startup_callback_calls == calls_before_reload + 1);
 
   int  result{0};
   auto set_result{[&result]() { result = 42; }};
