@@ -5651,6 +5651,11 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
 
   HttpCacheKey key;
   generate_cache_key(&key, s_url);
+  // The key also depends on the transaction's ignore_query and generation settings, which a
+  // response hook may change, so a late lock uses the hash its miss looked up.
+  if (t_state.uncacheable_memo_late_lock && t_state.uncacheable_memo_leg_key) {
+    key.hash = *t_state.uncacheable_memo_leg_key;
+  }
 
   // A compatibility read returns an object stored under the legacy key. Passing
   // that object to a write using the canonical key turns the write into an
