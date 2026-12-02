@@ -213,6 +213,15 @@ if(BUILD_TESTING)
   endif()
 
   add_catch2_test(NAME test_tscore COMMAND $<TARGET_FILE:test_tscore>)
+
+  # Separate from test_tscore because it supplies its own main() to set up
+  # Diags and OpenSSL and to dump freelist usage after the run.
+  add_executable(test_X509HostnameValidator unit_tests/test_X509HostnameValidator.cc)
+  target_link_libraries(
+    test_X509HostnameValidator PRIVATE ts::tscore ts::tsutil libswoc::libswoc OpenSSL::Crypto OpenSSL::SSL
+                                       Catch2::Catch2
+  )
+  add_catch2_test(NAME test_X509HostnameValidator COMMAND $<TARGET_FILE:test_X509HostnameValidator>)
 endif()
 
 clang_tidy_check(tscore)
