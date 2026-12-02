@@ -30,6 +30,7 @@
 #include "iocore/net/YamlSNIConfig.h"
 
 #include <tscore/ink_inet.h>
+#include <tscore/ink_memory.h>
 #include <iocore/eventsystem/EventSystem.h>
 
 #include <catch2/catch_test_macros.hpp>
@@ -49,29 +50,52 @@ extern "C" {
 
 #include <chrono>
 #include <future>
+#include <memory>
 #include <ostream>
 #include <string_view>
 #include <thread>
 
 namespace
 {
+using namespace std::chrono_literals;
+
+using X509Ptr         = std::unique_ptr<X509, decltype(&X509_free)>;
+using PKEYPtr         = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
+using SSLCtxPtr       = std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)>;
+using SSLPtr          = std::unique_ptr<SSL, decltype(&SSL_free)>;
+using PKEYCtxPtr      = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
+using X509NamePtr     = std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)>;
+using OctetStringPtr  = std::unique_ptr<ASN1_OCTET_STRING, decltype(&ASN1_OCTET_STRING_free)>;
+using GeneralNamePtr  = std::unique_ptr<GENERAL_NAME, decltype(&GENERAL_NAME_free)>;
+using GeneralNamesPtr = std::unique_ptr<GENERAL_NAMES, decltype(&GENERAL_NAMES_free)>;
+
 // 127.0.0.2, an address the test server does not listen on.
 constexpr std::string_view other_loopback_v4{"\x7f\x00\x00\x02", 4};
 
 // ::ffff:127.0.0.1, the 16-octet IPv4-mapped form of 127.0.0.1.
 constexpr std::string_view loopback_v4_mapped{"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x7f\x00\x00\x01", 16};
 
-// A stalled handshake must hit the connection's inactivity timeout before the test stops waiting for a result, so
-// that the stall is reported as a timeout rather than left unreported.
-constexpr auto handshake_inactivity_timeout = std::chrono::seconds(5);
-constexpr auto result_wait_timeout          = std::chrono::seconds(10);
-static_assert(handshake_inactivity_timeout < result_wait_timeout);
+// For a certificate without a subjectAltName.
+constexpr std::string_view no_ip_san{};
+
+// An active rather than an inactivity timeout, because the handshake replaces the connection's inactivity timeout
+// with the configured handshake timeout.
+constexpr auto handshake_active_timeout = 5s;
+
+// Bounds the whole attempt on the client's event thread, including a connect that never answers. When it expires the
+// client cancels the connect or closes the connection there.
+constexpr auto connect_deadline = 10s;
+static_assert(handshake_active_timeout < connect_deadline);
+
+// The test stops waiting for a result only if the client's event thread fails to report within its own deadline.
+constexpr auto result_wait_timeout = 15s;
+static_assert(connect_deadline < result_wait_timeout);
 
 // The server bounds each of its waits, so that its thread exits and the test can join it even if the client never
-// connects or never closes the connection. The client's inactivity timeout comes first, so that the client, not the
-// server, decides how a stalled handshake is reported.
-constexpr auto server_wait_timeout = std::chrono::seconds(10);
-static_assert(handshake_inactivity_timeout < server_wait_timeout);
+// connects or never closes the connection. The client's timeout comes first, so that a stalled handshake is reported
+// as a timeout and not as the rejection that the server's disconnect would look like.
+constexpr auto server_wait_timeout = 10s;
+static_assert(handshake_active_timeout < server_wait_timeout);
 
 enum class ConnectResult { handshake_completed, handshake_failed, timed_out };
 
@@ -83,13 +107,13 @@ ConnectResult connect_with_name_check(sockaddr const *destination, YamlSNIConfig
 // The mapped address keeps v4's port.
 swoc::IPEndpoint make_ipv4_mapped(sockaddr const *v4);
 
-EVP_PKEY *make_key();
+PKEYPtr make_key();
 
-// The certificate is self-signed with key and has common name cn and a single iPAddress subjectAltName holding
-// ip_san_octets.
-X509 *make_self_signed_cert(EVP_PKEY *key, char const *cn, std::string_view ip_san_octets);
+// The certificate is self-signed with key and has common name cn and, unless ip_san_octets is empty, a single
+// iPAddress subjectAltName holding ip_san_octets.
+X509Ptr make_self_signed_cert(EVP_PKEY *key, char const *cn, std::string_view ip_san_octets);
 
-SSL_CTX *make_server_ctx(X509 *cert, EVP_PKEY *key);
+SSLCtxPtr make_server_ctx(X509 *cert, EVP_PKEY *key);
 
 // Bounds blocking reads and writes on fd by server_wait_timeout. Returns whether both bounds were set.
 bool set_io_timeouts(int fd);
@@ -106,25 +130,26 @@ public:
 
   sockaddr const *get_addr() const;
 
-  // Whether the server took a client connection and began a TLS handshake on it, so that a failed connect is the
-  // client's rejection rather than a server that never served. Waits for the server to finish.
-  bool has_served_handshake();
+  // Waits for the server to finish, then reports whether it took a client connection and began a TLS handshake on it,
+  // so that a failed connect is the client's rejection rather than a server that never served.
+  bool wait_for_handshake_attempt();
 
 private:
   void listen_on_loopback();
   void serve_one();
   void wait_for_exit();
 
-  EVP_PKEY   *_key  = nullptr;
-  X509       *_cert = nullptr;
-  SSL_CTX    *_ctx  = nullptr;
-  int         _listen_fd{-1};
-  sockaddr_in _addr{};
-  bool        _accepted{false};
-  std::thread _thread;
+  PKEYPtr       _key{nullptr, EVP_PKEY_free};
+  X509Ptr       _cert{nullptr, X509_free};
+  SSLCtxPtr     _ctx{nullptr, SSL_CTX_free};
+  ats_scoped_fd _listen_fd;
+  sockaddr_in   _addr{};
+  bool          _accepted{false};
+  std::thread   _thread;
 };
 
 // Connects with sslNetProcessor.connect_re() from an ET_NET thread and reports whether the TLS handshake completed.
+// Once connect() starts it, the client owns itself and is reclaimed on its event thread after it reports.
 class ConnectClient : public Continuation
 {
 public:
@@ -132,11 +157,13 @@ public:
 
   ConnectClient(sockaddr const *dest);
 
+  // The client must not be used after this returns.
   ConnectResult connect();
 
 private:
   int start(int event, void *data);
   int handle(int event, void *data);
+  int reclaim(int event, void *data);
 
   // The handshake needs both directions: the write sends the ClientHello and the read receives the reply.
   // The write completes only after the handshake succeeds.
@@ -147,6 +174,9 @@ private:
   static void free_buffer(MIOBuffer *&buf);
 
   IpEndpoint                  _dest;
+  Event                      *_deadline        = nullptr;
+  Action                     *_pending_connect = nullptr;
+  bool                        _connect_answered{false};
   NetVConnection             *_vc        = nullptr;
   MIOBuffer                  *_write_buf = nullptr;
   MIOBuffer                  *_read_buf  = nullptr;
@@ -156,14 +186,22 @@ private:
 } // namespace
 
 // Each rejection case has a permissive twin with the same certificate and destination. The twin's handshake completes,
-// so the enforced rejection comes from the name check and not from a TLS setup that cannot complete a handshake.
+// so the enforced rejection does not come from a TLS setup that cannot complete a handshake. The enforced control
+// accepts a self-signed certificate whose name matches, so the rejection does not come from chain trust either.
+
+TEST_CASE("Name verification without SNI completes the handshake for a common name matching the destination address")
+{
+  TLSTestServer server{"127.0.0.1", no_ip_san};
+
+  REQUIRE(connect_with_name_check(server.get_addr(), YamlSNIConfig::Policy::ENFORCED) == ConnectResult::handshake_completed);
+}
 
 TEST_CASE("Name verification without SNI rejects an IP SAN for a different address")
 {
   TLSTestServer server{"unrelated.example", other_loopback_v4};
 
   REQUIRE(connect_with_name_check(server.get_addr(), YamlSNIConfig::Policy::ENFORCED) == ConnectResult::handshake_failed);
-  REQUIRE(server.has_served_handshake());
+  REQUIRE(server.wait_for_handshake_attempt());
 }
 
 TEST_CASE("Permissive name verification without SNI completes the handshake despite an IP SAN for a different address")
@@ -179,7 +217,7 @@ TEST_CASE("Name verification without SNI rejects an IPv4-mapped IPv6 IP SAN for 
   swoc::IPEndpoint destination = make_ipv4_mapped(server.get_addr());
 
   REQUIRE(connect_with_name_check(&destination.sa, YamlSNIConfig::Policy::ENFORCED) == ConnectResult::handshake_failed);
-  REQUIRE(server.has_served_handshake());
+  REQUIRE(server.wait_for_handshake_attempt());
 }
 
 TEST_CASE("Permissive name verification without SNI completes the handshake despite an IPv4-mapped IPv6 IP SAN for an "
@@ -196,8 +234,8 @@ namespace
 TLSTestServer::TLSTestServer(char const *cn, std::string_view ip_san_octets)
 {
   _key  = make_key();
-  _cert = make_self_signed_cert(_key, cn, ip_san_octets);
-  _ctx  = make_server_ctx(_cert, _key);
+  _cert = make_self_signed_cert(_key.get(), cn, ip_san_octets);
+  _ctx  = make_server_ctx(_cert.get(), _key.get());
   listen_on_loopback();
   _thread = std::thread([this] { serve_one(); });
 }
@@ -205,10 +243,6 @@ TLSTestServer::TLSTestServer(char const *cn, std::string_view ip_san_octets)
 TLSTestServer::~TLSTestServer()
 {
   wait_for_exit();
-  close(_listen_fd);
-  SSL_CTX_free(_ctx);
-  X509_free(_cert);
-  EVP_PKEY_free(_key);
 }
 
 sockaddr const *
@@ -218,7 +252,7 @@ TLSTestServer::get_addr() const
 }
 
 bool
-TLSTestServer::has_served_handshake()
+TLSTestServer::wait_for_handshake_attempt()
 {
   wait_for_exit();
   return _accepted;
@@ -228,7 +262,7 @@ void
 TLSTestServer::listen_on_loopback()
 {
   _listen_fd = socket(AF_INET, SOCK_STREAM, 0);
-  REQUIRE(_listen_fd >= 0);
+  REQUIRE(_listen_fd.isValid());
   sockaddr_in addr{};
   addr.sin_family      = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -245,29 +279,21 @@ TLSTestServer::serve_one()
   if (poll(&pfd, 1, std::chrono::milliseconds(server_wait_timeout).count()) <= 0) {
     return;
   }
-  int fd = accept(_listen_fd, nullptr, nullptr);
-  if (fd < 0) {
+  ats_scoped_fd fd{accept(_listen_fd, nullptr, nullptr)};
+  if (!fd.isValid() || !set_io_timeouts(fd)) {
     return;
   }
-  if (!set_io_timeouts(fd)) {
-    close(fd);
-    return;
-  }
-  SSL *ssl = SSL_new(_ctx);
-  if (ssl == nullptr || SSL_set_fd(ssl, fd) != 1) {
-    SSL_free(ssl);
-    close(fd);
+  SSLPtr ssl{SSL_new(_ctx.get()), SSL_free};
+  if (ssl == nullptr || SSL_set_fd(ssl.get(), fd) != 1) {
     return;
   }
   _accepted = true;
-  if (SSL_accept(ssl) == 1) {
+  if (SSL_accept(ssl.get()) == 1) {
     // Read the client's byte before closing, so the close is not a reset.
     char byte;
-    SSL_read(ssl, &byte, 1);
-    SSL_shutdown(ssl);
+    SSL_read(ssl.get(), &byte, 1);
+    SSL_shutdown(ssl.get());
   }
-  SSL_free(ssl);
-  close(fd);
 }
 
 void
@@ -278,44 +304,45 @@ TLSTestServer::wait_for_exit()
   }
 }
 
-EVP_PKEY *
+PKEYPtr
 make_key()
 {
-  EVP_PKEY     *key = nullptr;
-  EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr);
+  PKEYCtxPtr ctx{EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr), EVP_PKEY_CTX_free};
   REQUIRE(ctx != nullptr);
 
-  REQUIRE(EVP_PKEY_keygen_init(ctx) == 1);
-  REQUIRE(EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx, NID_X9_62_prime256v1) == 1);
-  REQUIRE(EVP_PKEY_keygen(ctx, &key) == 1);
-  EVP_PKEY_CTX_free(ctx);
-  return key;
+  REQUIRE(EVP_PKEY_keygen_init(ctx.get()) == 1);
+  REQUIRE(EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx.get(), NID_X9_62_prime256v1) == 1);
+  EVP_PKEY *key = nullptr;
+  REQUIRE(EVP_PKEY_keygen(ctx.get(), &key) == 1);
+  return PKEYPtr{key, EVP_PKEY_free};
 }
 
-X509 *
+X509Ptr
 make_self_signed_cert(EVP_PKEY *key, char const *cn, std::string_view ip_san_octets)
 {
-  X509 *cert = X509_new();
+  X509Ptr cert{X509_new(), X509_free};
   REQUIRE(cert != nullptr);
 
-  REQUIRE(X509_set_version(cert, 2) == 1);
-  REQUIRE(ASN1_INTEGER_set(X509_get_serialNumber(cert), 1) == 1);
-  REQUIRE(X509_gmtime_adj(X509_getm_notBefore(cert), -60) != nullptr);
-  REQUIRE(X509_gmtime_adj(X509_getm_notAfter(cert), 3600) != nullptr);
-  REQUIRE(X509_set_pubkey(cert, key) == 1);
-  set_subject_and_issuer(cert, cn);
-  add_ip_subject_alt_name(cert, ip_san_octets);
-  REQUIRE(X509_sign(cert, key, EVP_sha256()) > 0);
+  REQUIRE(X509_set_version(cert.get(), 2) == 1);
+  REQUIRE(ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), 1) == 1);
+  REQUIRE(X509_gmtime_adj(X509_getm_notBefore(cert.get()), -60) != nullptr);
+  REQUIRE(X509_gmtime_adj(X509_getm_notAfter(cert.get()), 3600) != nullptr);
+  REQUIRE(X509_set_pubkey(cert.get(), key) == 1);
+  set_subject_and_issuer(cert.get(), cn);
+  if (!ip_san_octets.empty()) {
+    add_ip_subject_alt_name(cert.get(), ip_san_octets);
+  }
+  REQUIRE(X509_sign(cert.get(), key, EVP_sha256()) > 0);
   return cert;
 }
 
-SSL_CTX *
+SSLCtxPtr
 make_server_ctx(X509 *cert, EVP_PKEY *key)
 {
-  SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+  SSLCtxPtr ctx{SSL_CTX_new(TLS_server_method()), SSL_CTX_free};
   REQUIRE(ctx != nullptr);
-  REQUIRE(SSL_CTX_use_certificate(ctx, cert) == 1);
-  REQUIRE(SSL_CTX_use_PrivateKey(ctx, key) == 1);
+  REQUIRE(SSL_CTX_use_certificate(ctx.get(), cert) == 1);
+  REQUIRE(SSL_CTX_use_PrivateKey(ctx.get(), key) == 1);
   return ctx;
 }
 
@@ -332,12 +359,11 @@ set_io_timeouts(int fd)
 void
 set_subject_and_issuer(X509 *cert, char const *cn)
 {
-  X509_NAME *name = X509_NAME_new();
+  X509NamePtr name{X509_NAME_new(), X509_NAME_free};
   REQUIRE(name != nullptr);
-  REQUIRE(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<unsigned char const *>(cn), -1, -1, 0) == 1);
-  REQUIRE(X509_set_subject_name(cert, name) == 1);
-  REQUIRE(X509_set_issuer_name(cert, name) == 1);
-  X509_NAME_free(name);
+  REQUIRE(X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, reinterpret_cast<unsigned char const *>(cn), -1, -1, 0) == 1);
+  REQUIRE(X509_set_subject_name(cert, name.get()) == 1);
+  REQUIRE(X509_set_issuer_name(cert, name.get()) == 1);
 }
 
 // Built from GENERAL_NAME objects rather than an extension config string, because not every supported crypto library
@@ -345,26 +371,25 @@ set_subject_and_issuer(X509 *cert, char const *cn)
 void
 add_ip_subject_alt_name(X509 *cert, std::string_view ip_octets)
 {
-  ASN1_OCTET_STRING *value = ASN1_OCTET_STRING_new();
+  OctetStringPtr value{ASN1_OCTET_STRING_new(), ASN1_OCTET_STRING_free};
   REQUIRE(value != nullptr);
-  REQUIRE(ASN1_OCTET_STRING_set(value, reinterpret_cast<unsigned char const *>(ip_octets.data()),
+  REQUIRE(ASN1_OCTET_STRING_set(value.get(), reinterpret_cast<unsigned char const *>(ip_octets.data()),
                                 static_cast<int>(ip_octets.size())) == 1);
 
-  GENERAL_NAME *name = GENERAL_NAME_new();
+  GeneralNamePtr name{GENERAL_NAME_new(), GENERAL_NAME_free};
   REQUIRE(name != nullptr);
-  GENERAL_NAME_set0_value(name, GEN_IPADD, value);
+  GENERAL_NAME_set0_value(name.get(), GEN_IPADD, value.release());
 
-  GENERAL_NAMES *names = GENERAL_NAMES_new();
+  GeneralNamesPtr names{GENERAL_NAMES_new(), GENERAL_NAMES_free};
   REQUIRE(names != nullptr);
-  REQUIRE(sk_GENERAL_NAME_push(names, name) > 0);
-  REQUIRE(X509_add1_ext_i2d(cert, NID_subject_alt_name, names, 0, X509V3_ADD_DEFAULT) == 1);
-  GENERAL_NAMES_free(names);
+  REQUIRE(sk_GENERAL_NAME_push(names.get(), name.get()) > 0);
+  name.release();
+  REQUIRE(X509_add1_ext_i2d(cert, NID_subject_alt_name, names.get(), 0, X509V3_ADD_DEFAULT) == 1);
 }
 
 ConnectResult
 connect_with_name_check(sockaddr const *destination, YamlSNIConfig::Policy policy)
 {
-  // The client is not deleted: the net system may still hold it after the result is reported.
   auto *client                        = new ConnectClient(destination);
   client->opts.verifyServerPolicy     = policy;
   client->opts.verifyServerProperties = YamlSNIConfig::Property::NAME_MASK;
@@ -392,7 +417,14 @@ int
 ConnectClient::start(int /* event */, void * /* data */)
 {
   SET_HANDLER(&ConnectClient::handle);
-  sslNetProcessor.connect_re(this, &_dest.sa, opts);
+  _deadline = this_ethread()->schedule_in(this, HRTIME_SECONDS(connect_deadline.count()));
+
+  Action *connecting = sslNetProcessor.connect_re(this, &_dest.sa, opts);
+  if (connecting == nullptr) {
+    finish(ConnectResult::handshake_failed);
+  } else if (connecting != ACTION_RESULT_DONE && !_connect_answered) {
+    _pending_connect = connecting;
+  }
   return EVENT_DONE;
 }
 
@@ -400,8 +432,19 @@ int
 ConnectClient::handle(int event, void *data)
 {
   switch (event) {
+  case EVENT_INTERVAL:
+    _deadline = nullptr;
+    finish(ConnectResult::timed_out);
+    break;
   case NET_EVENT_OPEN:
+    _connect_answered = true;
+    _pending_connect  = nullptr;
     start_handshake(static_cast<NetVConnection *>(data));
+    break;
+  case NET_EVENT_OPEN_FAILED:
+    _connect_answered = true;
+    _pending_connect  = nullptr;
+    finish(ConnectResult::handshake_failed);
     break;
   case VC_EVENT_READ_READY:
   case VC_EVENT_WRITE_READY:
@@ -425,7 +468,7 @@ void
 ConnectClient::start_handshake(NetVConnection *vc)
 {
   _vc = vc;
-  _vc->set_inactivity_timeout(HRTIME_SECONDS(handshake_inactivity_timeout.count()));
+  _vc->set_active_timeout(HRTIME_SECONDS(handshake_active_timeout.count()));
   _read_buf = new_MIOBuffer(BUFFER_SIZE_INDEX_4K);
   _vc->do_io_read(this, INT64_MAX, _read_buf);
   _write_buf = new_MIOBuffer(BUFFER_SIZE_INDEX_4K);
@@ -440,8 +483,27 @@ ConnectClient::finish(ConnectResult result)
     return;
   }
   _reported = true;
+  if (_deadline != nullptr) {
+    _deadline->cancel();
+    _deadline = nullptr;
+  }
+  if (_pending_connect != nullptr) {
+    _pending_connect->cancel();
+    _pending_connect = nullptr;
+  }
   release_connection();
   _done.set_value(result);
+
+  // Deleted from a later event, after the callback that reported has unwound.
+  SET_HANDLER(&ConnectClient::reclaim);
+  this_ethread()->schedule_imm(this);
+}
+
+int
+ConnectClient::reclaim(int /* event */, void * /* data */)
+{
+  delete this;
+  return EVENT_DONE;
 }
 
 void
