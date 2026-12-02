@@ -197,7 +197,12 @@ def pytest_runtest_makereport(
     item: pytest.Item,
     call: pytest.CallInfo[None],
 ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
-    """Discard successful Uranium sandboxes and release ports after fixture teardown.
+    """Discard successful Uranium sandboxes and settle the test's ports after fixture teardown.
+
+    A test that passed every phase returns its ports to the pool. A test that
+    failed any phase keeps them for the rest of the session: replays stop their
+    processes in the call phase and procedural tests in teardown, and a failed
+    stop can leave a process holding a port.
 
     :param item: Pytest item whose phase just completed.
     :param call: Result information for the completed pytest phase.
@@ -205,8 +210,13 @@ def pytest_runtest_makereport(
 
     report = yield
     _update_sandbox_retention(item, report)
+    if report.failed:
+        setattr(item, "_uranium_ports_failed", True)
     if report.when == "teardown" and (runtime := getattr(item.config, RUNTIME_CACHE_NAME, None)) is not None:
-        runtime.release_ports()
+        if getattr(item, "_uranium_ports_failed", False):
+            runtime.keep_ports()
+        else:
+            runtime.release_ports()
     return report
 
 

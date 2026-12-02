@@ -54,12 +54,12 @@ class RuntimeConfigError(ValueError):
 
 
 def _is_port_free(port: int, socket_types: tuple[int, ...]) -> bool:
-    """Bind the loopback port for each socket type in turn, stopping at the first busy one.
+    """Bind the IPv4 and IPv6 loopback port for each socket type in turn, stopping at the first busy one.
 
     :param port: Candidate port.
     :param socket_types: Socket kinds the port must be free for.
     :return: False when a bind reports the port in use.
-    :raises RuntimeConfigError: A bind failed for any other reason.
+    :raises RuntimeConfigError: An IPv4 bind failed for any other reason.
     """
 
     for socket_type in socket_types:
@@ -71,7 +71,28 @@ def _is_port_free(port: int, socket_types: tuple[int, ...]) -> bool:
                     return False
                 kind = _SOCKET_TYPE_NAMES.get(socket_type, str(socket_type))
                 raise RuntimeConfigError(f"{kind} port probe for 127.0.0.1:{port} failed: {error}") from error
+        if _is_ipv6_loopback_port_busy(port, socket_type):
+            return False
     return True
+
+
+def _is_ipv6_loopback_port_busy(port: int, socket_type: int) -> bool:
+    """Report whether an IPv6 socket already holds the port, which an IPv4 bind cannot see.
+
+    A host without IPv6 cannot create the socket or bind ::1, and nothing on
+    it can hold an IPv6 port, so any failure other than "in use" reads as free.
+
+    :param port: Candidate port.
+    :param socket_type: Socket kind the port must be free for.
+    :return: True only when the bind reports the port in use.
+    """
+
+    try:
+        with socket.socket(socket.AF_INET6, socket_type) as probe:
+            probe.bind(("::1", port))
+    except OSError as error:
+        return error.errno == errno.EADDRINUSE
+    return False
 
 
 @dataclass(frozen=True)
@@ -88,7 +109,8 @@ class TestRuntime:
     # Library versions ATS was built with, keyed as traffic_layout --versions
     # reports them, e.g. "openssl_str" for the TLS library.
     versions: dict[str, str] = field(default_factory=dict)
-    # Ports the current test on this worker allocated, released after its teardown.
+    # Ports the current test on this worker allocated, released after its
+    # teardown unless the test failed.
     _held_ports: list[int] = field(default_factory=list, init=False, repr=False, compare=False)
 
     @classmethod
@@ -156,7 +178,9 @@ class TestRuntime:
         The port stays reserved for the current test until release_ports()
         runs after its teardown. Ports of finished tests are reused once the
         cursor wraps around the range, so the range bounds how many ports
-        concurrently running tests hold rather than the session total.
+        concurrently running tests hold rather than the session total. A
+        failed test calls keep_ports() instead, and its ports stay reserved
+        for the rest of the session.
 
         :param socket_types: Socket kinds the port must be free for, normally
             TCP, UDP or both. TCP when none is given.
@@ -189,6 +213,16 @@ class TestRuntime:
             reserved.difference_update(self._held_ports)
             self._held_ports.clear()
             self._write_port_state(state, cursor, reserved)
+
+    def keep_ports(self) -> None:
+        """Leave the ports this worker's failed test allocated reserved for the rest of the session.
+
+        A failed test may have left a process holding them, in a way the probe
+        in allocate_port() cannot always see, so they are never handed to a
+        later test.
+        """
+
+        self._held_ports.clear()
 
     @contextmanager
     def _port_state(self) -> Iterator[tuple[TextIO, int, set[int]]]:

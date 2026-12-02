@@ -22,12 +22,22 @@ from typing import Any
 
 import pytest
 import errno
+import socket
 import fcntl
 import os
 import subprocess
 import sys
 
-from tools.uranium.plugin import _mark_manual_tests, _update_sandbox_retention, pytest_collection_modifyitems, pytest_sessionstart
+from tools.uranium.plugin import (
+    RUNTIME_CACHE_NAME,
+    _mark_manual_tests,
+    _update_sandbox_retention,
+    pytest_collection_modifyitems,
+    pytest_runtest_makereport,
+    pytest_sessionstart,
+)
+from tools.uranium.runtime import PORT_COUNTER_NAME, PORT_RESERVATIONS_NAME
+from tools.uranium.runtime import TestRuntime as UraniumRuntime
 
 
 @pytest.mark.parametrize("workers", [0, 2])
@@ -269,6 +279,84 @@ def test_procedural_sandbox_retention_policy(
     _update_sandbox_retention(item, teardown)  # type: ignore[arg-type]
 
     assert sandbox.exists() is is_retained
+
+
+def _run_phases(runtime: UraniumRuntime, failed_phase: str | None) -> int:
+    """Allocate a port in setup and send every phase's report through the plugin's makereport hook.
+
+    :param runtime: Session runtime the hook finds on the pytest config.
+    :param failed_phase: Phase whose report fails, or None when the test passes.
+    :return: The port the test allocated.
+    """
+
+    config = SimpleNamespace(getoption=lambda name: False)
+    setattr(config, RUNTIME_CACHE_NAME, runtime)
+    item = SimpleNamespace(
+        config=config,
+        nodeid="uranium_tests/example/test_example.py::test_example",
+        get_closest_marker=lambda name: pytest.mark.uranium_procedural.mark if name == "uranium_procedural" else None,
+    )
+    port = runtime.allocate_port()
+    for phase in ("setup", "call", "teardown"):
+        report = SimpleNamespace(when=phase, failed=phase == failed_phase)
+        hook = pytest_runtest_makereport(item, SimpleNamespace(when=phase))  # type: ignore[arg-type]
+        next(hook)
+        with pytest.raises(StopIteration) as returned:
+            hook.send(report)
+        assert returned.value.value is report
+    return port
+
+
+def _reserved_ports(root: Path) -> set[int]:
+    """Return the ports the session reservation list holds.
+
+    :param root: Session sandbox root.
+    """
+
+    return {int(line) for line in (root / PORT_RESERVATIONS_NAME).read_text().split()}
+
+
+@pytest.fixture
+def port_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> UraniumRuntime:
+    """Provide a runtime with a fresh session port counter and every probed port free.
+
+    :param tmp_path: Session sandbox root.
+    :param monkeypatch: Treat every probed port as free.
+    """
+
+    monkeypatch.setattr(socket.socket, "bind", lambda *_args: None)
+    (tmp_path / PORT_COUNTER_NAME).write_text("10000")
+    return UraniumRuntime(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, {}, {})
+
+
+def test_teardown_report_returns_the_ports_of_a_passed_test(port_runtime: UraniumRuntime, tmp_path: Path) -> None:
+    """Hand a passed test's port to a later test once its teardown report goes through the hook.
+
+    :param port_runtime: Runtime with a fresh port counter.
+    :param tmp_path: Session sandbox root.
+    """
+
+    port = _run_phases(port_runtime, failed_phase=None)
+    assert port not in _reserved_ports(tmp_path)
+    (tmp_path / PORT_COUNTER_NAME).write_text(str(port - 1))
+    assert port_runtime.allocate_port() == port
+
+
+@pytest.mark.parametrize("failed_phase", ["setup", "call", "teardown"])
+def test_failed_test_keeps_its_ports_for_the_session(port_runtime: UraniumRuntime, tmp_path: Path, failed_phase: str) -> None:
+    """Never hand a failed test's port out again, even after a later test on the worker passes.
+
+    :param port_runtime: Runtime with a fresh port counter.
+    :param tmp_path: Session sandbox root.
+    :param failed_phase: Phase whose report fails.
+    """
+
+    failed_port = _run_phases(port_runtime, failed_phase=failed_phase)
+    assert _reserved_ports(tmp_path) == {failed_port}
+    passed_port = _run_phases(port_runtime, failed_phase=None)
+    assert _reserved_ports(tmp_path) == {failed_port}
+    (tmp_path / PORT_COUNTER_NAME).write_text(str(failed_port - 1))
+    assert port_runtime.allocate_port() == passed_port
 
 
 def _shard_membership(monkeypatch: pytest.MonkeyPatch, nodeids: list[str], shard_count: int) -> dict[str, int]:
