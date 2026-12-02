@@ -16,13 +16,13 @@
 
 # A remembered miss takes the write lock only once the response turns out
 # cacheable, which is after a plugin may have changed the transaction's cache
-# settings. The lock must still be taken under the key the miss looked up. Two
-# no-store answers remember /memo/a?x=1. The third answer is cacheable and the
-# Lua script turns on cache.ignore_query for that transaction as it arrives, so
-# a late lock keyed with the setting as it is then would store the answer under
-# the key of /memo/a. The fourth request, for /memo/a, must go to the origin,
-# and the fifth, for /memo/a?x=1, must be served the third answer from the
-# cache.
+# settings. The lock must still be taken under the key computed when the miss
+# deferred. Two no-store answers remember /memo/a?x=1. The third answer is
+# cacheable and the Lua script turns on cache.ignore_query for that
+# transaction as it arrives, so a late lock keyed with the setting as it is
+# then would store the answer under the key of /memo/a. The fourth request,
+# for /memo/a, must go to the origin, and the fifth, for /memo/a?x=1, must be
+# served the third answer from the cache.
 
 meta:
   version: "1.0"
@@ -53,8 +53,8 @@ urtest:
     remap_config:
       - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/remember_uncacheable_late_ignore_query.lua"
 
-    # The third request defers its write lock. These counts are the same without the fix; the
-    # X-Which checks on the fourth and fifth requests are what tell the two apart.
+    # The third request defers its write lock. These counts do not depend on the key the late
+    # lock uses; only the X-Which checks on the fourth and fifth requests do.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.hits
         value: 1
@@ -70,7 +70,7 @@ urtest:
           - expression: 'late write lock: the URL saved at the miss replaces'
             description: 'The third answer took its late write lock'
           - expression: 'cache.ignore_query is now 1'
-            description: 'The Lua script turned on ignore_query before the late write lock'
+            description: 'The Lua script turned on ignore_query for the third request'
 
 sessions:
 - transactions:

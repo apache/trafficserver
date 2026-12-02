@@ -3612,9 +3612,8 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
     or changes the ignore_query or generation setting after the miss: a deferred miss writes under
     the URL and key saved when it deferred, while a miss that does not defer takes its lock under
     them as they are when the lock is issued, after the origin DNS hook when a lookup follows the
-    miss. A transform writes under that lock, unless it also caches
-    the untransformed copy and so opens its own lock once the response arrives, under the URL as
-    it is then.
+    miss. A transform writes under that lock, unless it also caches the untransformed copy and so
+    opens its own lock once the response arrives, under the URL and key as they are then.
  */
 static bool
 leg_memo_key(HttpTransact::State *s, CryptoHash &hash)
@@ -3929,7 +3928,8 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
     // per leg like the memo key. A miss with no URL to save does not defer.
     if (!s->uncacheable_memo_write_url.valid()) {
       CryptoHash hash;
-      uncacheable_memo_key(s, hash);
+      bool const have_key = uncacheable_memo_key(s, hash);
+      ink_release_assert(have_key);
       s->uncacheable_memo_write_hash = hash;
       s->uncacheable_memo_write_url.create(nullptr);
       s->uncacheable_memo_write_url.copy(uncacheable_memo_url(s));

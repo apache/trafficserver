@@ -935,6 +935,7 @@ public:
       cache_info.transform_store.destroy();
       redirect_info.original_url.destroy();
       uncacheable_memo_write_url.destroy();
+      uncacheable_memo_write_hash.reset();
 
       url_map.clear();
       arena.reset();
