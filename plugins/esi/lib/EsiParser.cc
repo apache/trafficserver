@@ -26,8 +26,9 @@
 
 #include <ts/ts.h>
 
+#include "swoc/TextView.h"
+
 #include <cctype>
-#include <cstring>
 #include <utility>
 
 using std::string;
@@ -184,52 +185,59 @@ EsiParser::_compareData(const string &data, size_t pos, const char *str, int str
   return PARTIAL_MATCH;
 }
 
-/** Uses memchr to skip non-'<' bytes, then memcmp to verify each candidate
- * anchor.  Delegates scanning to the platform's optimized memchr
- * implementation.  Does not have the KMP-failure limitation of the original
- * state-machine. */
+/** Finds the first ESI opening tag, "<esi:" or "<!--esi" followed by
+ * whitespace, at or after start_pos in data. On COMPLETE_MATCH,
+ * opening_tag_pos is the tag's offset in data and is_html_comment_node says
+ * which of the two tags it is. PARTIAL_MATCH means data ends with a proper
+ * prefix of a tag, so the caller must wait for more data before deciding
+ * whether that tail is content.
+ *
+ * Response bodies are mostly bytes that cannot start a tag, so the scan
+ * jumps between '<' characters with find(), which uses the platform's
+ * vectorized memchr, and only compares the tag strings at those positions. */
 EsiParser::MATCH_TYPE
 EsiParser::_findOpeningTag(const string &data, size_t start_pos, size_t &opening_tag_pos, bool &is_html_comment_node) const
 {
-  const char *const buf   = data.data();
-  const size_t      total = data.size();
-  size_t            i     = start_pos;
+  const swoc::TextView esi_prefix{ESI_TAG_PREFIX, static_cast<size_t>(ESI_TAG_PREFIX_LEN)};
+  const swoc::TextView html_prefix{HTML_COMMENT_NODE_INFO.tag_suffix, static_cast<size_t>(HTML_COMMENT_NODE_INFO.tag_suffix_len)};
+  swoc::TextView       remaining{data};
 
-  while (i < total) {
-    const char *p = static_cast<const char *>(memchr(buf + i, '<', total - i));
-    if (!p) {
+  remaining.remove_prefix(start_pos);
+  while (!remaining.empty()) {
+    const size_t lt = remaining.find('<');
+
+    if (lt == swoc::TextView::npos) {
       return NO_MATCH;
     }
-    const size_t pos   = static_cast<size_t>(p - buf);
-    const size_t avail = total - pos;
+    remaining.remove_prefix(lt);
+    const size_t pos = data.size() - remaining.size();
 
-    if (avail >= static_cast<size_t>(ESI_TAG_PREFIX_LEN) && memcmp(p, ESI_TAG_PREFIX, ESI_TAG_PREFIX_LEN) == 0) {
+    if (remaining.starts_with(esi_prefix)) {
       is_html_comment_node = false;
       opening_tag_pos      = pos;
       return COMPLETE_MATCH;
     }
-    // tag_suffix_len+1 bytes needed: tag_suffix_len for the tag, 1 for the required trailing whitespace
-    if (avail > static_cast<size_t>(HTML_COMMENT_NODE_INFO.tag_suffix_len) &&
-        memcmp(p, HTML_COMMENT_NODE_INFO.tag_suffix, HTML_COMMENT_NODE_INFO.tag_suffix_len) == 0) {
-      const char ch = p[HTML_COMMENT_NODE_INFO.tag_suffix_len];
+    // "<!--esi" is only a tag when whitespace follows it, so one more byte than the prefix is needed to decide.
+    if (remaining.size() > html_prefix.size() && remaining.starts_with(html_prefix)) {
+      const char ch = remaining[html_prefix.size()];
+
       if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
         is_html_comment_node = true;
         opening_tag_pos      = pos;
         return COMPLETE_MATCH;
       }
     }
-    if (avail < static_cast<size_t>(ESI_TAG_PREFIX_LEN) && memcmp(p, ESI_TAG_PREFIX, avail) == 0) {
+    if (remaining.size() < esi_prefix.size() && esi_prefix.starts_with(remaining)) {
       is_html_comment_node = false;
       opening_tag_pos      = pos;
       return PARTIAL_MATCH;
     }
-    if (avail <= static_cast<size_t>(HTML_COMMENT_NODE_INFO.tag_suffix_len) &&
-        memcmp(p, HTML_COMMENT_NODE_INFO.tag_suffix, avail) == 0) {
+    if (remaining.size() <= html_prefix.size() && html_prefix.starts_with(remaining)) {
       is_html_comment_node = true;
       opening_tag_pos      = pos;
       return PARTIAL_MATCH;
     }
-    i = pos + 1;
+    remaining.remove_prefix(1);
   }
   return NO_MATCH;
 }

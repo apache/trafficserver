@@ -988,8 +988,7 @@ TEST_CASE("esi parser test")
 
   SECTION("chunk boundary: <esi: prefix exact at chunk end")
   {
-    // avail == ESI_TAG_PREFIX_LEN (5) at end of first chunk — exercises the
-    // avail >= esi_len complete-match branch with nothing left in the buffer.
+    // The whole "<esi:" prefix is the last thing in the first chunk, so the tag is recognized with no bytes after it.
     DocNodeList node_list;
     REQUIRE(parser.parseChunk("pre<esi:", node_list) == true);
     REQUIRE(parser.parseChunk("include src=url/>", node_list) == true);
@@ -1007,8 +1006,7 @@ TEST_CASE("esi parser test")
 
   SECTION("chunk boundary: <!--esi prefix exact at chunk end")
   {
-    // avail == hlen (7) at end of first chunk — exercises the avail <= hlen
-    // partial-match branch; the trailing whitespace arrives in the next chunk.
+    // "<!--esi" ends the first chunk; whether it is a tag depends on the whitespace that arrives in the next chunk.
     DocNodeList node_list;
     REQUIRE(parser.parseChunk("pre<!--esi", node_list) == true);
     REQUIRE(parser.parseChunk(" <esi:comment text=blah/>-->", node_list) == true);
@@ -1026,8 +1024,7 @@ TEST_CASE("esi parser test")
 
   SECTION("<!--esi without trailing whitespace is not a tag")
   {
-    // <!--esi_ has no whitespace after the prefix — must be treated as PRE
-    // and scanning must continue to find the real <esi: tag that follows.
+    // "<!--esi" not followed by whitespace is content, and the scan must still find the tag after it.
     DocNodeList node_list;
     REQUIRE(parser.parse(node_list, "<!--esi_nospace<esi:include src=url/>") == true);
     REQUIRE(node_list.size() == 2);
@@ -1043,8 +1040,7 @@ TEST_CASE("esi parser test")
 
   SECTION("multiple false '<' anchors before valid tag")
   {
-    // Exercises the memchr loop iterating past several non-tag '<' bytes
-    // before landing on a real <esi: tag.  All skipped content becomes PRE.
+    // Every '<' that does not start a tag stays in the PRE content before the real tag.
     DocNodeList node_list;
     REQUIRE(parser.parse(node_list, "< <a> <!--esi_bad <esi:include src=url/>") == true);
     REQUIRE(node_list.size() == 2);
@@ -1056,6 +1052,27 @@ TEST_CASE("esi parser test")
     REQUIRE(it->type == DocNode::TYPE_INCLUDE);
     REQUIRE(it->attr_list.size() == 1);
     check_node_attr(it->attr_list.front(), "src", "url");
+  }
+
+  SECTION("tag starting inside a partial prefix")
+  {
+    // Each '<' can begin a tag, so a failed "<e" or "<!-" prefix must not hide the tag that starts right after it.
+    DocNodeList node_list;
+    REQUIRE(parser.parse(node_list, "<e<esi:include src=url/><!-<!--esi <esi:comment text=blah/>-->") == true);
+    REQUIRE(node_list.size() == 4);
+    auto it = node_list.begin();
+    REQUIRE(it->type == DocNode::TYPE_PRE);
+    REQUIRE(it->data_len == 2);
+    REQUIRE(strncmp(it->data, "<e", 2) == 0);
+    ++it;
+    REQUIRE(it->type == DocNode::TYPE_INCLUDE);
+    check_node_attr(it->attr_list.front(), "src", "url");
+    ++it;
+    REQUIRE(it->type == DocNode::TYPE_PRE);
+    REQUIRE(it->data_len == 3);
+    REQUIRE(strncmp(it->data, "<!-", 3) == 0);
+    ++it;
+    REQUIRE(it->type == DocNode::TYPE_HTML_COMMENT);
   }
 
   SECTION("No handler attr")
