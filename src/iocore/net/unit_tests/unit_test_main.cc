@@ -29,6 +29,7 @@
 #include "iocore/net/NetProcessor.h"
 #include "iocore/net/SSLSNIConfig.h"
 #include "api/LifecycleAPIHooks.h"
+#include "records/RecCore.h"
 #include "records/RecordsConfig.h"
 #include "tscore/BaseLogFile.h"
 #include "tscore/Diags.h"
@@ -81,6 +82,9 @@ public:
     netProcessor.init_socks();
     SSLInitializeLibrary();
     SSLConfig::startup();
+    // An installed sni.yaml could fail to load, ending the suite, or match the loopback destinations and change the
+    // client TLS context, so the suite starts from an empty SNI configuration.
+    RecSetRecordString("proxy.config.ssl.servername.filename", "/dev/null", REC_SOURCE_EXPLICIT);
     SNIConfig::startup();
     SSLInitializeStatistics();
   }

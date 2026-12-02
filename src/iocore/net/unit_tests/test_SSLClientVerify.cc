@@ -107,6 +107,10 @@ ConnectResult connect_with_name_check(sockaddr const *destination, YamlSNIConfig
 // The mapped address keeps v4's port.
 swoc::IPEndpoint make_ipv4_mapped(sockaddr const *v4);
 
+// Whether an IPv6 socket can connect to an IPv4-mapped address here. Some hosts disable IPv6 or mapped addresses, and
+// there a mapped-destination case would fail on the connect before verification is reached.
+bool can_connect_ipv4_mapped();
+
 PKEYPtr make_key();
 
 // The certificate is self-signed with key and has common name cn and, unless ip_san_octets is empty, a single
@@ -213,6 +217,9 @@ TEST_CASE("Permissive name verification without SNI completes the handshake desp
 
 TEST_CASE("Name verification without SNI rejects an IPv4-mapped IPv6 IP SAN for an IPv4-mapped IPv6 destination")
 {
+  if (!can_connect_ipv4_mapped()) {
+    SKIP("IPv4-mapped IPv6 connections are unavailable");
+  }
   TLSTestServer    server{"unrelated.example", loopback_v4_mapped};
   swoc::IPEndpoint destination = make_ipv4_mapped(server.get_addr());
 
@@ -223,6 +230,9 @@ TEST_CASE("Name verification without SNI rejects an IPv4-mapped IPv6 IP SAN for 
 TEST_CASE("Permissive name verification without SNI completes the handshake despite an IPv4-mapped IPv6 IP SAN for an "
           "IPv4-mapped IPv6 destination")
 {
+  if (!can_connect_ipv4_mapped()) {
+    SKIP("IPv4-mapped IPv6 connections are unavailable");
+  }
   TLSTestServer    server{"unrelated.example", loopback_v4_mapped};
   swoc::IPEndpoint destination = make_ipv4_mapped(server.get_addr());
 
@@ -534,6 +544,28 @@ make_ipv4_mapped(sockaddr const *v4)
   return swoc::IPEndpoint{
     swoc::IPSrv{swoc::IP6Addr{srv.addr().ip4()}, srv.host_order_port()}
   };
+}
+
+bool
+can_connect_ipv4_mapped()
+{
+  ats_scoped_fd listener{socket(AF_INET, SOCK_STREAM, 0)};
+  if (!listener.isValid()) {
+    return false;
+  }
+  sockaddr_in addr{};
+  addr.sin_family      = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t len        = sizeof(addr);
+  if (bind(listener, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 || listen(listener, 1) != 0 ||
+      getsockname(listener, reinterpret_cast<sockaddr *>(&addr), &len) != 0) {
+    return false;
+  }
+
+  swoc::IPEndpoint const mapped = make_ipv4_mapped(reinterpret_cast<sockaddr const *>(&addr));
+  ats_scoped_fd          client{socket(AF_INET6, SOCK_STREAM, 0)};
+
+  return client.isValid() && connect(client, &mapped.sa, sizeof(sockaddr_in6)) == 0;
 }
 
 std::ostream &
