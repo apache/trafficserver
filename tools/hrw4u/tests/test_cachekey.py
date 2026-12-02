@@ -526,6 +526,10 @@ class TestSectionComputed:
         with pytest.raises(SymbolResolutionError, match="hash to the same"):
             section.add_computed('"b"')
 
+    def test_rejects_an_unquoted_value(self) -> None:
+        with pytest.raises(SymbolResolutionError, match="quoted string"):
+            CacheKeySection().add_computed("%{GEO:COUNTRY}")
+
 
 class TestSectionConflicts:
     def test_a_shared_conflict_is_reported_once(self) -> None:
@@ -537,7 +541,7 @@ class TestSectionConflicts:
         with section.branch(BranchKeyword.ELSE):
             pass
 
-        assert len(section.conflicts()) == 1
+        assert len(section._conflicts()) == 1
 
     def test_a_conflict_in_each_arm_is_reported_per_arm(self) -> None:
         section = CacheKeySection()
@@ -546,7 +550,7 @@ class TestSectionConflicts:
             with section.branch(keyword):
                 section.add(parse_statement("cache.url.query.remove", ['"b"']))
 
-        assert len(section.conflicts()) == 2
+        assert len(section._conflicts()) == 2
 
     def test_a_shared_statement_after_the_chain_is_the_later(self) -> None:
         section = CacheKeySection()
@@ -554,5 +558,16 @@ class TestSectionConflicts:
             section.add(parse_statement("cache.url.query.keep", ['"a"']))
         section.add(parse_statement("cache.url.query.remove", ['"b"']))
 
-        [error] = section.conflicts()
+        [error] = section._conflicts()
         assert error.statement.name == "cache.url.query.remove"
+
+    def test_render_refuses_a_conflict(self) -> None:
+        section = CacheKeySection()
+        section.add(parse_assignment("cache.key.prefix", '"a"'))
+        section.add(parse_assignment("cache.key.prefix", '"b"'))
+
+        with pytest.raises(ExceptionGroup) as group:
+            section.render()
+        [error] = group.value.exceptions
+        assert isinstance(error, ConflictError)
+        assert error.statement.items == ("b",)

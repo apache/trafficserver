@@ -171,8 +171,8 @@ class Presence:
 
 # yapf: disable
 PRESENCE_STATEMENTS: Final[dict[str, Presence]] = {
-    "cache.key.headers.exists": Presence("@Hrw4u-Header-", "%{{CLIENT-HEADER:{}}}", HEADER_NAMES, case_insensitive=True, internal_prefix="@Hrw4u-Internal-"),
-    "cache.key.cookies.exists": Presence("@Hrw4u-Cookie-", "%{{COOKIE:{}}}", COOKIE_NAMES),
+    "cache.key.headers.exists": Presence(f"{RESERVED_HEADER_PREFIX}Header-", "%{{CLIENT-HEADER:{}}}", HEADER_NAMES, case_insensitive=True, internal_prefix=f"{RESERVED_HEADER_PREFIX}Internal-"),
+    "cache.key.cookies.exists": Presence(f"{RESERVED_HEADER_PREFIX}Cookie-", "%{{COOKIE:{}}}", COOKIE_NAMES),
 }
 # yapf: enable
 
@@ -352,7 +352,7 @@ def run_plugin_line(flags: list[str]) -> str:
 
 # cachekey.so keys on a header's name as well as its value, so the name is a hash of
 # the value: editing other statements never changes it.
-KEY_HEADER_PREFIX: Final[str] = "@Hrw4u-Key-"
+KEY_HEADER_PREFIX: Final[str] = f"{RESERVED_HEADER_PREFIX}Key-"
 KEY_HASH_LENGTH: Final[int] = 8
 
 
@@ -484,6 +484,9 @@ class CacheKeySection:
 
     def add_computed(self, value: str) -> None:
         """Key the open branch, or every branch, on a cache.key += value: a quoted HRW string."""
+        # key_header hashes the text between the quotes, so an unquoted value would hash the wrong text.
+        if _unquote(value) is None:
+            raise SymbolResolutionError(KEY_NAME, "cache.key += takes a quoted string")
         part = self._new_key_part(value)
         self._target.computed.append(part)
         self._key_on_header(part.header)
@@ -534,7 +537,7 @@ class CacheKeySection:
         """
         return bool(self.chain) and self.chain[-1].keyword.has_condition and bool(self.shared.statements)
 
-    def conflicts(self) -> list[ConflictError]:
+    def _conflicts(self) -> list[ConflictError]:
         """The contradictions on each run-plugin line. A conflict in the shared parts is reported once, not per branch."""
         try:
             check_conflicts(self.shared.statements)
@@ -553,7 +556,16 @@ class CacheKeySection:
         return errors
 
     def render(self) -> list[str]:
-        """The presence rule sets, then one run-plugin cachekey.so per branch, each with the shared parts plus its own."""
+        """Lower the CACHEKEY section to header_rewrite lines that run cachekey.so with run-plugin.
+
+        Any exists() rule sets come first, then one rule set that runs cachekey.so once per
+        branch of the chain.
+
+        Raises an ExceptionGroup of every ConflictError if any statements contradict each other.
+        """
+        if errors := self._conflicts():
+            raise ExceptionGroup("CACHEKEY statements contradict each other", errors)
+
         lines = [line for check in self.presence.values() for line in [*check.rule_lines(), ""]]
         if not self.chain:
             return [*lines, HOOK_LINE, *self.shared.plugin_lines(1)]

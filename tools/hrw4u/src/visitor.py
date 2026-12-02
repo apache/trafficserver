@@ -1027,11 +1027,12 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
         self._cachekey = cachekey.CacheKeySection()
         self._visit_cachekey_items(ctx.sectionBody())
 
-        for error in self._cachekey.conflicts():
-            with self.trap(error.statement.source or ctx):
-                raise error
-
-        self.output.extend(self._cachekey.render())
+        try:
+            self.output.extend(self._cachekey.render())
+        except ExceptionGroup as group:
+            for error in group.exceptions:
+                with self.trap(error.statement.source or ctx):
+                    raise error
 
     def _visit_cachekey_items(self, items: Sequence[hrw4uParser.SectionBodyContext | hrw4uParser.BlockItemContext]) -> None:
         """Visit the items of the section body or an arm's block.
