@@ -684,6 +684,7 @@ EventProcessor::schedule(Event *e, EventType etype)
   ink_assert(etype < MAX_EVENT_TYPES);
 
   if (TSSystemState::is_event_system_shut_down()) {
+    e->free();
     return nullptr;
   }
 
