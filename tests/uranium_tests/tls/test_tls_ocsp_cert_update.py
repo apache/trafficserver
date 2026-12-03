@@ -13,7 +13,8 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""A certificate replaced through TSSslServerCertUpdate gets its own OCSP stapling, not the replaced certificate's."""
+"""A certificate replaced through TSSslServerCertUpdate gets its own OCSP stapling, not the replaced certificate's, and a
+name only some of the line's certificates have is not served the others after an update."""
 
 import re
 import subprocess
@@ -56,13 +57,16 @@ def serial_of(certificate: Path) -> str:
     return openssl("x509", "-in", certificate, "-noout", "-serial").strip().partition("=")[2]
 
 
-def issue(directory: Path, name: str, key_options: tuple[str, ...], serial: int) -> Path:
-    """Issue a certificate for server.example.com from the OCSP test CA, naming a responder nothing answers at.
+def issue(
+    directory: Path, name: str, key_options: tuple[str, ...], serial: int, hosts: tuple[str, ...] = ("server.example.com",)
+) -> Path:
+    """Issue a certificate from the OCSP test CA, naming a responder nothing answers at.
 
     :param directory: Directory that receives the certificate, its key and intermediate files.
     :param name: File name of the certificate without its extension; the key is beside it in a .key file.
     :param key_options: openssl req -newkey arguments for the key.
     :param serial: Serial number of the certificate.
+    :param hosts: Names the certificate covers; the first is also its common name.
     :return: The PEM certificate.
     """
 
@@ -70,10 +74,11 @@ def issue(directory: Path, name: str, key_options: tuple[str, ...], serial: int)
     request = directory / f"{name}.csr"
     extensions = directory / f"{name}.ext"
     certificate = directory / f"{name}.pem"
+    alt_names = ",".join(f"DNS:{host}" for host in hosts)
     extensions.write_text(
-        "basicConstraints=CA:FALSE\nsubjectAltName=DNS:server.example.com\nauthorityInfoAccess=OCSP;URI:http://127.0.0.1:1\n"
+        f"basicConstraints=CA:FALSE\nsubjectAltName={alt_names}\nauthorityInfoAccess=OCSP;URI:http://127.0.0.1:1\n"
     )
-    openssl("req", "-new", "-newkey", *key_options, "-nodes", "-keyout", key, "-subj", "/CN=server.example.com", "-out", request)
+    openssl("req", "-new", "-newkey", *key_options, "-nodes", "-keyout", key, "-subj", f"/CN={hosts[0]}", "-out", request)
     openssl(
         "x509",
         "-req",
@@ -262,3 +267,69 @@ def test_tls_ocsp_cert_update_keeps_other_certificate(ats_factory: ATSFactory, v
     certificate, serial = stapled_serial(ats, version, "ecdsa")
     assert certificate.strip() in ec.read_text(), f"the ECDSA-only client did not get the EC certificate: {certificate}"
     assert serial == serial_of(ec), f"the EC certificate's response was not stapled after the RSA one was replaced: {serial}"
+
+
+def received_certificate(ats: ATS, version: str, host: str) -> str:
+    """Connect as a client that accepts RSA and EC certificates, asking for @a host, and return the certificate it gets.
+
+    :param ats: The running Traffic Server.
+    :param version: s_client protocol option, without the leading dash.
+    :param host: Server name the client sends.
+    :return: The server certificate in PEM.
+    """
+
+    result = ats.run_shell(f"openssl s_client -connect 127.0.0.1:{ats.https_port} -{version} -servername {host} </dev/null")
+    assert result.returncode == 0, result.output
+    certificate = re.search(
+        r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", result.output.split("Server certificate")[-1], re.S
+    )
+    assert certificate is not None, result.output
+    return certificate.group(0)
+
+
+def ecdsa_only_connects(ats: ATS, version: str, host: str) -> bool:
+    """Return whether a client that accepts only ECDSA certificates completes a handshake asking for @a host.
+
+    :param ats: The running Traffic Server.
+    :param version: s_client protocol option, without the leading dash.
+    :param host: Server name the client sends.
+    """
+
+    result = ats.run_shell(
+        f"openssl s_client -connect 127.0.0.1:{ats.https_port} -{version} {CLIENT_OPTIONS['ecdsa'][version]} -servername {host} "
+        "</dev/null"
+    )
+    return result.returncode == 0
+
+
+@pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
+def test_tls_cert_update_keeps_name_of_one_certificate_to_it(ats_factory: ATSFactory, version: str) -> None:
+    """A name only the RSA certificate of an RSA+EC line has is not served the EC certificate after an update, and a client
+    that could use either gets the new RSA one.
+
+    BoringSSL builds give each certificate a context of its own, so this passes there with or without the fix.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param version: s_client protocol option, without the leading dash.
+    """
+
+    directory = ats_factory.run_directory
+    rsa = issue(directory, "line-rsa", ("rsa:2048",), 0x6B1, ("server.example.com", "only-rsa.example.com"))
+    ec = issue(directory, "line-ec", ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), 0x6E1)
+    replacement = replacement_file(issue(directory, "new-rsa", ("rsa:2048",), 0x6B2, ("only-rsa.example.com",)))
+    ats = start_ats(ats_factory, [rsa, ec], [ocsp_response(rsa, directory / "rsa.der"), ocsp_response(ec, directory / "ec.der")])
+
+    assert ecdsa_only_connects(ats, version, "server.example.com"), (
+        "the ECDSA-only client could not connect to a name both certificates have"
+    )
+    certificate = received_certificate(ats, version, "only-rsa.example.com")
+    assert certificate.strip() in rsa.read_text(), f"before the update, the name was not served its certificate: {certificate}"
+    assert not ecdsa_only_connects(ats, version, "only-rsa.example.com"), (
+        "before the update, the name was served the EC certificate"
+    )
+    update_certificate(ats, replacement)
+    assert not ecdsa_only_connects(ats, version, "only-rsa.example.com"), "after the update, the name was served the EC certificate"
+    certificate = received_certificate(ats, version, "only-rsa.example.com")
+    assert certificate.strip() in replacement.read_text(), (
+        f"after the update, the name was not served the new certificate: {certificate}"
+    )

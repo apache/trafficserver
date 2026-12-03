@@ -81,6 +81,10 @@
 #endif
 
 #include <algorithm>
+#include <numeric>
+#include <cctype>
+#include <set>
+#include <unordered_map>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -2385,9 +2389,74 @@ SSLMultiCertConfigLoader::_set_keylog_callback(SSL_CTX *ctx)
   return true;
 }
 
+// The load data of only the line's certificates at the given positions, in that order; lists the line leaves empty stay empty.
+static SSLMultiCertConfigLoader::CertLoadData
+certificates_load_data(SSLMultiCertConfigLoader::CertLoadData const &data, std::vector<size_t> const &indices)
+{
+  SSLMultiCertConfigLoader::CertLoadData some;
+
+  for (size_t index : indices) {
+    some.cert_names_list.push_back(data.cert_names_list[index]);
+    if (index < data.key_list.size()) {
+      some.key_list.push_back(data.key_list[index]);
+    }
+    if (index < data.ca_list.size()) {
+      some.ca_list.push_back(data.ca_list[index]);
+    }
+    if (index < data.ocsp_list.size()) {
+      some.ocsp_list.push_back(data.ocsp_list[index]);
+    }
+    if (index < data.cert_type_list.size()) {
+      some.cert_type_list.push_back(data.cert_type_list[index]);
+    }
+  }
+  return some;
+}
+
+// The positions of the line's certificates the name is registered to: all of them for a name they all have, or the one
+// certificate whose own names include it, matched as SSLContextStorage::lookup matches a name, exactly before by wildcard.
+// Empty if the name is none of the line's.
+static std::vector<size_t>
+certificates_for_name(std::string_view name, std::set<std::string> const &common_names,
+                      std::unordered_map<int, std::set<std::string>> const &unique_names, size_t count)
+{
+  std::string lower{name};
+  std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+  auto const             dot       = lower.find('.');
+  std::string_view const subdomain = dot == std::string::npos ? std::string_view{} : std::string_view{lower}.substr(dot + 1);
+
+  auto const matches = [&](std::string const &candidate, bool wildcard) {
+    std::string candidate_lower{candidate};
+    std::transform(candidate_lower.begin(), candidate_lower.end(), candidate_lower.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    if (!wildcard) {
+      return candidate_lower == lower;
+    }
+    return !subdomain.empty() && candidate_lower.size() > 2 && candidate_lower.compare(0, 2, "*.") == 0 &&
+           std::string_view{candidate_lower}.substr(2) == subdomain;
+  };
+  for (bool wildcard : {false, true}) {
+    for (auto const &candidate : common_names) {
+      if (matches(candidate, wildcard)) {
+        std::vector<size_t> all(count);
+        std::iota(all.begin(), all.end(), 0);
+        return all;
+      }
+    }
+    for (auto const &[index, names] : unique_names) {
+      for (auto const &candidate : names) {
+        if (matches(candidate, wildcard)) {
+          return {static_cast<size_t>(index)};
+        }
+      }
+    }
+  }
+  return {};
+}
+
 SSL_CTX *
 SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigParams *sslMultiCertSettings, const char *cert_path,
-                       const char *key_path)
+                       const char *key_path, std::string_view name)
 {
   SSLMultiCertConfigLoader                       loader(params);
   std::vector<X509 *>                            cert_list;
@@ -2403,6 +2472,13 @@ SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigPa
   }
   if (!loaded) {
     return nullptr;
+  }
+  // A name not all of the line's certificates have is registered to a context of one of them, and its replacement keeps to
+  // it: the others may not cover the name.
+  if (cert_path != nullptr && !name.empty()) {
+    if (auto const kept = certificates_for_name(name, common_names, unique_names, data.cert_names_list.size()); !kept.empty()) {
+      data = certificates_load_data(data, kept);
+    }
   }
 
   std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(nullptr, &SSL_CTX_free);

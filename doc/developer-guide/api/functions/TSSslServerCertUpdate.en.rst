@@ -39,4 +39,5 @@ Description
 :file:`ssl_multicert.yaml` based on the common name in :arg:`cert_path`. if :arg:`key_path` is set
 to nullptr, the function will use :arg:`cert_path` for both certificate and private key.
 :func:`TSSslServerCertUpdate` returns `TS_SUCCESS` only if there exists such a mapping,
-:arg:`cert_path` is a valid cert, and the context is updated to use that cert.
+:arg:`cert_path` is a valid cert, and the context is updated to use that cert. If the common name is one that not all of
+the entry's certificates have, the updated context is built only from the certificate it is registered to.
