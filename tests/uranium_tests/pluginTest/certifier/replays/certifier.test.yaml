@@ -63,6 +63,76 @@ urtest:
           - path: "{LOG_DIR}/traffic.out"
             contains: "creating shadow certs"
 
+    # The generated certificate must certify a key of its own, held in the
+    # store, so that TLS handshakes never exercise the CA signing key. The
+    # checks record their results in files so that file_checks can report
+    # which property failed.
+    - name: leaf-key-is-not-ca-key
+      replay: https.replay.yaml
+      ats:
+        post_client_commands:
+          - >-
+            openssl x509 -in {CONFIG_DIR}/certifier-certs/store/4f5/www.tls.com.crt
+            -noout -pubkey > {ATS_ROOT}/leaf-pubkey.pem
+          - >-
+            openssl x509 -in {CONFIG_DIR}/certifier-certs/ca.cert
+            -noout -pubkey > {ATS_ROOT}/ca-pubkey.pem
+          - >-
+            if cmp -s {ATS_ROOT}/leaf-pubkey.pem {ATS_ROOT}/ca-pubkey.pem;
+            then echo "leaf key: CA key"; else echo "leaf key: distinct"; fi
+            > {ATS_ROOT}/leaf-key-check.txt
+          - >-
+            if openssl pkey -in {CONFIG_DIR}/certifier-certs/store/certifier-leaf.key -pubout 2>/dev/null
+            | cmp -s - {ATS_ROOT}/leaf-pubkey.pem;
+            then echo "store key: matches leaf"; else echo "store key: mismatch"; fi
+            > {ATS_ROOT}/store-key-check.txt
+          # The checked-in CA has expired, so only the signature is verified.
+          - >-
+            openssl verify -no_check_time -CAfile {CONFIG_DIR}/certifier-certs/ca.cert
+            {CONFIG_DIR}/certifier-certs/store/4f5/www.tls.com.crt > {ATS_ROOT}/verify.txt 2>&1 || true
+        file_checks:
+          - path: "{ATS_ROOT}/leaf-key-check.txt"
+            contains: "leaf key: distinct"
+          - path: "{ATS_ROOT}/store-key-check.txt"
+            contains: "store key: matches leaf"
+          - path: "{ATS_ROOT}/verify.txt"
+            contains: "www.tls.com.crt: OK"
+
+    # A stored certificate issued for the CA key cannot be served with the
+    # leaf key, so the plugin must issue a replacement rather than use it.
+    - name: replace-ca-keyed-cert
+      replay: https.replay.yaml
+      ats:
+        pre_start_commands:
+          - "install -d -m 0777 {CONFIG_DIR}/certifier-certs/store/4f5"
+          - "chmod 0666 {CONFIG_DIR}/certifier-certs/ca-serial.txt"
+          - >-
+            openssl req -new -key {CONFIG_DIR}/certifier-certs/ca.key -subj /CN=www.tls.com
+            -out {ATS_ROOT}/ca-keyed.csr
+          - >-
+            openssl x509 -req -in {ATS_ROOT}/ca-keyed.csr -CA {CONFIG_DIR}/certifier-certs/ca.cert
+            -CAkey {CONFIG_DIR}/certifier-certs/ca.key -set_serial 7 -days 30
+            -out {CONFIG_DIR}/certifier-certs/store/4f5/www.tls.com.crt
+          - "chmod 0666 {CONFIG_DIR}/certifier-certs/store/4f5/www.tls.com.crt"
+        post_client_commands:
+          - >-
+            openssl x509 -in {CONFIG_DIR}/certifier-certs/store/4f5/www.tls.com.crt
+            -noout -pubkey > {ATS_ROOT}/leaf-pubkey.pem
+          - >-
+            openssl x509 -in {CONFIG_DIR}/certifier-certs/ca.cert
+            -noout -pubkey > {ATS_ROOT}/ca-pubkey.pem
+          - >-
+            if cmp -s {ATS_ROOT}/leaf-pubkey.pem {ATS_ROOT}/ca-pubkey.pem;
+            then echo "leaf key: CA key"; else echo "leaf key: distinct"; fi
+            > {ATS_ROOT}/leaf-key-check.txt
+        file_checks:
+          - path: "{ATS_ROOT}/leaf-key-check.txt"
+            contains: "leaf key: distinct"
+          - path: "{LOG_DIR}/traffic.out"
+            contains: "does not match the leaf key"
+          - path: "{LOG_DIR}/traffic.out"
+            contains: "creating shadow certs"
+
     - name: reuse
       replay: https-two-sessions.replay.yaml
       ats:
