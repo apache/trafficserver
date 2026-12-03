@@ -219,11 +219,7 @@ NetHandler::close_from_foreign_thread(NetEvent *ne, int closed_value)
   if (!(prev & NetEvent::HANDOFF_QUEUED)) {
     handoff_list.push(ne);
   }
-  if (likely(thread)) {
-    thread->tail_cb->signalActivity();
-  } else if (trigger_event) {
-    trigger_event->ethread->tail_cb->signalActivity();
-  }
+  thread->tail_cb->signalActivity();
 }
 
 int
@@ -446,7 +442,7 @@ NetHandler::mainNetEvent(int event, Event *e)
     }
     return EVENT_CONT;
   } else {
-    ink_assert(trigger_event == e && (event == EVENT_INTERVAL || event == EVENT_POLL));
+    ink_assert(event == EVENT_INTERVAL || event == EVENT_POLL);
     return this->waitForActivity(-1);
   }
 }
