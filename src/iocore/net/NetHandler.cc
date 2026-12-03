@@ -42,9 +42,6 @@ DbgCtl dbg_ctl_v_net_queue{"v_net_queue"};
 
 } // end anonymous namespace
 
-std::atomic<int32_t>  NetHandler::additional_accepts{0};
-std::atomic<uint32_t> NetHandler::per_client_max_connections_in{0};
-
 // NetHandler method definitions
 
 NetHandler::NetHandler() : Continuation(nullptr)
@@ -244,12 +241,6 @@ NetHandler::update_nethandler_config(const char *str, RecDataT, RecData data, vo
   } else if (name == "proxy.config.net.inactivity_cop_budget"sv) {
     updated_index = Config::Index::INACTIVITY_COP_BUDGET;
     Dbg(dbg_ctl_net_queue, "proxy.config.net.inactivity_cop_budget updated to %" PRId64, data.rec_int);
-  } else if (name == "proxy.config.net.additional_accepts"sv) {
-    NetHandler::additional_accepts.store(data.rec_int, std::memory_order_relaxed);
-    Dbg(dbg_ctl_net_queue, "proxy.config.net.additional_accepts updated to %" PRId64, data.rec_int);
-  } else if (name == "proxy.config.net.per_client.max_connections_in"sv) {
-    NetHandler::per_client_max_connections_in.store(data.rec_int, std::memory_order_relaxed);
-    Dbg(dbg_ctl_net_queue, "proxy.config.net.per_client.max_connections_in updated to %" PRId64, data.rec_int);
   }
 
   if (updated_index) {
@@ -284,31 +275,14 @@ NetHandler::init_for_process()
   global_config.default_inactivity_timeout = RecGetRecordInt("proxy.config.net.default_inactivity_timeout").value_or(0);
   global_config.inactivity_cop_budget      = RecGetRecordInt("proxy.config.net.inactivity_cop_budget").value_or(4096);
 
-  // Atomic configurations.
-  {
-    int32_t val = 0;
-    val         = RecGetRecordInt("proxy.config.net.additional_accepts").value_or(0);
-    additional_accepts.store(val, std::memory_order_relaxed);
-  }
-  {
-    uint32_t val = 0;
-    val          = RecGetRecordInt("proxy.config.net.per_client.max_connections_in").value_or(0);
-    per_client_max_connections_in.store(val, std::memory_order_relaxed);
-  }
-
   RecRegisterConfigUpdateCb("proxy.config.net.max_connections_in", update_nethandler_config, nullptr);
   RecRegisterConfigUpdateCb("proxy.config.net.max_requests_in", update_nethandler_config, nullptr);
   RecRegisterConfigUpdateCb("proxy.config.net.default_inactivity_timeout", update_nethandler_config, nullptr);
   RecRegisterConfigUpdateCb("proxy.config.net.inactivity_cop_budget", update_nethandler_config, nullptr);
-  RecRegisterConfigUpdateCb("proxy.config.net.additional_accepts", update_nethandler_config, nullptr);
-  RecRegisterConfigUpdateCb("proxy.config.net.per_client.max_connections_in", update_nethandler_config, nullptr);
 
   Dbg(dbg_ctl_net_queue, "proxy.config.net.max_connections_in updated to %d", global_config.max_connections_in);
   Dbg(dbg_ctl_net_queue, "proxy.config.net.max_requests_in updated to %d", global_config.max_requests_in);
   Dbg(dbg_ctl_net_queue, "proxy.config.net.default_inactivity_timeout updated to %d", global_config.default_inactivity_timeout);
-  Dbg(dbg_ctl_net_queue, "proxy.config.net.additional_accepts updated to %d", additional_accepts.load(std::memory_order_relaxed));
-  Dbg(dbg_ctl_net_queue, "proxy.config.net.per_client.max_connections_in updated to %d",
-      per_client_max_connections_in.load(std::memory_order_relaxed));
 }
 
 //
@@ -746,18 +720,4 @@ NetHandler::remove_from_active_queue(NetEvent *ne)
     active_queue.remove(ne);
     --active_queue_size;
   }
-}
-
-int
-NetHandler::get_additional_accepts()
-{
-  int config_value = additional_accepts.load(std::memory_order_relaxed) + 1;
-  return (config_value > 0 ? config_value : INT32_MAX - 1);
-}
-
-int
-NetHandler::get_per_client_max_connections_in()
-{
-  int config_value = per_client_max_connections_in.load(std::memory_order_relaxed);
-  return std::max(config_value, 0);
 }
