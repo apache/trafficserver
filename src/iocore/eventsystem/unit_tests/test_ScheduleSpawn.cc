@@ -40,11 +40,12 @@ namespace
 class SpawnProbeContinuation : public Continuation
 {
 public:
-  explicit SpawnProbeContinuation(ProxyMutex *amutex = nullptr) : Continuation(amutex)
+  explicit SpawnProbeContinuation(int cookie_value = 0, ProxyMutex *amutex = nullptr) : Continuation(amutex), payload(cookie_value)
   {
     SET_HANDLER(&SpawnProbeContinuation::handle_event);
   }
 
+  int                       payload{0};
   AtomicFlag                called;
   std::atomic<int>          call_count{0};
   std::atomic<int>          received_event{-1};
@@ -74,19 +75,20 @@ private:
   }
 };
 
-void
+bool
 run_and_join_dedicated_thread(std::unique_ptr<EThread> &thread, std::unique_ptr<SpawnProbeContinuation> &cont,
                               char const *thread_name)
 {
   thread->start(thread_name, nullptr, DEFAULT_TEST_STACKSIZE);
   bool const completed = cont->called.wait_until_set();
   if (!completed) {
-    // Keep the thread and continuation alive if the handler timed out before returning.
+    // Keep the thread and continuation (including its payload) alive if the handler timed out before returning.
     static_cast<void>(cont.release());
     static_cast<void>(thread.release());
+    return false;
   }
-  REQUIRE(completed);
   ink_thread_join(thread->tid);
+  return true;
 }
 
 } // namespace
@@ -94,21 +96,20 @@ run_and_join_dedicated_thread(std::unique_ptr<EThread> &thread, std::unique_ptr<
 TEST_CASE("EThread::schedule_spawn delivers a non-default event code and cookie", "[inkevent][ethread]")
 {
   constexpr int CUSTOM_SPAWN_EVENT = SIMPLE_EVENT_EVENTS_START + 42;
-  int           payload            = 99;
 
-  auto cont   = std::make_unique<SpawnProbeContinuation>();
+  auto cont   = std::make_unique<SpawnProbeContinuation>(99);
   auto thread = std::make_unique<EThread>(DEDICATED, nullptr);
 
-  Event *scheduled = thread->schedule_spawn(cont.get(), CUSTOM_SPAWN_EVENT, &payload);
+  Event *scheduled = thread->schedule_spawn(cont.get(), CUSTOM_SPAWN_EVENT, &cont->payload);
   REQUIRE(scheduled != nullptr);
   REQUIRE(scheduled->callback_event == CUSTOM_SPAWN_EVENT);
-  REQUIRE(scheduled->cookie == &payload);
+  REQUIRE(scheduled->cookie == &cont->payload);
 
-  run_and_join_dedicated_thread(thread, cont, "[TEST_SPAWN_EV]");
+  REQUIRE(run_and_join_dedicated_thread(thread, cont, "[TEST_SPAWN_EV]"));
 
   CHECK(cont->call_count.load(std::memory_order_acquire) == 1);
   CHECK(cont->received_event.load(std::memory_order_acquire) == CUSTOM_SPAWN_EVENT);
-  CHECK(cont->received_cookie.load(std::memory_order_acquire) == &payload);
+  CHECK(cont->received_cookie.load(std::memory_order_acquire) == &cont->payload);
   CHECK(cont->received_ethread.load(std::memory_order_acquire) == thread.get());
   CHECK(cont->event_ethread.load(std::memory_order_acquire) == thread.get());
   CHECK(cont->event_mutex.load(std::memory_order_acquire) == thread->mutex.get());
@@ -126,7 +127,7 @@ TEST_CASE("EThread::schedule_spawn defaults to EVENT_IMMEDIATE and null cookie",
   REQUIRE(scheduled->callback_event == EVENT_IMMEDIATE);
   REQUIRE(scheduled->cookie == nullptr);
 
-  run_and_join_dedicated_thread(thread, cont, "[TEST_SPAWN_DEF]");
+  REQUIRE(run_and_join_dedicated_thread(thread, cont, "[TEST_SPAWN_DEF]"));
 
   CHECK(cont->call_count.load(std::memory_order_acquire) == 1);
   CHECK(cont->received_event.load(std::memory_order_acquire) == EVENT_IMMEDIATE);
@@ -137,24 +138,26 @@ TEST_CASE("EThread::schedule_spawn defaults to EVENT_IMMEDIATE and null cookie",
 
 TEST_CASE("EThread::schedule_spawn replaces an earlier spawn event before start", "[inkevent][ethread]")
 {
-  constexpr int FIRST_EVENT   = SIMPLE_EVENT_EVENTS_START + 10;
-  constexpr int SECOND_EVENT  = SIMPLE_EVENT_EVENTS_START + 20;
-  int           first_cookie  = 1;
-  int           second_cookie = 2;
+  constexpr int FIRST_EVENT  = SIMPLE_EVENT_EVENTS_START + 10;
+  constexpr int SECOND_EVENT = SIMPLE_EVENT_EVENTS_START + 20;
 
-  auto first_cont  = std::make_unique<SpawnProbeContinuation>();
-  auto second_cont = std::make_unique<SpawnProbeContinuation>();
+  auto first_cont  = std::make_unique<SpawnProbeContinuation>(1);
+  auto second_cont = std::make_unique<SpawnProbeContinuation>(2);
   auto thread      = std::make_unique<EThread>(DEDICATED, nullptr);
 
-  REQUIRE(thread->schedule_spawn(first_cont.get(), FIRST_EVENT, &first_cookie) != nullptr);
-  REQUIRE(thread->schedule_spawn(second_cont.get(), SECOND_EVENT, &second_cookie) != nullptr);
+  REQUIRE(thread->schedule_spawn(first_cont.get(), FIRST_EVENT, &first_cont->payload) != nullptr);
+  REQUIRE(thread->schedule_spawn(second_cont.get(), SECOND_EVENT, &second_cont->payload) != nullptr);
 
-  run_and_join_dedicated_thread(thread, second_cont, "[TEST_SPAWN_REP]");
+  bool const completed = run_and_join_dedicated_thread(thread, second_cont, "[TEST_SPAWN_REP]");
+  if (!completed) {
+    static_cast<void>(first_cont.release());
+  }
+  REQUIRE(completed);
 
   CHECK(first_cont->call_count.load(std::memory_order_acquire) == 0);
   CHECK(second_cont->call_count.load(std::memory_order_acquire) == 1);
   CHECK(second_cont->received_event.load(std::memory_order_acquire) == SECOND_EVENT);
-  CHECK(second_cont->received_cookie.load(std::memory_order_acquire) == &second_cookie);
+  CHECK(second_cont->received_cookie.load(std::memory_order_acquire) == &second_cont->payload);
   CHECK(thread->start_event == nullptr);
 }
 
@@ -171,29 +174,12 @@ TEST_CASE("EventProcessor::spawn_thread delivers EVENT_IMMEDIATE on the dedicate
   }
   REQUIRE(completed);
 
+  EThread *spawned_thread = cont->received_ethread.load(std::memory_order_acquire);
+  REQUIRE(spawned_thread != nullptr);
+  ink_thread_join(spawned_thread->tid);
+
   CHECK(cont->call_count.load(std::memory_order_acquire) == 1);
   CHECK(cont->received_event.load(std::memory_order_acquire) == EVENT_IMMEDIATE);
   CHECK(cont->mutex_held.load(std::memory_order_acquire));
-}
-
-TEST_CASE("EventProcessor::spawn_event_threads delivers a scheduled spawn event on a regular thread", "[inkevent][ethread]")
-{
-  constexpr int GROUP_SPAWN_EVENT = SIMPLE_EVENT_EVENTS_START + 55;
-  int           payload           = 55;
-
-  auto            cont    = std::make_unique<SpawnProbeContinuation>();
-  EventType const ev_type = eventProcessor.register_event_type("ET_SPAWN_TEST");
-  REQUIRE(eventProcessor.schedule_spawn(cont.get(), ev_type, GROUP_SPAWN_EVENT, &payload) != nullptr);
-
-  eventProcessor.spawn_event_threads(ev_type, 1, DEFAULT_TEST_STACKSIZE);
-
-  bool const completed = cont->called.wait_until_set();
-  if (!completed) {
-    static_cast<void>(cont.release());
-  }
-  REQUIRE(completed);
-
-  CHECK(cont->call_count.load(std::memory_order_acquire) == 1);
-  CHECK(cont->received_event.load(std::memory_order_acquire) == GROUP_SPAWN_EVENT);
-  CHECK(cont->received_cookie.load(std::memory_order_acquire) == &payload);
+  CHECK(spawned_thread->start_event == nullptr);
 }

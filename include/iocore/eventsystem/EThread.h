@@ -292,13 +292,16 @@ public:
   */
   Event *schedule_every_local(Continuation *c, ink_hrtime aperiod, int callback_event = EVENT_INTERVAL, void *cookie = nullptr);
 
-  /** Schedule an event called once when the thread is spawned.
+  /** Schedule an event called once when the thread starts.
 
-      This is useful only for regular threads and if called before @c Thread::start. The event will be
-      called first before the event loop.
+      Call before @c Thread::start. This replaces any existing start event, including the event
+      passed to a dedicated thread's constructor. At startup, the thread passes @a ev to @a c's
+      handler, before the event loop on regular threads.
 
-      @note This will override the event for a dedicate thread so that this is called instead of the
-      event passed to the constructor.
+      @param[in] c Continuation to call back when the thread starts.
+      @param[in] ev Event code passed to @a c's handler (defaults to @c EVENT_IMMEDIATE).
+      @param[in] cookie User-defined pointer stored in the start event's @c cookie field.
+      @return Start event scheduled on this thread.
   */
   Event *schedule_spawn(Continuation *c, int ev = EVENT_IMMEDIATE, void *cookie = nullptr);
 
