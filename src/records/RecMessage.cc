@@ -190,11 +190,12 @@ fits_in_message(const RecMessage *msg, intptr_t offset, intptr_t len)
   return offset >= msg->o_start && offset <= msg->o_end && len <= msg->o_end - offset;
 }
 
-// The string offsets are relative to the record and become pointers only once the string is known to end
-// inside the message.
+// The string offsets are relative to the record and become pointers only once the string is known to start and end
+// inside the record's own element, which ends at ele_end. A string reaching into a later element would restore that
+// element's bytes as this record's name or value.
 template <typename Char>
 bool
-resolve_string(RecMessage *msg, const RecRecord *r, Char *&str)
+resolve_string(RecMessage *msg, const RecRecord *r, intptr_t ele_end, Char *&str)
 {
   if (str == nullptr) {
     return true;
@@ -207,12 +208,12 @@ resolve_string(RecMessage *msg, const RecRecord *r, Char *&str)
     return false;
   }
   intptr_t const offset = (reinterpret_cast<const char *>(r) - reinterpret_cast<const char *>(msg)) + rel;
-  if (!fits_in_message(msg, offset, 1)) {
+  if (offset >= ele_end) {
     return false;
   }
 
   char *p = reinterpret_cast<char *>(msg) + offset;
-  if (memchr(p, '\0', msg->o_end - offset) == nullptr) {
+  if (memchr(p, '\0', ele_end - offset) == nullptr) {
     return false;
   }
   str = p;
@@ -254,13 +255,8 @@ RecMessageUnmarshalNext(RecMessage *msg, RecMessageItr *itr, RecRecord **record)
     if (itr->next >= msg->entries) {
       return REC_ERR_FAIL;
     }
-    // The next element must start after this element's header and record, or it would overlap a record whose
-    // string offsets have already been turned into pointers.
-    intptr_t const current = reinterpret_cast<char *>(itr->ele_hdr) - reinterpret_cast<char *>(msg);
-    offset                 = itr->ele_hdr->o_next;
-    if (offset < current + ele_size) {
-      return corrupt("element overlaps the previous one");
-    }
+    // The iterator only ever holds an element whose end has been checked.
+    offset = itr->ele_hdr->o_next;
   }
 
   if (!fits_in_message(msg, offset, ele_size)) {
@@ -272,14 +268,22 @@ RecMessageUnmarshalNext(RecMessage *msg, RecMessageItr *itr, RecRecord **record)
     return corrupt("misaligned element");
   }
   eh = reinterpret_cast<RecMessageEleHdr *>(reinterpret_cast<char *>(msg) + offset);
-  if (itr != nullptr) {
-    itr->ele_hdr  = eh;
-    itr->next    += 1;
-  }
 
   // If the file is corrupt, ignore the rest of the file.
   if (eh->magic != REC_MESSAGE_ELE_MAGIC) {
     return corrupt("bad element magic");
+  }
+
+  // The writer stores the record's strings between the record and o_next, where the next element starts. An end
+  // inside this element's header or record would let the next element overlap a record whose string offsets have
+  // already been turned into pointers.
+  intptr_t const ele_end = eh->o_next;
+  if (ele_end < offset + ele_size || ele_end > msg->o_end) {
+    return corrupt("bad element end");
+  }
+  if (itr != nullptr) {
+    itr->ele_hdr  = eh;
+    itr->next    += 1;
   }
 
   r = reinterpret_cast<RecRecord *>(reinterpret_cast<char *>(eh) + sizeof(RecMessageEleHdr));
@@ -289,7 +293,7 @@ RecMessageUnmarshalNext(RecMessage *msg, RecMessageItr *itr, RecRecord **record)
   if (!REC_TYPE_IS_STAT(stored_value(&r->rec_type))) {
     return corrupt("not a stat record");
   }
-  if (!resolve_string(msg, r, r->name)) {
+  if (!resolve_string(msg, r, ele_end, r->name)) {
     return corrupt("bad record name");
   }
   // For a name already in the table, RecSetRecord() reads RECD_NULL data as a string pointer, which the bytes from
@@ -299,7 +303,7 @@ RecMessageUnmarshalNext(RecMessage *msg, RecMessageItr *itr, RecRecord **record)
     return corrupt("bad data type");
   }
   if (data_type == RECD_STRING) {
-    if (!resolve_string(msg, r, r->data.rec_string) || !resolve_string(msg, r, r->data_default.rec_string)) {
+    if (!resolve_string(msg, r, ele_end, r->data.rec_string) || !resolve_string(msg, r, ele_end, r->data_default.rec_string)) {
       return corrupt("bad string value");
     }
   }

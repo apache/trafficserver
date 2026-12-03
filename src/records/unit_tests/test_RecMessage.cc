@@ -29,6 +29,7 @@
 #include "../P_RecUtils.h"
 #include "records/RecCore.h"
 #include "test_Diags.h"
+#include "tscore/ink_align.h"
 #include "tscore/ink_memory.h"
 
 #include <cstring>
@@ -324,25 +325,38 @@ TEST_CASE("RecMessageUnmarshalNext stops at an element that does not fit the sna
     CHECK_THAT(only_warning(), gives_reason("element outside the snapshot"));
     ats_free(in);
   }
-  SECTION("a next element that does not come after the current one")
+  SECTION("an element that ends before its own record does")
   {
     // A record without a name has no string offset to resolve, so reading the first element again would succeed;
-    // only the ordering check can reject it.
+    // only the end check can reject it.
     RecMessage *msg = marshal_records(2, nullptr);
 
     first_element(msg)->o_next = msg->o_start;
 
     RecMessage *in = write_and_read(msg, path);
-    REQUIRE(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_OKAY);
-    CHECK(RecMessageUnmarshalNext(in, &itr, &got) == REC_ERR_FAIL);
-    CHECK_THAT(only_warning(), gives_reason("element overlaps the previous one"));
+    CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("bad element end"));
+    ats_free(in);
+  }
+  SECTION("an element that ends past the end of the snapshot")
+  {
+    RecMessage *msg = marshal_records(1);
+
+    // The read-back o_end is o_write, which is where the writer ends the last element.
+    first_element(msg)->o_next = msg->o_write + INK_MIN_ALIGN;
+
+    RecMessage *in = write_and_read(msg, path);
+    CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("bad element end"));
     ats_free(in);
   }
   SECTION("a next element past the end of the snapshot")
   {
     RecMessage *msg = marshal_records(2);
 
-    first_element(msg)->o_next = msg->o_end;
+    // The read-back o_end is o_write, so the first element still ends inside the snapshot and only the second does not
+    // fit in it.
+    first_element(msg)->o_next = msg->o_write;
 
     RecMessage *in = write_and_read(msg, path);
     REQUIRE(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_OKAY);
@@ -454,6 +468,67 @@ TEST_CASE("RecMessageUnmarshalNext stops at an element that does not fit the sna
     RecMessage *in = write_and_read(msg, path);
     CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
     CHECK_THAT(only_warning(), gives_reason("bad record name"));
+    ats_free(in);
+  }
+
+  std::filesystem::remove(path);
+}
+
+// A string that runs past its own element still ends inside the message, so only the element's end can stop the reader
+// from restoring a later element's bytes as this record's name or value.
+TEST_CASE("RecMessageUnmarshalNext keeps each string inside its own element", "[librecords][RecMessage]")
+{
+  auto          path = snap_path("ownelement");
+  RecMessageItr itr;
+  RecRecord    *got = nullptr;
+
+  SECTION("a name whose terminator is only in a later element")
+  {
+    RecMessage *msg   = marshal_records(2);
+    auto       *first = first_element(msg);
+    RecRecord  *r     = element_record(first);
+    char       *name  = reinterpret_cast<char *>(r) + reinterpret_cast<intptr_t>(r->name);
+    char       *end   = reinterpret_cast<char *>(msg) + first->o_next;
+
+    // Overwrite the terminator and the padding, so the first zero byte after the name is in the second element.
+    std::memset(name, 'x', end - name);
+
+    RecMessage *in = write_and_read(msg, path);
+    CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("bad record name"));
+    ats_free(in);
+  }
+  SECTION("a string value offset into a later element")
+  {
+    RecMessage *msg = RecMessageAlloc(RECG_NULL);
+    RecRecord   rec;
+
+    RecRecordInit(&rec);
+    rec.rec_type                = RECT_PROCESS;
+    rec.data_type               = RECD_STRING;
+    rec.name                    = "proxy.process.test.string";
+    rec.data.rec_string         = const_cast<char *>("value");
+    rec.data_default.rec_string = const_cast<char *>("dflt");
+    msg                         = RecMessageMarshal_Realloc(msg, &rec);
+
+    RecRecordInit(&rec);
+    rec.rec_type     = RECT_PROCESS;
+    rec.data_type    = RECD_INT;
+    rec.name         = "proxy.process.test.int";
+    rec.data.rec_int = 1;
+    msg              = RecMessageMarshal_Realloc(msg, &rec);
+
+    auto      *first       = first_element(msg);
+    RecRecord *r           = element_record(first);
+    RecRecord *second      = element_record(reinterpret_cast<RecMessageEleHdr *>(reinterpret_cast<char *>(msg) + first->o_next));
+    char      *second_name = reinterpret_cast<char *>(second) + reinterpret_cast<intptr_t>(second->name);
+
+    // The second record's name is a terminated string, so only the first element's end rejects this value.
+    r->data.rec_string = reinterpret_cast<char *>(second_name - reinterpret_cast<char *>(r));
+
+    RecMessage *in = write_and_read(msg, path);
+    CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("bad string value"));
     ats_free(in);
   }
 
