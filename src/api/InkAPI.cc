@@ -4340,7 +4340,7 @@ TSHttpSsnReenable(TSHttpSsn ssnp, TSEvent event)
     EThread *affinity_thread = cs->getThreadAffinity();
     if (affinity_thread && affinity_thread->is_event_type(ET_NET)) {
       NetHandler *nh = get_NetHandler(affinity_thread);
-      affinity_thread->schedule_imm(new TSHttpSsnCallback(cs, nh->mutex, event), ET_NET);
+      affinity_thread->schedule_imm(new TSHttpSsnCallback(cs, nh->mutex, event));
     } else {
       eventProcessor.schedule_imm(new TSHttpSsnCallback(cs, cs->mutex, event), ET_NET);
     }
@@ -4350,7 +4350,7 @@ TSHttpSsnReenable(TSHttpSsn ssnp, TSEvent event)
       EThread *affinity_thread = cs->getThreadAffinity();
       if (affinity_thread && affinity_thread->is_event_type(ET_NET)) {
         NetHandler *nh = get_NetHandler(affinity_thread);
-        affinity_thread->schedule_imm(new TSHttpSsnCallback(cs, nh->mutex, event), ET_NET);
+        affinity_thread->schedule_imm(new TSHttpSsnCallback(cs, nh->mutex, event));
       } else {
         eventProcessor.schedule_imm(new TSHttpSsnCallback(cs, cs->mutex, event), ET_NET);
       }
