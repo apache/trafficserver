@@ -23,7 +23,10 @@
 
 #include "tscore/Throttler.h"
 
-Throttler::Throttler(std::chrono::microseconds interval) : _interval{interval} {}
+Throttler::Throttler(std::chrono::microseconds interval)
+  : _last_allowed_time{TimePoint{Clock::time_point::min()}}, _interval{interval}
+{
+}
 
 bool
 Throttler::is_throttled(uint64_t &skipped_count)
