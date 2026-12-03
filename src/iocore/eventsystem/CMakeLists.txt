@@ -102,6 +102,10 @@ if(BUILD_TESTING)
   add_executable(test_ScheduleAfterShutdown unit_tests/test_ScheduleAfterShutdown.cc)
   target_link_libraries(test_ScheduleAfterShutdown ts::inkevent configmanager Catch2::Catch2WithMain)
   add_catch2_test(NAME test_ScheduleAfterShutdown COMMAND test_ScheduleAfterShutdown)
+
+  add_executable(test_ScheduleSpawn unit_tests/test_ScheduleSpawn.cc)
+  target_link_libraries(test_ScheduleSpawn ts::inkevent configmanager Catch2::Catch2WithMain)
+  add_catch2_test(NAME test_ScheduleSpawn COMMAND test_ScheduleSpawn)
 endif()
 
 clang_tidy_check(inkevent)

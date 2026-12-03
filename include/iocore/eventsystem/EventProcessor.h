@@ -78,12 +78,12 @@ class EThread;
 
   Callback event codes:
 
-  @b UNIX: For all of the scheduling functions, the callback_event
-  parameter is not used. On a callback, the event code passed in to
-  the continuation handler is always EVENT_IMMEDIATE.
-
-  @b NT: The value of the event code passed in to the continuation
-  handler is the value provided in the callback_event parameter.
+  For immediate, timed, positive-period, and spawn scheduling functions, the
+  event code passed to the continuation handler is the value provided in the
+  @c callback_event (or @c event) parameter. Negative-period (polling) events
+  usually receive @c EVENT_POLL, or the supplied @c callback_event on a timed
+  retry after mutex contention, so polling handlers must accept both.
+  Dedicated threads started via @c spawn_thread receive @c EVENT_IMMEDIATE.
 
   Event allocation policy:
 
@@ -108,10 +108,10 @@ public:
   /**
     Spawn an additional thread for calling back the continuation. Spawns
     a dedicated thread (EThread) that calls back the continuation passed
-    in as soon as possible.
+    in with @c EVENT_IMMEDIATE as soon as possible.
 
     @param cont continuation that the spawn thread will call back
-      immediately.
+      immediately with @c EVENT_IMMEDIATE.
     @return event object representing the start of the thread.
     @param[in] thr_name Name assigned to the new thread.
     @param[in] stacksize Stack size in bytes, or zero to use the configured default.

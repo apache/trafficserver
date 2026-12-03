@@ -583,9 +583,10 @@ EventProcessor::spawn_thread(Continuation *cont, const char *thr_name, size_t st
   // this is thread safe.
   Event *e = eventAllocator.alloc();
   e->init(cont, 0, 0);
-  e->ethread  = new EThread(DEDICATED, e);
-  e->mutex    = e->ethread->mutex;
-  cont->mutex = e->ethread->mutex;
+  e->callback_event = EVENT_IMMEDIATE;
+  e->ethread        = new EThread(DEDICATED, e);
+  e->mutex          = e->ethread->mutex;
+  cont->mutex       = e->ethread->mutex;
   {
     ink_scoped_mutex_lock lock(dedicated_thread_spawn_mutex);
     int const             n = n_dthreads.load(std::memory_order_relaxed);

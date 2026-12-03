@@ -389,7 +389,7 @@ EThread::execute()
   if (start_event) {
     {
       SCOPED_MUTEX_LOCK(lock, start_event->mutex, this);
-      start_event->continuation->handleEvent(EVENT_IMMEDIATE, start_event);
+      start_event->continuation->handleEvent(start_event->callback_event, start_event);
     }
     free_event(start_event);
     start_event = nullptr;
