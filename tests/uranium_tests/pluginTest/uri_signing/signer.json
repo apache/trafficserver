@@ -4,13 +4,13 @@
  "keys": [
   {
    "alg": "HS256",
-   "k": "SECRET00",
+   "k": "dXJpX3NpZ25pbmcgdGVzdCBzZWNyZXQga2V5IDAgZm9yIEhTMjU2",
    "kid": "0",
    "kty": "oct"
   },
   {
    "alg": "HS256",
-   "k": "SECRET01",
+   "k": "dXJpX3NpZ25pbmcgdGVzdCBzZWNyZXQga2V5IDEgZm9yIEhTMjU2",
    "kid": "1",
    "kty": "oct"
   }
