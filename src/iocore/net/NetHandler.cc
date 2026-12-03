@@ -86,22 +86,28 @@ NetHandler::stopIO(NetEvent *ne)
 
   ne->ep.stop();
 
-  run_queue.read_ready_list.remove(ne);
-  run_queue.write_ready_list.remove(ne);
-  if (ne->read.in_enabled_list) {
-    run_queue.read_enable_list.remove(ne);
-    ne->read.in_enabled_list = 0;
-  }
-  if (ne->write.in_enabled_list) {
-    run_queue.write_enable_list.remove(ne);
-    ne->write.in_enabled_list = 0;
-  }
+  run_queue.remove(ne);
   if (ne->handoff.load() & NetEvent::HANDOFF_QUEUED) {
     handoff_list.remove(ne);
     ne->handoff.store(0);
   }
 
   ne->nh = nullptr;
+}
+
+void
+NetHandler::RunQueue::remove(NetEvent *ne)
+{
+  read_ready_list.remove(ne);
+  write_ready_list.remove(ne);
+  if (ne->read.in_enabled_list) {
+    read_enable_list.remove(ne);
+    ne->read.in_enabled_list = 0;
+  }
+  if (ne->write.in_enabled_list) {
+    write_enable_list.remove(ne);
+    ne->write.in_enabled_list = 0;
+  }
 }
 
 void

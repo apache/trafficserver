@@ -114,6 +114,8 @@ public:
     // Take every NetEvent other threads enabled since the last drain, sync its polling, and move the ones with work to do
     // onto the ready lists.
     void drain_enable_lists();
+    // Take @a ne off every ready and enable list, so it is never scheduled again.
+    void remove(NetEvent *ne);
   };
   RunQueue run_queue;
 
