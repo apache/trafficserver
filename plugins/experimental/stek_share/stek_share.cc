@@ -50,8 +50,9 @@ static const nuraft::raft_params::return_method_type CALL_TYPE = nuraft::raft_pa
 
 static std::string conf_file_path;
 
-// Startup, reload and the shutdown hook all hold one mutex, so none of them overlaps another. Startup or a reload that
-// runs after the hook sees this and starts nothing: a raft server or updater started then would never be stopped.
+// The shutdown hook, reload, and the part of startup that launches raft and the updater all hold one mutex, so none of
+// them overlaps another. Startup or a reload that runs after the hook sees this and starts nothing: a raft server or
+// updater started then would never be stopped.
 static bool lifecycle_shut_down = false;
 
 std::shared_ptr<PluginConfig> plugin_config;
@@ -97,6 +98,7 @@ shutdown_handler(TSCont /* contp ATS_UNUSED */, TSEvent event, void * /* edata A
 {
   if (event == TS_EVENT_LIFECYCLE_SHUTDOWN) {
     lifecycle_shut_down = true;
+    Dbg(dbg_ctl, "Shutting down: stopping the STEK updater and Raft.");
     // Stop the updater before tearing raft down: it calls into the raft server
     // and dereferences the state machine, which shutdown() stops and reset() frees.
     plugin_threads.terminate();
@@ -604,7 +606,7 @@ TSPluginInit(int argc, const char *argv[])
     }
   }
 
-  // Added only after startup is done: a reload delivered earlier would start a raft server that the startup init_raft()
+  // Registered last: a reload delivered before startup finished would start a raft server that the startup init_raft()
   // then replaces without stopping it.
   TSLifecycleHookAdd(TS_LIFECYCLE_MSG_HOOK, TSContCreate(message_handler, lifecycle_mutex));
 }

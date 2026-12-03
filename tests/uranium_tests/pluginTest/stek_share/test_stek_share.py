@@ -23,11 +23,13 @@ from pathlib import Path
 import re
 import shlex
 import signal
+import sys
 import time
 
 import pytest
 
 from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceFactory
+from tools.uranium.services.service_utils import wait_for_file_lines
 
 TEST_DIRECTORY = Path(__file__).parent
 
@@ -55,6 +57,15 @@ STEK_SHARE__FOLLOWER_STEK = re.compile(
 STEK_SHARE__LEADER_STEK = re.compile(r"Using (?:initial|new) STEK: ([0-9A-F]+)")
 
 STEK_SHARE__UPDATER_STOPPED = "Stopping STEK updater thread"
+
+STEK_SHARE__SHUTDOWN_HOOK = "Shutting down: stopping the STEK updater and Raft."
+
+STEK_SHARE__SKIPPED_STARTUP = "Shutdown began during plugin init, not starting Raft."
+
+STEK_SHARE__STARTUP_FAILURE = re.compile(
+    r"Config load failed|Raft initialization failed|Failed to create the STEK updater thread|Must specify|"
+    r"Cannot load|Wrong server|Unknown error while loading"
+)
 
 
 def configure_origin(services: ServiceFactory) -> OriginServer:
@@ -299,22 +310,6 @@ def test_stek_share(ats_factory: ATSFactory, services: ServiceFactory, curl: Cur
     verify_clean_shutdown(_ats_nodes=_ats_nodes)
 
 
-def wait_for_text(path: Path, text: str, timeout: float) -> None:
-    """Wait until a log file contains a string.
-
-    :param path: Log file to read.
-    :param text: Text that must appear.
-    :param timeout: Maximum number of seconds to wait.
-    """
-
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if path.exists() and text in path.read_text(errors="replace"):
-            return
-        time.sleep(0.05)
-    raise AssertionError(f"{text!r} did not appear in {path} within {timeout} seconds")
-
-
 def traffic_server_pid(ats: ATS, timeout: float) -> int:
     """Find the traffic_server process that writes this instance's traffic.out.
 
@@ -363,9 +358,9 @@ def send_sigterm_to_event_thread(pid: int) -> None:
 def suppress_unstarted_acceptor_leaks(ats: ATS, path: Path) -> None:
     """Let LeakSanitizer ignore the HTTP acceptors of a server stopped during startup.
 
-    Traffic Server builds its acceptors before plugin init and frees them only
-    once the proxy has started, so a shutdown during plugin init leaks them
-    whatever the plugin does. Any suppressions already in LSAN_OPTIONS are kept.
+    Traffic Server builds its HTTP acceptors after plugin init and before the
+    proxy starts, and a server shut down during plugin init exits before it
+    frees them, whatever the plugin does. Any suppressions already in LSAN_OPTIONS are kept.
 
     :param ats: Traffic Server instance to configure.
     :param path: Suppression file to write.
@@ -396,6 +391,8 @@ def test_stek_share_shutdown_during_init(ats_factory: ATSFactory, services: Serv
     :param services: Factory owning support services and their cleanup.
     """
 
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Driving startup needs Linux /proc, tgkill and FIFOs")
     _origin = configure_origin(services)
     _cluster_ports = [services.allocate_port() for _index in range(5)]
     fifo_path = ats_factory.run_directory / "stek_share_conf.fifo"
@@ -422,9 +419,7 @@ def test_stek_share_shutdown_during_init(ats_factory: ATSFactory, services: Serv
                 time.sleep(0.05)
         try:
             send_sigterm_to_event_thread(pid)
-            wait_for_text(ats.traffic_out, "received exit signal", timeout=10)
-            # The shutdown hooks run right after that message, on an event thread.
-            time.sleep(1)
+            wait_for_file_lines(ats.traffic_out, re.escape(STEK_SHARE__SHUTDOWN_HOOK), 1, timeout=10)
             os.write(fifo, conf_text.encode())
         finally:
             os.close(fifo)
@@ -438,4 +433,9 @@ def test_stek_share_shutdown_during_init(ats_factory: ATSFactory, services: Serv
             driver.result(timeout=60)
 
     content = ats.traffic_out.read_text(errors="replace")
+    if ats.diags_log != ats.traffic_out and ats.diags_log.exists():
+        content += ats.diags_log.read_text(errors="replace")
     assert "Server ID:" not in content, "stek_share started raft after the shutdown hook had run"
+    assert STEK_SHARE__SKIPPED_STARTUP in content, "stek_share did not report skipping raft startup"
+    failures = STEK_SHARE__STARTUP_FAILURE.findall(content)
+    assert not failures, f"stek_share failed before it could decide whether to start raft: {failures}"
