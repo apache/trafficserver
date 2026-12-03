@@ -28,8 +28,10 @@
 
 #include <cinttypes>
 #include <cstdio>
-#include <cstring>
+#include <cstdlib>
 #include <memory>
+#include <sstream>
+#include <string>
 
 using inkevent_test::CountingContinuation;
 
@@ -48,22 +50,29 @@ events_in_use()
 int64_t
 events_in_use()
 {
-  FILE *f = tmpfile();
+  // A memory stream keeps the dump off the filesystem.
+  char  *dump      = nullptr;
+  size_t dump_size = 0;
+  FILE  *f         = open_memstream(&dump, &dump_size);
   REQUIRE(f != nullptr);
   ink_freelists_dump(f);
-  rewind(f);
+  fclose(f);
+  std::istringstream lines{
+    std::string{dump, dump_size}
+  };
+  free(dump);
 
-  int64_t in_use = -1;
-  char    line[256];
-  while (fgets(line, sizeof(line), f) != nullptr) {
+  int64_t     in_use = -1;
+  std::string line;
+  while (std::getline(lines, line)) {
     // The fourth column counts the items in use.
     uint64_t count = 0;
-    if (strstr(line, "memory/eventAllocator") != nullptr && sscanf(line, "%*u | %*u | %*u | %" SCNu64, &count) == 1) {
+    if (line.find("memory/eventAllocator") != std::string::npos &&
+        sscanf(line.c_str(), "%*u | %*u | %*u | %" SCNu64, &count) == 1) {
       in_use = static_cast<int64_t>(count);
       break;
     }
   }
-  fclose(f);
   return in_use;
 }
 #endif
