@@ -27,7 +27,9 @@
 #include "iocore/net/SSLTypes.h"
 #include "records/RecCore.h"
 #include "tsutil/Bravo.h"
+#include <cstddef>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 
 #include <set>
@@ -97,6 +99,11 @@ struct SSLCertContext {
 private:
   mutable std::shared_mutex ctx_mutex;
   shared_SSL_CTX            ctx;
+  /// The position in the entry's certificate list of the certificate @c ctx was built from, where @c ctx was built from that
+  /// certificate alone because not every certificate of the entry had the name this SSLCertContext is stored under; empty where
+  /// @c ctx was made for the whole entry. A secret rotation can leave a name in the lookup that the entry's current certificates
+  /// no longer have, so this is recorded rather than worked out from the names.
+  std::optional<size_t> cert_index;
 
 public:
   SSLCertContext() : ctx_mutex(), ctx(nullptr), opt(SSLCertContextOption::OPT_NONE), userconfig(nullptr) {}
@@ -104,8 +111,9 @@ public:
   {
   }
 
-  SSLCertContext(shared_SSL_CTX sc, SSLCertContextType ctx_type, const shared_SSLMultiCertConfigParams &u)
-    : ctx_mutex(), ctx(std::move(sc)), ctx_type(ctx_type), opt(u->opt), userconfig(u)
+  SSLCertContext(shared_SSL_CTX sc, SSLCertContextType ctx_type, const shared_SSLMultiCertConfigParams &u,
+                 std::optional<size_t> index = std::nullopt)
+    : ctx_mutex(), ctx(std::move(sc)), cert_index(index), ctx_type(ctx_type), opt(u->opt), userconfig(u)
   {
   }
 
@@ -115,8 +123,24 @@ public:
 
   /// Threadsafe Functions to get and set shared SSL_CTX pointer
   shared_SSL_CTX getCtx();
-  void           setCtx(shared_SSL_CTX sc);
   void           release();
+
+  /** Replace the context together with the certificate it was built from.
+
+      @param[in] sc The new context.
+      @param[in] index The position in the entry's certificate list of the certificate @a sc was built from, where @a sc was
+          built from that certificate alone because not every certificate of the entry had the name this SSLCertContext is
+          stored under, or empty if @a sc was made for the whole entry.
+   */
+  void setCtx(shared_SSL_CTX sc, std::optional<size_t> index);
+
+  /** The certificate the context was built from.
+
+      @return The position in the entry's certificate list of the certificate the context was built from, where it was built
+          from that certificate alone because not every certificate of the entry had the name this SSLCertContext is stored
+          under, or empty if it was made for the whole entry.
+   */
+  std::optional<size_t> getCertIndex() const;
 
   SSLCertContextType              ctx_type   = SSLCertContextType::GENERIC;
   SSLCertContextOption            opt        = SSLCertContextOption::OPT_NONE; ///< Special handling option.

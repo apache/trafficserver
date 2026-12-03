@@ -2050,7 +2050,6 @@ setClientCertCACerts(SSL *ssl, const char *file, const char *dir)
   }
 }
 
-#ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
 /** The entries of one certificate of a line, for a context that holds only that certificate.
     @param data The entries of every certificate of the line.
     @param index The position of the certificate in the line.
@@ -2076,7 +2075,6 @@ certificate_load_data(SSLMultiCertConfigLoader::CertLoadData const &data, size_t
   }
   return single;
 }
-#endif
 
 /**
    Initialize SSL_CTX for server
@@ -2441,7 +2439,7 @@ SSLMultiCertConfigLoader::_set_keylog_callback(SSL_CTX *ctx)
 
 SSL_CTX *
 SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigParams *sslMultiCertSettings, const char *cert_path,
-                       const char *key_path)
+                       const char *key_path, std::optional<size_t> cert_index)
 {
   SSLMultiCertConfigLoader                       loader(params);
   std::vector<X509 *>                            cert_list;
@@ -2457,6 +2455,16 @@ SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigPa
   }
   if (!loaded) {
     return nullptr;
+  }
+  // A name whose context was built from one of the line's certificates alone, because not every certificate had the name, keeps
+  // to that certificate in its replacement: the others may not cover the name.
+  if (cert_path != nullptr && cert_index.has_value()) {
+    if (*cert_index >= data.cert_names_list.size()) {
+      SSLError("SSLCreateServerContext(): certificate position %zu is beyond the entry's %zu certificates", *cert_index,
+               data.cert_names_list.size());
+      return nullptr;
+    }
+    data = certificate_load_data(data, *cert_index);
   }
 
   std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(nullptr, &SSL_CTX_free);
@@ -2570,7 +2578,7 @@ SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSL
 
   for (const auto &loadingctx : ctxs) {
     if (!this->_store_single_ssl_ctx(lookup, sslMultCertSettings, shared_SSL_CTX{loadingctx.ctx, SSL_CTX_free}, loadingctx.ctx_type,
-                                     common_names)) {
+                                     common_names, std::nullopt)) {
       if (!common_names.empty()) {
         std::string names;
         for (auto const &name : data.cert_names_list) {
@@ -2603,7 +2611,7 @@ SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSL
     std::vector<SSLLoadingContext> ctxs = this->init_server_ssl_ctx(single_data, sslMultCertSettings.get());
     for (const auto &loadingctx : ctxs) {
       if (!this->_store_single_ssl_ctx(lookup, sslMultCertSettings, shared_SSL_CTX{loadingctx.ctx, SSL_CTX_free},
-                                       loadingctx.ctx_type, iter->second)) {
+                                       loadingctx.ctx_type, iter->second, i)) {
         retval = false;
       } else {
         lookup->register_cert_secrets(data.cert_names_list, iter->second);
@@ -2664,7 +2672,7 @@ SSLMultiCertConfigLoader::update_ssl_ctx(const std::string &secret_name)
             }
           }
           if (cc && cc->userconfig.get() == policy_iter->get()) {
-            cc->setCtx(ctx);
+            cc->setCtx(ctx, std::nullopt);
             if (strcmp((*policy_iter)->addr, "*") == 0) {
               lookup->setDefaultContext(ctx);
             }
@@ -2673,7 +2681,7 @@ SSLMultiCertConfigLoader::update_ssl_ctx(const std::string &secret_name)
         for (auto const &name : common_names) {
           SSLCertContext *cc = lookup->find(name, loadingctx.ctx_type);
           if (cc && cc->userconfig.get() == policy_iter->get()) {
-            cc->setCtx(ctx);
+            cc->setCtx(ctx, std::nullopt);
           }
         }
       }
@@ -2698,7 +2706,7 @@ SSLMultiCertConfigLoader::update_ssl_ctx(const std::string &secret_name)
           for (auto const &name : iter->second) {
             SSLCertContext *cc = lookup->find(name, loadingctx.ctx_type);
             if (cc && cc->userconfig.get() == policy_iter->get()) {
-              cc->setCtx(unique_ctx);
+              cc->setCtx(unique_ctx, i);
             }
           }
         }
@@ -2710,7 +2718,8 @@ SSLMultiCertConfigLoader::update_ssl_ctx(const std::string &secret_name)
 
 bool
 SSLMultiCertConfigLoader::_store_single_ssl_ctx(SSLCertLookup *lookup, const shared_SSLMultiCertConfigParams &sslMultCertSettings,
-                                                shared_SSL_CTX ctx, SSLCertContextType ctx_type, std::set<std::string> &names)
+                                                shared_SSL_CTX ctx, SSLCertContextType ctx_type, std::set<std::string> &names,
+                                                std::optional<size_t> cert_index)
 {
   bool inserted = false;
   // Load the session ticket key if session tickets are not disabled
@@ -2724,7 +2733,7 @@ SSLMultiCertConfigLoader::_store_single_ssl_ctx(SSLCertLookup *lookup, const sha
   if (sslMultCertSettings->addr) {
     if (strcmp(sslMultCertSettings->addr, "*") == 0) {
       Dbg(dbg_ctl_ssl_load, "Addr is '*'; setting %p to default", ctx.get());
-      if (lookup->insert(sslMultCertSettings->addr, SSLCertContext(ctx, ctx_type, sslMultCertSettings)) >= 0) {
+      if (lookup->insert(sslMultCertSettings->addr, SSLCertContext(ctx, ctx_type, sslMultCertSettings, cert_index)) >= 0) {
         inserted = true;
         lookup->setDefaultContext(ctx);
       }
@@ -2732,7 +2741,7 @@ SSLMultiCertConfigLoader::_store_single_ssl_ctx(SSLCertLookup *lookup, const sha
       IpEndpoint ep;
 
       if (ats_ip_pton(sslMultCertSettings->addr, &ep) == 0) {
-        if (lookup->insert(ep, SSLCertContext(ctx, ctx_type, sslMultCertSettings)) >= 0) {
+        if (lookup->insert(ep, SSLCertContext(ctx, ctx_type, sslMultCertSettings, cert_index)) >= 0) {
           inserted = true;
         }
       } else {
@@ -2746,7 +2755,7 @@ SSLMultiCertConfigLoader::_store_single_ssl_ctx(SSLCertLookup *lookup, const sha
   // this code is updated to reconfigure the SSL certificates, it will need some sort of
   // refcounting or alternate way of avoiding double frees.
   for (auto const &sni_name : names) {
-    if (lookup->insert(sni_name.c_str(), SSLCertContext(ctx, ctx_type, sslMultCertSettings)) >= 0) {
+    if (lookup->insert(sni_name.c_str(), SSLCertContext(ctx, ctx_type, sslMultCertSettings, cert_index)) >= 0) {
       inserted = true;
     }
   }

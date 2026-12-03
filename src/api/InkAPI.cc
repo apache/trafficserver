@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <tuple>
 #include <unordered_map>
 #include <string_view>
@@ -9059,12 +9060,18 @@ TSSslServerCertUpdate(const char *cert_path, const char *key_path)
     // Update context to use cert
     cc = lookup->find(common_name_str);
     if (cc && cc->getCtx()) {
-      test_ctx = shared_SSL_CTX(SSLCreateServerContext(config, cc->userconfig.get(), cert_path, key_path), SSLReleaseContext);
+      // Read the position once and store it with the replacement, so that the stored position always describes the context
+      // stored with it, and the next update builds from the same certificates, even if a secret rotation replaces this name's
+      // context between the read and the store.
+      std::optional<size_t> const cert_index = cc->getCertIndex();
+
+      test_ctx =
+        shared_SSL_CTX(SSLCreateServerContext(config, cc->userconfig.get(), cert_path, key_path, cert_index), SSLReleaseContext);
       if (!test_ctx) {
         return TS_ERROR;
       }
       // Atomic Swap
-      cc->setCtx(std::move(test_ctx));
+      cc->setCtx(std::move(test_ctx), cert_index);
       return TS_SUCCESS;
     }
   }
