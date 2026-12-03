@@ -111,6 +111,9 @@ public:
     void reschedule_read(NetEvent *ne);
     // Refresh @a ne's write polling, then put it on the write ready list if it is triggered and enabled, or take it off.
     void reschedule_write(NetEvent *ne);
+    // Take every NetEvent other threads enabled since the last drain, sync its polling, and move the ones with work to do
+    // onto the ready lists.
+    void drain_enable_lists();
   };
   RunQueue run_queue;
 

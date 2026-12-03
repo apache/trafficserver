@@ -342,11 +342,16 @@ NetHandler::free_netevent(NetEvent *ne)
 void
 NetHandler::process_enabled_list()
 {
+  process_handoffs();
+  run_queue.drain_enable_lists();
+}
+
+void
+NetHandler::RunQueue::drain_enable_lists()
+{
   NetEvent *ne = nullptr;
 
-  process_handoffs();
-
-  SListM(NetEvent, NetState, read, enable_link) rq(run_queue.read_enable_list.popall());
+  SListM(NetEvent, NetState, read, enable_link) rq(read_enable_list.popall());
   while ((ne = rq.pop())) {
     // A closed NetEvent is only passing through to be freed, and a migrated one
     // has already had ep.stop() clear its event loop.
@@ -356,11 +361,11 @@ NetHandler::process_enabled_list()
     }
     ne->read.in_enabled_list = 0;
     if ((ne->read.enabled && ne->read.triggered) || ne->closed) {
-      run_queue.read_ready_list.in_or_enqueue(ne);
+      read_ready_list.in_or_enqueue(ne);
     }
   }
 
-  SListM(NetEvent, NetState, write, enable_link) wq(run_queue.write_enable_list.popall());
+  SListM(NetEvent, NetState, write, enable_link) wq(write_enable_list.popall());
   while ((ne = wq.pop())) {
     if (!ne->closed) {
       ne->ep.modify(EVENTIO_WRITE);
@@ -368,7 +373,7 @@ NetHandler::process_enabled_list()
     }
     ne->write.in_enabled_list = 0;
     if ((ne->write.enabled && ne->write.triggered) || ne->closed) {
-      run_queue.write_ready_list.in_or_enqueue(ne);
+      write_ready_list.in_or_enqueue(ne);
     }
   }
 }
