@@ -106,6 +106,9 @@ public:
     QueM(NetEvent, NetState, write, ready_link) write_ready_list;
     ASLLM(NetEvent, NetState, read, enable_link) read_enable_list;
     ASLLM(NetEvent, NetState, write, enable_link) write_enable_list;
+
+    // Refresh @a ne's read polling, then put it on the read ready list if it is triggered and enabled, or take it off.
+    void reschedule_read(NetEvent *ne);
   };
   RunQueue run_queue;
 
@@ -319,3 +322,14 @@ private:
   /// Static method used as the callback for runtime configuration updates.
   static int update_nethandler_config(const char *name, RecDataT, RecData data, void *);
 };
+
+inline void
+NetHandler::RunQueue::reschedule_read(NetEvent *ne)
+{
+  ne->ep.refresh(EVENTIO_READ);
+  if (ne->read.triggered && ne->read.enabled) {
+    read_ready_list.in_or_enqueue(ne);
+  } else {
+    read_ready_list.remove(ne);
+  }
+}
