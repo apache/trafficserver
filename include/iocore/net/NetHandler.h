@@ -109,6 +109,8 @@ public:
 
     // Refresh @a ne's read polling, then put it on the read ready list if it is triggered and enabled, or take it off.
     void reschedule_read(NetEvent *ne);
+    // Refresh @a ne's write polling, then put it on the write ready list if it is triggered and enabled, or take it off.
+    void reschedule_write(NetEvent *ne);
   };
   RunQueue run_queue;
 
@@ -331,5 +333,16 @@ NetHandler::RunQueue::reschedule_read(NetEvent *ne)
     read_ready_list.in_or_enqueue(ne);
   } else {
     read_ready_list.remove(ne);
+  }
+}
+
+inline void
+NetHandler::RunQueue::reschedule_write(NetEvent *ne)
+{
+  ne->ep.refresh(EVENTIO_WRITE);
+  if (ne->write.triggered && ne->write.enabled) {
+    write_ready_list.in_or_enqueue(ne);
+  } else {
+    write_ready_list.remove(ne);
   }
 }
