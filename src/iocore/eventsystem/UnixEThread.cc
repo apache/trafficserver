@@ -663,9 +663,10 @@ EThread::schedule_spawn(Continuation *c, int ev, void *cookie)
   if (start_event) {
     free_event(start_event);
   }
-  start_event          = EVENT_ALLOC(eventAllocator, this);
-  start_event->ethread = this;
-  start_event->mutex   = this->mutex;
+  start_event                     = EVENT_ALLOC(eventAllocator, this);
+  start_event->globally_allocated = false;
+  start_event->ethread            = this;
+  start_event->mutex              = this->mutex;
   start_event->init(c);
   start_event->callback_event = ev;
   start_event->cookie         = cookie;
