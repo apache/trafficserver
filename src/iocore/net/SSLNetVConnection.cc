@@ -614,7 +614,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
         if (handshake_time > SSLConfigParams::ssl_handshake_timeout_in) {
           Dbg(dbg_ctl_ssl, "ssl handshake for vc %p, expired, release the connection", this);
           read.triggered = 0;
-          nh->read_ready_list.remove(this);
+          nh->run_queue.read_ready_list.remove(this);
           this->_readSignalError(nh, ETIMEDOUT);
           return;
         }
@@ -632,12 +632,12 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
         read.triggered = 0;
       }
       if (!read.triggered) {
-        nh->read_ready_list.remove(this);
+        nh->run_queue.read_ready_list.remove(this);
       }
       readReschedule(nh);
     } else if (ret == SSL_HANDSHAKE_WANT_CONNECT || ret == SSL_HANDSHAKE_WANT_WRITE) {
       write.triggered = 0;
-      nh->write_ready_list.remove(this);
+      nh->run_queue.write_ready_list.remove(this);
       writeReschedule(nh);
     } else if (ret == EVENT_DONE) {
       Dbg(dbg_ctl_ssl, "ssl handshake EVENT_DONE ntodo=%" PRId64, ntodo);
@@ -649,7 +649,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
       } else {
         read.triggered = 1;
         if (read.enabled) {
-          nh->read_ready_list.in_or_enqueue(this);
+          nh->run_queue.read_ready_list.in_or_enqueue(this);
         }
       }
     } else if (ret == SSL_WAIT_FOR_HOOK || ret == SSL_WAIT_FOR_ASYNC) {
@@ -709,7 +709,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
     // reset the trigger and remove from the ready queue
     // we will need to be retriggered to read from this socket again
     read.triggered = 0;
-    nh->read_ready_list.remove(this);
+    nh->run_queue.read_ready_list.remove(this);
     Dbg(dbg_ctl_ssl, "read finished - would block");
     break;
 
@@ -2033,7 +2033,7 @@ SSLNetVConnection::_beReadyToTransferData()
     // we should still be under the connect timeout and shouldn't bother
     // the state machine until the TLS handshake is complete
     this->write.triggered = 0;
-    nh->write_ready_list.remove(this);
+    nh->run_queue.write_ready_list.remove(this);
   }
 
   int err{0}, ret{0};
@@ -2049,16 +2049,16 @@ SSLNetVConnection::_beReadyToTransferData()
     this->_writeSignalError(nh, err);
   } else if (ret == SSL_HANDSHAKE_WANT_READ || ret == SSL_HANDSHAKE_WANT_ACCEPT) {
     this->read.triggered = 0;
-    nh->read_ready_list.remove(this);
+    nh->run_queue.read_ready_list.remove(this);
     this->readReschedule(nh);
   } else if (ret == SSL_HANDSHAKE_WANT_CONNECT || ret == SSL_HANDSHAKE_WANT_WRITE) {
     this->write.triggered = 0;
-    nh->write_ready_list.remove(this);
+    nh->run_queue.write_ready_list.remove(this);
     this->writeReschedule(nh);
   } else if (ret == EVENT_DONE) {
     this->write.triggered = 1;
     if (this->write.enabled) {
-      nh->write_ready_list.in_or_enqueue(this);
+      nh->run_queue.write_ready_list.in_or_enqueue(this);
     }
     // If this was driven by a zero length read, signal complete when
     // the handshake is complete. Otherwise set up for continuing read

@@ -58,9 +58,9 @@ read_reschedule(NetHandler *nh, UnixNetVConnection *vc)
 {
   vc->ep.refresh(EVENTIO_READ);
   if (vc->read.triggered && vc->read.enabled) {
-    nh->read_ready_list.in_or_enqueue(vc);
+    nh->run_queue.read_ready_list.in_or_enqueue(vc);
   } else {
-    nh->read_ready_list.remove(vc);
+    nh->run_queue.read_ready_list.remove(vc);
   }
 }
 
@@ -69,9 +69,9 @@ write_reschedule(NetHandler *nh, UnixNetVConnection *vc)
 {
   vc->ep.refresh(EVENTIO_WRITE);
   if (vc->write.triggered && vc->write.enabled) {
-    nh->write_ready_list.in_or_enqueue(vc);
+    nh->run_queue.write_ready_list.in_or_enqueue(vc);
   } else {
-    nh->write_ready_list.remove(vc);
+    nh->run_queue.write_ready_list.remove(vc);
   }
 }
 
@@ -370,17 +370,17 @@ UnixNetVConnection::reenable(VIO *vio)
       ep.modify(EVENTIO_READ);
       ep.refresh(EVENTIO_READ);
       if (read.triggered) {
-        nh->read_ready_list.in_or_enqueue(this);
+        nh->run_queue.read_ready_list.in_or_enqueue(this);
       } else {
-        nh->read_ready_list.remove(this);
+        nh->run_queue.read_ready_list.remove(this);
       }
     } else {
       ep.modify(EVENTIO_WRITE);
       ep.refresh(EVENTIO_WRITE);
       if (write.triggered) {
-        nh->write_ready_list.in_or_enqueue(this);
+        nh->run_queue.write_ready_list.in_or_enqueue(this);
       } else {
-        nh->write_ready_list.remove(this);
+        nh->run_queue.write_ready_list.remove(this);
       }
     }
   } else {
@@ -389,12 +389,12 @@ UnixNetVConnection::reenable(VIO *vio)
       if (vio == &read.vio) {
         int isin = ink_atomic_swap(&read.in_enabled_list, 1);
         if (!isin) {
-          nh->read_enable_list.push(this);
+          nh->run_queue.read_enable_list.push(this);
         }
       } else {
         int isin = ink_atomic_swap(&write.in_enabled_list, 1);
         if (!isin) {
-          nh->write_enable_list.push(this);
+          nh->run_queue.write_enable_list.push(this);
         }
       }
       nh->thread->tail_cb->signalActivity();
@@ -403,17 +403,17 @@ UnixNetVConnection::reenable(VIO *vio)
         ep.modify(EVENTIO_READ);
         ep.refresh(EVENTIO_READ);
         if (read.triggered) {
-          nh->read_ready_list.in_or_enqueue(this);
+          nh->run_queue.read_ready_list.in_or_enqueue(this);
         } else {
-          nh->read_ready_list.remove(this);
+          nh->run_queue.read_ready_list.remove(this);
         }
       } else {
         ep.modify(EVENTIO_WRITE);
         ep.refresh(EVENTIO_WRITE);
         if (write.triggered) {
-          nh->write_ready_list.in_or_enqueue(this);
+          nh->run_queue.write_ready_list.in_or_enqueue(this);
         } else {
-          nh->write_ready_list.remove(this);
+          nh->run_queue.write_ready_list.remove(this);
         }
       }
     }
@@ -436,7 +436,7 @@ UnixNetVConnection::reenable_re(VIO *vio)
       if (read.triggered) {
         net_read_io(nh);
       } else {
-        nh->read_ready_list.remove(this);
+        nh->run_queue.read_ready_list.remove(this);
       }
     } else {
       ep.modify(EVENTIO_WRITE);
@@ -444,7 +444,7 @@ UnixNetVConnection::reenable_re(VIO *vio)
       if (write.triggered) {
         this->net_write_io(nh);
       } else {
-        nh->write_ready_list.remove(this);
+        nh->run_queue.write_ready_list.remove(this);
       }
     }
   } else {
@@ -573,13 +573,13 @@ UnixNetVConnection::net_read_io(NetHandler *nh)
       if (r == -EAGAIN || r == -ENOTCONN) {
         Metrics::Counter::increment(net_rsb.calls_to_read_nodata);
         this->read.triggered = 0;
-        nh->read_ready_list.remove(this);
+        nh->run_queue.read_ready_list.remove(this);
         return;
       }
 
       if (!r || r == -ECONNRESET) {
         this->read.triggered = 0;
-        nh->read_ready_list.remove(this);
+        nh->run_queue.read_ready_list.remove(this);
         read_signal_done(VC_EVENT_EOS, nh, this);
         return;
       }
@@ -746,13 +746,13 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
       Metrics::Counter::increment(net_rsb.calls_to_write_nodata);
       if ((needs & EVENTIO_WRITE) == EVENTIO_WRITE) {
         this->write.triggered = 0;
-        nh->write_ready_list.remove(this);
+        nh->run_queue.write_ready_list.remove(this);
         write_reschedule(nh, this);
       }
 
       if ((needs & EVENTIO_READ) == EVENTIO_READ) {
         this->read.triggered = 0;
-        nh->read_ready_list.remove(this);
+        nh->run_queue.read_ready_list.remove(this);
         read_reschedule(nh, this);
       }
 

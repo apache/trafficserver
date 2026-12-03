@@ -100,16 +100,21 @@ class NetHandler : public Continuation, public EThread::LoopTailHandler
   using self_type = NetHandler; ///< Self reference type.
 public:
   EThread *thread = nullptr;
-  QueM(NetEvent, NetState, read, ready_link) read_ready_list;
-  QueM(NetEvent, NetState, write, ready_link) write_ready_list;
+
+  struct RunQueue {
+    QueM(NetEvent, NetState, read, ready_link) read_ready_list;
+    QueM(NetEvent, NetState, write, ready_link) write_ready_list;
+    ASLLM(NetEvent, NetState, read, enable_link) read_enable_list;
+    ASLLM(NetEvent, NetState, write, enable_link) write_enable_list;
+  };
+  RunQueue run_queue;
+
   /// Every NetEvent on this thread. Not walked for timeouts any more - the
   /// timer wheel does that - but it is the only enumeration of all NetEvents on
   /// the thread, and it backs startCop's double-registration assert. The wheel
   /// cannot substitute: a NetEvent with no deadline is not scheduled in it.
   Que(NetEvent, open_link) open_list;
   TimerWheel<NetEvent> timer_wheel;
-  ASLLM(NetEvent, NetState, read, enable_link) read_enable_list;
-  ASLLM(NetEvent, NetState, write, enable_link) write_enable_list;
   /// NetEvents other threads need this thread to act on; see process_handoffs().
   ASLL(NetEvent, handoff_link) handoff_list;
   Que(NetEvent, keep_alive_queue_link) keep_alive_queue;
