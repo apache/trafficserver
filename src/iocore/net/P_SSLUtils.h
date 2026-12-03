@@ -75,8 +75,11 @@ struct SSLLoadingContext {
 
 // Create a new SSL server context fully configured (cert and keys are optional).
 // Used by TS API (TSSslServerContextCreate and TSSslServerCertUpdate)
+// When cert_path and cert_index are given, the context is built from only the line's certificate at that position before
+// cert_path is loaded into it.
 SSL_CTX *SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigParams *sslMultiCertSettings,
-                                const char *cert_path = nullptr, const char *key_path = nullptr);
+                                const char *cert_path = nullptr, const char *key_path = nullptr,
+                                std::optional<size_t> cert_index = std::nullopt);
 
 // Release SSL_CTX and the associated data. This works for both
 // client and server contexts and gracefully accepts nullptr.

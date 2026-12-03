@@ -30,7 +30,9 @@
 #include <openssl/ssl.h>
 #include <swoc/Errata.h>
 
+#include <cstddef>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <set>
 #include <vector>
@@ -82,7 +84,7 @@ protected:
   const SSLConfigParams *_params;
 
   bool _store_single_ssl_ctx(SSLCertLookup *lookup, const shared_SSLMultiCertConfigParams &sslMultCertSettings, shared_SSL_CTX ctx,
-                             SSLCertContextType ctx_type, std::set<std::string> &names);
+                             SSLCertContextType ctx_type, std::set<std::string> &names, std::optional<size_t> cert_index);
 
   /// Return true if this loader instance should increment the shared
   /// ssl_multicert_load_failures metric on cert failure. The QUIC loader

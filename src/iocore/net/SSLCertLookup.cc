@@ -240,6 +240,7 @@ SSLCertContext::SSLCertContext(SSLCertContext const &other)
   userconfig = other.userconfig;
   ctx_type   = other.ctx_type;
   ctx        = other.ctx;
+  cert_index = other.cert_index;
 }
 
 SSLCertContext &
@@ -251,6 +252,7 @@ SSLCertContext::operator=(SSLCertContext const &other)
     this->userconfig = other.userconfig;
     this->ctx_type   = other.ctx_type;
     this->ctx        = other.ctx;
+    this->cert_index = other.cert_index;
   }
   return *this;
 }
@@ -263,10 +265,18 @@ SSLCertContext::getCtx()
 }
 
 void
-SSLCertContext::setCtx(shared_SSL_CTX sc)
+SSLCertContext::setCtx(shared_SSL_CTX sc, std::optional<size_t> index)
 {
   std::lock_guard lock(ctx_mutex);
-  ctx = std::move(sc);
+  ctx        = std::move(sc);
+  cert_index = index;
+}
+
+std::optional<size_t>
+SSLCertContext::getCertIndex() const
+{
+  std::shared_lock lock(ctx_mutex);
+  return cert_index;
 }
 
 SSLCertLookup::SSLCertLookup()
