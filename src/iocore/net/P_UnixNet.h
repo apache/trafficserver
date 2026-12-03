@@ -249,7 +249,6 @@ read_disable(NetHandler *nh, NetEvent *ne)
   ne->read.enabled = 0;
   ATS_PROBE4(net_read_disable, ne->get_fd(), ne->read.vio.ndone, ne->write.enabled, ne->read.vio.nbytes);
   nh->run_queue.read_ready_list.remove(ne);
-  ne->ep.modify(-EVENTIO_READ);
 }
 
 /** Disable writing on the NetEvent @a ne.
@@ -275,5 +274,4 @@ write_disable(NetHandler *nh, NetEvent *ne)
   ne->write.enabled = 0;
   ATS_PROBE4(net_write_disable, ne->get_fd(), ne->write.vio.ndone, ne->read.enabled, ne->write.vio.nbytes);
   nh->run_queue.write_ready_list.remove(ne);
-  ne->ep.modify(-EVENTIO_WRITE);
 }

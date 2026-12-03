@@ -70,9 +70,6 @@ EventIO::start_common(EventLoop l, int afd, int e)
   memset(&ev, 0, sizeof(ev));
   ev.events   = e | EPOLLEXCLUSIVE;
   ev.data.ptr = this;
-#ifndef USE_EDGE_TRIGGER
-  events = e;
-#endif
   return epoll_ctl(l->epoll_fd, EPOLL_CTL_ADD, fd, &ev);
 #endif
 #if TS_USE_KQUEUE
@@ -90,69 +87,6 @@ EventIO::start_common(EventLoop l, int afd, int e)
 }
 
 int
-EventIO::modify(int e)
-{
-  if (!this->syscall) {
-    return 0;
-  }
-
-  // Another thread can stop this EventIO to migrate the connection while the owning thread is
-  // still processing it, see UnixNetVConnection::detachForMigration. Read the event loop once
-  // so a concurrent stop cannot clear it between the check and the use.
-  EventLoop loop = event_loop;
-
-  if (!loop) {
-    return 0;
-  }
-#if TS_USE_EPOLL && !defined(USE_EDGE_TRIGGER)
-  struct epoll_event ev;
-  memset(&ev, 0, sizeof(ev));
-  int new_events = events, old_events = events;
-  if (e < 0)
-    new_events &= ~(-e);
-  else
-    new_events |= e;
-  events      = new_events;
-  ev.events   = new_events;
-  ev.data.ptr = this;
-  if (!new_events)
-    return epoll_ctl(loop->epoll_fd, EPOLL_CTL_DEL, fd, &ev);
-  else if (!old_events)
-    return epoll_ctl(loop->epoll_fd, EPOLL_CTL_ADD, fd, &ev);
-  else
-    return epoll_ctl(loop->epoll_fd, EPOLL_CTL_MOD, fd, &ev);
-#endif
-#if TS_USE_KQUEUE && !defined(USE_EDGE_TRIGGER)
-  // Unlike refresh, this does not undo an add that raced with stop_for_migration. kqueue is always
-  // built edge triggered so this path is not compiled; it would need the same handling before use.
-  int           n = 0;
-  struct kevent ev[2];
-  int           ee = events;
-  if (e < 0) {
-    ee &= ~(-e);
-    if ((-e) & EVENTIO_READ)
-      EV_SET(&ev[n++], fd, EVFILT_READ, EV_DELETE, 0, 0, this);
-    if ((-e) & EVENTIO_WRITE)
-      EV_SET(&ev[n++], fd, EVFILT_WRITE, EV_DELETE, 0, 0, this);
-  } else {
-    ee |= e;
-    if (e & EVENTIO_READ)
-      EV_SET(&ev[n++], fd, EVFILT_READ, EV_ADD | INK_EV_EDGE_TRIGGER, 0, 0, this);
-    if (e & EVENTIO_WRITE)
-      EV_SET(&ev[n++], fd, EVFILT_WRITE, EV_ADD | INK_EV_EDGE_TRIGGER, 0, 0, this);
-  }
-  events = ee;
-  if (n) {
-    return kevent(loop->kqueue_fd, &ev[0], n, nullptr, 0, nullptr);
-  } else {
-    return 0;
-  }
-#endif
-  (void)e; // ATS_UNUSED
-  return 0;
-}
-
-int
 EventIO::refresh(int e)
 {
   if (!this->syscall) {
@@ -167,7 +101,7 @@ EventIO::refresh(int e)
   if (!loop) {
     return 0;
   }
-#if TS_USE_KQUEUE && defined(USE_EDGE_TRIGGER)
+#if TS_USE_KQUEUE
   e = e & events;
   struct kevent ev[2];
   int           n = 0;

@@ -345,7 +345,6 @@ NetHandler::process_ready_list()
 {
   NetEvent *ne = nullptr;
 
-#if defined(USE_EDGE_TRIGGER)
   // NetEvent *
   while ((ne = run_queue.read_ready_list.dequeue())) {
     // Initialize the thread-local continuation flags
@@ -368,26 +367,6 @@ NetHandler::process_ready_list()
       run_queue.write_ready_list.remove(ne);
     }
   }
-#else  /* !USE_EDGE_TRIGGER */
-  while ((ne = run_queue.read_ready_list.dequeue())) {
-    set_cont_flags(ne->get_control_flags());
-    if (ne->closed)
-      free_netevent(ne);
-    else if (ne->read.enabled && ne->read.triggered)
-      ne->net_read_io(this, this->thread);
-    else if (!ne->read.enabled)
-      ne->ep.modify(-EVENTIO_READ);
-  }
-  while ((ne = run_queue.write_ready_list.dequeue())) {
-    set_cont_flags(ne->get_control_flags());
-    if (ne->closed)
-      free_netevent(ne);
-    else if (ne->write.enabled && ne->write.triggered)
-      write_to_net(this, ne, this->thread);
-    else if (!ne->write.enabled)
-      ne->ep.modify(-EVENTIO_WRITE);
-  }
-#endif /* !USE_EDGE_TRIGGER */
 }
 
 //
