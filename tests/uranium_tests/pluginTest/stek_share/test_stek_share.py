@@ -352,12 +352,36 @@ def send_sigterm_to_event_thread(pid: int) -> None:
     threads = []
     for task in (Path("/proc") / str(pid) / "task").iterdir():
         if task.name != str(pid):
-            threads.append((task / "comm").read_text().strip(), int(task.name))
+            threads.append(((task / "comm").read_text().strip(), int(task.name)))
     event_threads = [tid for name, tid in threads if name.startswith("[ET_NET")]
     assert event_threads, f"no event thread found among {threads}"
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.tgkill(pid, event_threads[0], signal.SIGTERM) != 0:
         raise OSError(ctypes.get_errno(), "tgkill failed")
+
+
+def suppress_unstarted_acceptor_leaks(ats: ATS, path: Path) -> None:
+    """Let LeakSanitizer ignore the HTTP acceptors of a server stopped during startup.
+
+    Traffic Server builds its acceptors before plugin init and frees them only
+    once the proxy has started, so a shutdown during plugin init leaks them
+    whatever the plugin does. Any suppressions already in LSAN_OPTIONS are kept.
+
+    :param ats: Traffic Server instance to configure.
+    :param path: Suppression file to write.
+    """
+
+    options = []
+    rules = ["leak:MakeHttpProxyAcceptor"]
+    for option in os.environ.get("LSAN_OPTIONS", "").split(":"):
+        if option.startswith("suppressions="):
+            existing = Path(option.split("=", 1)[1])
+            if existing.is_file():
+                rules.extend(existing.read_text().splitlines())
+        elif option:
+            options.append(option)
+    path.write_text("\n".join(rules) + "\n")
+    ats.set_environment("LSAN_OPTIONS", ":".join([*options, f"suppressions={path}"]))
 
 
 def test_stek_share_shutdown_during_init(ats_factory: ATSFactory, services: ServiceFactory) -> None:
@@ -380,6 +404,7 @@ def test_stek_share_shutdown_during_init(ats_factory: ATSFactory, services: Serv
     ats = configure_ats(ats_factory, 0, _cluster_ports=_cluster_ports, _origin=_origin, plugin_conf_path=fifo_path)
     ats.records.update({"proxy.config.diags.debug.tags": "stek_share|server"})
     ats.expect_start_failure("received exit signal", return_code=0)
+    suppress_unstarted_acceptor_leaks(ats, ats_factory.run_directory / "lsan-unstarted-acceptors.supp")
     conf_text = plugin_config(ats, 1, _cluster_ports=_cluster_ports)
 
     def drive_startup() -> None:
@@ -406,8 +431,11 @@ def test_stek_share_shutdown_during_init(ats_factory: ATSFactory, services: Serv
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         driver = pool.submit(drive_startup)
-        ats.start()
-        driver.result(timeout=60)
+        try:
+            ats.start()
+        finally:
+            # A failure here explains a start() failure, so it takes precedence.
+            driver.result(timeout=60)
 
     content = ats.traffic_out.read_text(errors="replace")
     assert "Server ID:" not in content, "stek_share started raft after the shutdown hook had run"
