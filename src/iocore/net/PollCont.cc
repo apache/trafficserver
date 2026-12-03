@@ -72,8 +72,7 @@ PollCont::do_poll(ink_hrtime timeout)
   if (likely(net_handler)) {
     /* checking to see whether there are connections on the ready_queue (either
      * read or write) that need processing [ebalsa] */
-    if (likely(!net_handler->run_queue.read_ready_list.empty() || !net_handler->run_queue.write_ready_list.empty() ||
-               !net_handler->run_queue.read_enable_list.empty() || !net_handler->run_queue.write_enable_list.empty())) {
+    if (likely(net_handler->run_queue.has_work())) {
       NetDbg(dbg_ctl_iocore_net_poll, "rrq: %d, wrq: %d, rel: %d, wel: %d", net_handler->run_queue.read_ready_list.empty(),
              net_handler->run_queue.write_ready_list.empty(), net_handler->run_queue.read_enable_list.empty(),
              net_handler->run_queue.write_enable_list.empty());

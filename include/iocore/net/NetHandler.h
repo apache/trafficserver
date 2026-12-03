@@ -116,6 +116,8 @@ public:
     void drain_enable_lists();
     // Take @a ne off every ready and enable list, so it is never scheduled again.
     void remove(NetEvent *ne);
+    // Whether any NetEvent is ready to run or waiting to be drained from an enable list, so the poll must not block.
+    bool has_work();
   };
   RunQueue run_queue;
 
@@ -350,4 +352,10 @@ NetHandler::RunQueue::reschedule_write(NetEvent *ne)
   } else {
     write_ready_list.remove(ne);
   }
+}
+
+inline bool
+NetHandler::RunQueue::has_work()
+{
+  return !read_ready_list.empty() || !write_ready_list.empty() || !read_enable_list.empty() || !write_enable_list.empty();
 }
