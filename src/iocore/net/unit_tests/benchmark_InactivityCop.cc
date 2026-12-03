@@ -358,29 +358,19 @@ struct Fixture {
   // from the cop's.
   ink_hrtime _now;
 
-  explicit Fixture(size_t n) : cop(Ptr<ProxyMutex>(new_ProxyMutex()), nh), _now(ink_get_hrtime())
+  explicit Fixture(size_t n) : nh(this_ethread()), cop(Ptr<ProxyMutex>(new_ProxyMutex()), nh), _now(ink_get_hrtime())
   {
     ensure_net_metrics_registered();
 
-    // NetHandler::configure_per_thread_values() computes config.max_connections_in /
-    // eventProcessor.thread_group[ET_NET]._count. ET_NET is #defined to
-    // ET_CALL (include/iocore/net/Net.h), and unit_test_main.cc's
-    // eventProcessor.start(test_threads) spawns test_threads == 1 ET_CALL
-    // threads, so that count is 1 here, not 0 - calling
-    // configure_per_thread_values() would not actually crash in this
-    // harness. We still don't call it: setting max_connections_per_thread_in
-    // / max_requests_per_thread_in directly to 0 keeps this fixture
-    // decoupled from that production wiring and guarantees
-    // manage_active_queue()/manage_keep_alive_queue() early-return
-    // regardless of whatever eventProcessor state this binary happens to be
-    // in.
-    nh.mutex  = new_ProxyMutex();
-    nh.thread = this_ethread();
-    // Production initializes the wheel's cursor to real time in
-    // initialize_thread_for_net() (UnixNet.cc) before anything is scheduled;
-    // mirror that with the fixture's own clock instead of ink_get_hrtime(),
-    // so the wheel's cursor and every scenario's armed deadlines share one
-    // clock.
+    // The NetHandler constructor derives the per-thread limits from the
+    // process config and the ET_NET thread count. Zeroing them here, after
+    // construction, keeps this fixture independent of that wiring and
+    // guarantees manage_active_queue()/manage_keep_alive_queue() return
+    // early regardless of the eventProcessor state this binary is in.
+    //
+    // The constructor starts the wheel's cursor at real time; restart it at
+    // the fixture's own clock so the cursor and every scenario's armed
+    // deadlines share one clock.
     nh.timer_wheel.init(_now);
     nh.config.max_connections_in         = 0;
     nh.config.max_requests_in            = 0;
@@ -1949,13 +1939,10 @@ struct EvictionFixture {
   std::vector<std::unique_ptr<PaddedMock>> mocks;
   InactivityCop                            cop;
 
-  explicit EvictionFixture(size_t n) : cop(Ptr<ProxyMutex>(new_ProxyMutex()), nh)
+  explicit EvictionFixture(size_t n) : nh(this_ethread()), cop(Ptr<ProxyMutex>(new_ProxyMutex()), nh)
   {
     ensure_net_metrics_registered();
 
-    nh.mutex  = new_ProxyMutex();
-    nh.thread = this_ethread();
-    nh.timer_wheel.init(ink_get_hrtime());
     nh.config.default_inactivity_timeout = 30;
     // High while populating, so add_to_keep_alive_queue()'s own call to
     // manage_keep_alive_queue() does not evict during setup. evict() lowers it.

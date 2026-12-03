@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <optional>
 
 using namespace std::literals;
@@ -47,9 +48,12 @@ std::atomic<uint32_t> NetHandler::per_client_max_connections_in{0};
 
 // NetHandler method definitions
 
-NetHandler::NetHandler() : Continuation(nullptr)
+NetHandler::NetHandler(EThread *thread) : Continuation(new_ProxyMutex()), thread(thread)
 {
   SET_HANDLER(&NetHandler::mainNetEvent);
+  timer_wheel.init(ink_get_hrtime());
+  memcpy(&config, &global_config, sizeof(global_config));
+  configure_per_thread_values();
 }
 
 int
