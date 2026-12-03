@@ -255,7 +255,7 @@ RecMessageUnmarshalNext(RecMessage *msg, RecMessageItr *itr, RecRecord **record)
     if (itr->next >= msg->entries) {
       return REC_ERR_FAIL;
     }
-    // The iterator only ever holds an element whose end has been checked.
+    // Callers stop at the first failure, so ele_hdr is an element whose end First or Next already checked.
     offset = itr->ele_hdr->o_next;
   }
 

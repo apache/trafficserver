@@ -327,8 +327,7 @@ TEST_CASE("RecMessageUnmarshalNext stops at an element that does not fit the sna
   }
   SECTION("an element that ends before its own record does")
   {
-    // A record without a name has no string offset to resolve, so reading the first element again would succeed;
-    // only the end check can reject it.
+    // A record without a name has no string offset to resolve, so only the end check can reject it.
     RecMessage *msg = marshal_records(2, nullptr);
 
     first_element(msg)->o_next = msg->o_start;
