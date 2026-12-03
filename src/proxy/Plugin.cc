@@ -604,6 +604,22 @@ parse_plugin_yaml(const char *yaml_path)
     return result;
   }
 
+  // yaml-cpp accepts a repeated mapping key and a lookup returns the first
+  // value, so "plugins: []" followed by a second plugins list would load none
+  // of the plugins that list names.
+  if (root.IsMap()) {
+    bool seen = false;
+    for (const auto &kv : root) {
+      if (kv.first.IsScalar() && kv.first.Scalar() == "plugins") {
+        if (seen) {
+          result.errata.note("'plugins' key repeated at line {}", kv.first.Mark().line + 1);
+          return result;
+        }
+        seen = true;
+      }
+    }
+  }
+
   // An empty file, or a plugins key whose entries are all commented out, names
   // no plugins. Treat it like an empty list rather than as an error.
   if (root.IsNull() || (root.IsMap() && root["plugins"] && root["plugins"].IsNull())) {

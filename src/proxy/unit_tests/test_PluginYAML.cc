@@ -389,6 +389,26 @@ something_else:
   CHECK(std::string(result.errata.front().text()).find("missing or invalid 'plugins' sequence") != std::string::npos);
 }
 
+TEST_CASE("parse_plugin_yaml - repeated plugins key is a config error", "[plugin_yaml]")
+{
+  // A lookup returns only the first value, so the plugins in a later list
+  // would not load, whatever the first value is.
+  auto [content, line] = GENERATE(table<std::string, int>({
+    {"plugins: []\nplugins:\n  - path: foo.so\n",                              2},
+    {"plugins:\nplugins:\n  - path: foo.so\n",                                 2},
+    {"plugins:\n  - path: foo.so\nplugins:\n  - path: bar.so\n",               3},
+    {"plugins:\n  - path: foo.so\nother: 1\n\"plugins\":\n  - path: bar.so\n", 4},
+  }));
+
+  CAPTURE(content);
+  TempYAML yaml(content);
+
+  auto result = parse_plugin_yaml(yaml.path());
+
+  REQUIRE_FALSE(result.ok());
+  CHECK(std::string(result.errata.front().text()) == "'plugins' key repeated at line " + std::to_string(line));
+}
+
 TEST_CASE("parse_plugin_yaml - document is not a map", "[plugin_yaml]")
 {
   // plugin.config lines pasted into plugin.yaml parse as one plain scalar, and

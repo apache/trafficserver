@@ -392,6 +392,7 @@ not start. Examples are:
   (an empty one, such as a trailing ``---``, is accepted)
 - a document with no ``plugins`` key, or one that is not a map (such as
   :file:`plugin.config` lines pasted into the file)
+- more than one ``plugins`` key
 - a ``plugins`` or ``params`` value that is not a list
 - an entry with no ``path``, or with a ``path`` that has no value
 - a ``params`` item with no value

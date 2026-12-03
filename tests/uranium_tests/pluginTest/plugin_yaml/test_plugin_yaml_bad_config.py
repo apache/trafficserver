@@ -35,6 +35,8 @@ BAD_PLUGIN_YAML = {
     "null_first_document": "---\n---\nplugins:\n  - path: xdebug.so\n",
     "malformed_second_document": "plugins:\n  - path: xdebug.so\n---\nplugins: [unclosed\n",
     "stray_token_after_document": "plugins:\n  - path: xdebug.so\n--- ,\n",
+    # A lookup returns the first value, so the second list would never load.
+    "repeated_plugins_key": "plugins: []\nplugins:\n  - path: xdebug.so\n",
 }
 
 
