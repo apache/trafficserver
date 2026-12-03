@@ -55,6 +55,20 @@ TEST_CASE("Throttler", "[libts][Throttler]")
   CHECK(skipped_count == expected_skip_count);
 }
 
+TEST_CASE("Throttler allows the first call whatever the host's uptime", "[libts][Throttler]")
+{
+  // The steady clock usually counts from boot. An interval longer than any
+  // host's uptime checks the case of a host booted less than an interval ago,
+  // such as a freshly started CI VM.
+  using years = std::chrono::duration<int64_t, std::ratio<31556952>>;
+  Throttler throttler(std::chrono::duration_cast<std::chrono::microseconds>(years{100}));
+  uint64_t  skipped_count = 0;
+
+  CHECK_FALSE(throttler.is_throttled(skipped_count));
+  CHECK(skipped_count == 0);
+  CHECK(throttler.is_throttled(skipped_count));
+}
+
 TEST_CASE("Throttler counts suppressions from concurrent callers", "[libts][Throttler]")
 {
   // Long enough that only the first call is ever allowed.
