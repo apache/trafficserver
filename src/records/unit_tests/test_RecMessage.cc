@@ -570,7 +570,7 @@ marshal_string_records()
   return msg;
 }
 
-// The element at index, found by following o_next from the first one.
+// The element at index, found by following o_next from the first one, so call it before a test changes any o_next.
 RecMessageEleHdr *
 nth_element(RecMessage *msg, int index)
 {
@@ -590,8 +590,8 @@ stored_string(RecRecord *r, const char *offset)
 }
 } // namespace
 
-// Every element but the last ends before the end of the message, so this is the walk that shows the bound on each
-// string is its own element's end and admits a string ending right at it.
+// Every element but the last ends before the end of the message, so this walk shows that bounding each string by its
+// own element's end still admits a string that ends right at it. The tests below show nothing past that end is admitted.
 TEST_CASE("RecMessageUnmarshalNext restores every string of a multi-element snapshot", "[librecords][RecMessage]")
 {
   auto              path   = snap_path("stringwalk");
@@ -622,8 +622,8 @@ TEST_CASE("RecMessageUnmarshalNext restores every string of a multi-element snap
 }
 
 // The cases above break the first element, which RecMessageUnmarshalFirst() reads. These break the middle element,
-// which RecMessageUnmarshalNext() reads after accepting the one before it, and point its strings into the element after
-// it.
+// which RecMessageUnmarshalNext() reads after accepting the one before it: its end, which bounds its strings, or its
+// strings themselves, pointed into the element after it.
 TEST_CASE("RecMessageUnmarshalNext keeps a later element's strings inside that element", "[librecords][RecMessage]")
 {
   auto              path      = snap_path("laterelement");
@@ -634,6 +634,17 @@ TEST_CASE("RecMessageUnmarshalNext keeps a later element's strings inside that e
   char             *next_name = stored_string(third, third->name);
   const char       *why       = nullptr;
 
+  SECTION("an end before its own record")
+  {
+    middle->o_next = reinterpret_cast<char *>(middle) - reinterpret_cast<char *>(msg);
+    why            = "bad element end";
+  }
+  SECTION("an end past the end of the snapshot")
+  {
+    // The read-back o_end is o_write.
+    middle->o_next = msg->o_write + INK_MIN_ALIGN;
+    why            = "bad element end";
+  }
   SECTION("a name whose terminator is only in the next element")
   {
     char *name = stored_string(r, r->name);
