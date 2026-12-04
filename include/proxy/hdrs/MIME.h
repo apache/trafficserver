@@ -1538,6 +1538,15 @@ MIMEHdr::value_append(std::string_view name, std::string_view value, bool prepen
 inline time_t
 MIMEHdr::get_age() const
 {
+  // RFC 9111 Section 5.1: the value is delta-seconds, and a cache ignores a
+  // value that is not valid. Ignore a value such as "7200.0", where other
+  // characters come directly after the digits.
+  swoc::TextView value{value_get(static_cast<std::string_view>(MIME_FIELD_AGE))};
+  value.ltrim_if(&ParseRules::is_ws).ltrim_if(&ParseRules::is_digit);
+  if (!value.empty() && value.front() != ',' && value.front() != ';' && !ParseRules::is_ws(value.front())) {
+    return 0;
+  }
+
   int64_t age = value_get_int64(static_cast<std::string_view>(MIME_FIELD_AGE));
 
   if (age < 0) {

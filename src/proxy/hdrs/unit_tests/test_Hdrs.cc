@@ -3576,3 +3576,39 @@ TEST_CASE("HTTP response parser tolerates high-bit bytes without UB", "[proxy][h
 
   resp_hdr.destroy();
 }
+
+TEST_CASE("MIMEHdr::get_age ignores a value that is not delta-seconds", "[proxy][hdrtest]")
+{
+  struct AgeTestCase {
+    std::string_view description;
+    std::string_view fields;
+    time_t           expected_age;
+  };
+
+  // clang-format off
+  static const std::vector<AgeTestCase> age_test_cases = {
+    {"no Age",                   ""sv,                                   0        },
+    {"an integer",               "Age: 7200\r\n"sv,                      7200     },
+    {"a list uses the first",    "Age: 7200, 0\r\n"sv,                   7200     },
+    {"parameters are ignored",   "Age: 7200;foo=bar\r\n"sv,              7200     },
+    {"two lines use the first",  "Age: 7200\r\nAge: 0\r\n"sv,            7200     },
+    {"a large value is clamped", "Age: 99999999999\r\n"sv,               INT32_MAX},
+    {"a decimal is ignored",     "Age: 7200.0\r\n"sv,                    0        },
+    {"a suffix is ignored",      "Age: 7200abc\r\n"sv,                   0        },
+    {"a negative is ignored",    "Age: -7200\r\n"sv,                     0        },
+    {"a word is ignored",        "Age: abc\r\n"sv,                       0        },
+  };
+  // clang-format on
+
+  auto test = GENERATE(from_range(age_test_cases));
+  CAPTURE(test.description, test.fields);
+
+  std::string message  = "HTTP/1.1 200 OK\r\n";
+  message             += test.fields;
+  message             += "\r\n";
+
+  HTTPHdr resp;
+  parse_response(resp, message);
+  CHECK(resp.get_age() == test.expected_age);
+  resp.destroy();
+}
