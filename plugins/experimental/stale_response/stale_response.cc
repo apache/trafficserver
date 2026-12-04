@@ -1070,9 +1070,6 @@ transaction_handler(TSCont contp, TSEvent event, void *edata)
 ConfigInfo *
 parse_args(int argc, char const *argv[])
 {
-  if (argc <= 1) {
-    return nullptr;
-  }
   ConfigInfo *plugin_config = new ConfigInfo();
   int         c;
   optind                                = 1;
