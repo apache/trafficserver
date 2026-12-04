@@ -16,9 +16,9 @@
 
 # A remembered miss takes the write lock only once the response turns out
 # cacheable, which is after a plugin may have rewritten the request URL in
-# place. The lock must still be taken under the key the miss looked up, the
-# key the write lock would have used had it been taken before the origin was
-# contacted. Two no-store answers remember /memo/a. The third answer is
+# place. The lock must still be taken under the key it would have used had it
+# been taken as the request went to the origin, which here is the key the miss
+# looked up. Two no-store answers remember /memo/a. The third answer is
 # cacheable and the Lua script rewrites the request path to /memo/b as it
 # arrives, so a late lock keyed by the rewritten URL would store /memo/a's
 # object under /memo/b. The fourth request, for /memo/b, must go to the origin,
@@ -30,7 +30,7 @@ meta:
   version: "1.0"
 
 urtest:
-  description: 'A late write lock is keyed by the URL the miss looked up'
+  description: 'A late write lock ignores a URL rewritten once the response arrives'
   requires: {plugins: [tslua.so]}
 
   server:

@@ -131,6 +131,11 @@ sessions:
         - [Host, example.com]
         - [uuid, -d3]
         - [X-Rewrite-At-Dns, /memo/d-rw]
+    proxy-request:
+      url: /memo/d-rw
+      headers:
+        fields:
+        - [uuid, -d3]
     server-response:
       status: 200
       reason: OK
