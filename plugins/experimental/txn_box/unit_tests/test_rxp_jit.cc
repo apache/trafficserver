@@ -59,11 +59,20 @@ interpreter_uses_heap()
   return pcre2_config(PCRE2_CONFIG_STACKRECURSE, &stack_p) >= 0 && stack_p == 0;
 }
 
+/// Whether PCRE2 can JIT compile @a pattern on this host. PCRE2_CONFIG_JIT reports only build time
+/// support. pcre2_jit_compile also fails when the host denies executable memory or the pattern has
+/// an item the JIT does not support, and Rxp then uses the interpreter.
 bool
-jit_available()
+jit_compiles(std::string_view pattern, bool nc)
 {
-  uint32_t jit = 0;
-  return pcre2_config(PCRE2_CONFIG_JIT, &jit) >= 0 && jit != 0;
+  int         errc    = 0;
+  PCRE2_SIZE  err_off = 0;
+  pcre2_code *code =
+    pcre2_compile(reinterpret_cast<PCRE2_SPTR>(pattern.data()), pattern.size(), nc ? PCRE2_CASELESS : 0, &errc, &err_off, nullptr);
+  REQUIRE(code != nullptr);
+  int const rc = pcre2_jit_compile(code, PCRE2_JIT_COMPLETE);
+  pcre2_code_free(code);
+  return rc == 0;
 }
 
 Rxp
@@ -120,9 +129,7 @@ TEST_CASE("Rxp gives the same results with and without the JIT", "[rxp][jit]")
     auto jit    = parse(c.pattern, c.nc, true);
     auto interp = parse(c.pattern, c.nc, false);
     CHECK_FALSE(RxpProbe::jit_compiled(interp));
-    if (jit_available()) {
-      CHECK(RxpProbe::jit_compiled(jit));
-    }
+    CHECK(RxpProbe::jit_compiled(jit) == jit_compiles(c.pattern, c.nc));
     auto jmd = match_data(jit);
     auto imd = match_data(interp);
     int  jrc = jit(c.subject, jmd.get());
