@@ -81,6 +81,16 @@ urtest:
     - name: "remap-no-args"
       ats:
         remap_config: ["map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=stale_response.so"]
+    # remap.yaml gives a remap plugin an argument vector with no null pointer at the end.
+    - name: "remap-yaml-no-args"
+      ats:
+        remap_yaml_lines:
+          - "remap:"
+          - "  - type: map"
+          - "    from: {url: '/'}"
+          - "    to: {url: 'http://127.0.0.1:{SERVER_HTTP_PORT}/'}"
+          - "    plugins:"
+          - "      - name: stale_response.so"
     - name: "remap-no-defaults"
       ats:
         remap_config: ["map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=stale_response.so @pparam=--log-all @pparam=--log-filename @pparam=stale_responses"]

@@ -1097,6 +1097,12 @@ parse_args(int argc, char const *argv[])
     {nullptr,                          0,                 nullptr, 0  }
   };
 
+  // With no arguments, use the defaults. A remap.yaml rule does not put a
+  // null pointer after the last argument, so do not read argv[1].
+  if (argc <= 1) {
+    return plugin_config;
+  }
+
   SRDBG(TAG, "[%s] [%s]", __FUNCTION__, argv[1]);
   while ((c = getopt_long(argc, const_cast<char *const *>(argv), "akref:EFGH:", longopts, nullptr)) != -1) {
     switch (c) {
