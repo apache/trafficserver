@@ -571,13 +571,24 @@ TSPluginInit(int argc, const char *argv[])
   info.vendor_name   = (char *)("ats");
   info.support_email = (char *)("ats-devel@yahooinc.com");
 
-  TSMutex lifecycle_mutex = TSMutexCreate();
-  TSLifecycleHookAdd(TS_LIFECYCLE_SHUTDOWN_HOOK, TSContCreate(shutdown_handler, lifecycle_mutex));
-
   if (TSPluginRegister(&info) != TS_SUCCESS) {
     TSError("[%s] Plugin registration failed.", PLUGIN_NAME);
     return;
   }
+
+  // A plugin listed twice in the plugin config is loaded into the same image and its TSPluginInit() runs again. There is
+  // only one raft server, updater and config, so a second run would replace a running raft server without stopping it
+  // and add hooks under a second lifecycle mutex. Only the first entry does anything. Plugins load one at a time on the
+  // main thread, so this flag needs no lock.
+  static bool initialized = false;
+  if (initialized) {
+    TSError("[%s] Already loaded; ignoring the duplicate plugin entry.", PLUGIN_NAME);
+    return;
+  }
+  initialized = true;
+
+  TSMutex lifecycle_mutex = TSMutexCreate();
+  TSLifecycleHookAdd(TS_LIFECYCLE_SHUTDOWN_HOOK, TSContCreate(shutdown_handler, lifecycle_mutex));
 
   if (argc < 2) {
     TSError("[%s] Must specify config file.", PLUGIN_NAME);
