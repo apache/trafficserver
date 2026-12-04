@@ -21,12 +21,19 @@
   limitations under the License.
  */
 
+#include "iocore/net/quic/QUICConnection.h"
 #include "iocore/net/quic/QUICStream.h"
 #include "iocore/net/quic/QUICStreamAdapter.h"
+#include "iocore/net/quic/QUICStreamVCAdapter.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <string>
+#include <sys/uio.h>
+#include <utility>
 #include <vector>
 
 namespace
@@ -34,7 +41,7 @@ namespace
 
 // Hands out a single fixed-size block of data as one contiguous run, tracking how much
 // of it remains -- just enough surface for QUICStream::send_data() to exercise its
-// pending-block accounting across multiple calls.
+// budget, capacity and partial write accounting across multiple calls.
 class BudgetTestAdapter : public QUICStreamAdapter
 {
 public:
@@ -108,9 +115,22 @@ private:
 
 // Records what QUICStream::send_data() actually submits to the wire, and lets a test
 // simulate connection-level flow control by capping how much of a write is "accepted".
+// Its room shrinks by what each write takes, as a backend's does, unless refill_to is set.
 class BudgetTestStreamIO : public QUICStreamIO
 {
 public:
+  /// Takes @a accepted bytes out of the room, or, with refill_to set, gives the room back up to it, as a backend does
+  /// that frees room by processing acknowledgements during the write.
+  void
+  took(size_t accepted)
+  {
+    if (refill_to > 0) {
+      write_capacity = refill_to;
+    } else if (write_capacity != std::numeric_limits<int64_t>::max()) {
+      write_capacity -= std::min(write_capacity, static_cast<int64_t>(accepted));
+    }
+  }
+
   int64_t
   read_stream(QUICStreamId, uint8_t *, size_t, bool &, ErrorCode &) override
   {
@@ -131,9 +151,10 @@ public:
   {
     last_requested_len = len;
     last_fin           = fin;
-    size_t accepted    = std::min(len, accept_up_to);
+    size_t accepted    = std::min({len, accept_up_to, static_cast<size_t>(std::max<int64_t>(write_capacity, 0))});
     ++write_calls;
     total_accepted += accepted;
+    took(accepted);
     // OpenSSL concludes the stream only when it takes every byte of a write that asks for it.
     if (fin && accepted == len) {
       ++fins_accepted;
@@ -142,6 +163,7 @@ public:
   }
 
   int64_t write_capacity     = std::numeric_limits<int64_t>::max();
+  int64_t refill_to          = 0;
   size_t  accept_up_to       = std::numeric_limits<size_t>::max();
   size_t  last_requested_len = 0;
   bool    last_fin           = false;
@@ -150,8 +172,8 @@ public:
   int     fins_accepted      = 0;
 };
 
-// Hands out the unsent part of a fixed sequence of blocks as a chain, as QUICStreamVCAdapter does when a response's
-// frames sit in separate blocks.
+// Hands out the unsent part of a fixed sequence of blocks as a chain from _read(), so that a stream write goes through
+// the default QUICStreamAdapter::_peek() over several blocks, as a response's frames sit in separate blocks.
 class ChainTestAdapter : public BudgetTestAdapter
 {
 public:
@@ -224,11 +246,12 @@ public:
     for (int i = 0; i < iovcnt; ++i) {
       len += iov[i].iov_len;
     }
-    size_t const accepted = std::min(len, accept_up_to);
+    size_t const accepted = std::min({len, accept_up_to, static_cast<size_t>(std::max<int64_t>(write_capacity, 0))});
     ++writev_calls;
     last_iovcnt     = iovcnt;
     last_fin        = fin;
     total_accepted += accepted;
+    took(accepted);
     if (fin && accepted == len) {
       ++fins_accepted;
     }
@@ -238,6 +261,167 @@ public:
   int writev_calls = 0;
   int last_iovcnt  = 0;
 };
+
+// Keeps the bytes each write_stream() call takes, so a test can compare what was sent with what was buffered, and can
+// make one call fail. Writes reach it through QUICStreamIO's default writev_stream(), as with every backend.
+class CapturingStreamIO : public BudgetTestStreamIO
+{
+public:
+  int64_t
+  write_stream(QUICStreamId id, uint8_t const *buf, size_t len, bool fin, ErrorCode &error_code) override
+  {
+    if (fail_on_call == write_calls + 1) {
+      ++write_calls;
+      return -1;
+    }
+    if (fin) {
+      ++fin_requests;
+    }
+    int64_t const accepted = BudgetTestStreamIO::write_stream(id, buf, len, fin, error_code);
+    data.append(reinterpret_cast<char const *>(buf), static_cast<size_t>(accepted));
+    return accepted;
+  }
+
+  std::string data;
+  int         fin_requests = 0; ///< Calls that asked for the FIN.
+  int         fail_on_call = 0; ///< The write_stream() call, counting from 1, that fails; 0 for none.
+};
+
+// Counts the gather writes that reach CapturingStreamIO through the default writev_stream().
+class CapturingGatherStreamIO : public CapturingStreamIO
+{
+public:
+  int64_t
+  writev_stream(QUICStreamId id, iovec const *iov, int iovcnt, bool fin, ErrorCode &error_code) override
+  {
+    ++writev_calls;
+    return QUICStreamIO::writev_stream(id, iov, iovcnt, fin, error_code);
+  }
+
+  int writev_calls = 0;
+};
+
+// Counts the sends a stream asks its connection to schedule.
+class SendCountingConnectionInfo : public QUICConnectionInfoProvider
+{
+public:
+  QUICConnectionId
+  peer_connection_id() const override
+  {
+    return QUICConnectionId::ZERO();
+  }
+  QUICConnectionId
+  original_connection_id() const override
+  {
+    return QUICConnectionId::ZERO();
+  }
+  QUICConnectionId
+  first_connection_id() const override
+  {
+    return QUICConnectionId::ZERO();
+  }
+  QUICConnectionId
+  retry_source_connection_id() const override
+  {
+    return QUICConnectionId::ZERO();
+  }
+  QUICConnectionId
+  initial_source_connection_id() const override
+  {
+    return QUICConnectionId::ZERO();
+  }
+  QUICConnectionId
+  connection_id() const override
+  {
+    return QUICConnectionId::ZERO();
+  }
+  std::string_view
+  cids() const override
+  {
+    return {};
+  }
+  const QUICFiveTuple
+  five_tuple() const override
+  {
+    return {};
+  }
+  uint32_t
+  pmtu() const override
+  {
+    return 1200;
+  }
+  NetVConnectionContext_t
+  direction() const override
+  {
+    return NET_VCONNECTION_IN;
+  }
+  bool
+  is_closed() const override
+  {
+    return false;
+  }
+  bool
+  is_at_anti_amplification_limit() const override
+  {
+    return false;
+  }
+  bool
+  is_address_validation_completed() const override
+  {
+    return true;
+  }
+  bool
+  is_handshake_completed() const override
+  {
+    return true;
+  }
+  QUICVersion
+  negotiated_version() const override
+  {
+    return 1;
+  }
+  std::string_view
+  negotiated_application_name() const override
+  {
+    return {};
+  }
+  void
+  on_stream_updated() override
+  {
+    ++updates;
+  }
+
+  int updates = 0;
+};
+
+// A stream whose application writes through a QUICStreamVCAdapter, as an HTTP/3 transaction's response does, into a
+// buffer of 128-byte blocks, so that a few KB span more blocks than one write carries.
+struct VCAdapterStream {
+  VCAdapterStream() : stream(&info, 0), adapter(stream)
+  {
+    stream.set_io_adapter(&adapter);
+    buffer = new_MIOBuffer(BUFFER_SIZE_INDEX_128);
+    reader = buffer->alloc_reader();
+  }
+  ~VCAdapterStream() { free_MIOBuffer(buffer); }
+
+  SendCountingConnectionInfo info;
+  QUICStream                 stream;
+  QUICStreamVCAdapter        adapter;
+  MIOBuffer                 *buffer = nullptr;
+  IOBufferReader            *reader = nullptr;
+};
+
+// A response body whose bytes differ from their neighbors, so that a reordered, repeated or skipped run shows.
+std::string
+make_body(size_t len)
+{
+  std::string body(len, '\0');
+  for (size_t i = 0; i < len; ++i) {
+    body[i] = static_cast<char>('a' + (i * 7 + i / 26) % 26);
+  }
+  return body;
+}
 
 } // namespace
 
@@ -281,7 +465,7 @@ TEST_CASE("QUICStream::send_data resumes a partly written chain inside a block")
   CHECK_FALSE(stream.has_data_to_send());
 }
 
-TEST_CASE("QUICStream::send_data caps a carried-over pending block to the current event's budget")
+TEST_CASE("QUICStream::send_data caps the retry after a partial write to the current event's budget")
 {
   QUICStream         stream(nullptr, 0);
   BudgetTestAdapter  adapter(stream, 200 * 1024);
@@ -289,16 +473,16 @@ TEST_CASE("QUICStream::send_data caps a carried-over pending block to the curren
 
   stream.set_io_adapter(&adapter);
 
-  // Event 1: generous budget, but the connection only accepts part of the write --
-  // leaves a pending block that was sized under this (large) budget.
+  // Event 1: generous budget, but the connection only accepts part of the write, so
+  // most of the body is left for the next event.
   io.accept_up_to  = 100 * 1024;
   int64_t written1 = stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT);
   REQUIRE(written1 == 100 * 1024);
 
   // Event 2: contention spikes and the budget drops to the floor. The connection no
-  // longer constrains writes, so if send_data() submitted the whole carried-over
-  // pending block (100KB) instead of capping to the new budget, this event would
-  // blow past MIN_STREAM_SEND_BYTES_PER_EVENT.
+  // longer constrains writes, so if send_data() offered the rest of the body (100KB)
+  // instead of capping to the new budget, this event would blow past
+  // MIN_STREAM_SEND_BYTES_PER_EVENT.
   io.accept_up_to  = std::numeric_limits<size_t>::max();
   int64_t written2 = stream.send_data(io, QUICStream::MIN_STREAM_SEND_BYTES_PER_EVENT);
 
@@ -357,7 +541,7 @@ TEST_CASE("QUICStream::send_data sends the FIN with the last byte after the last
   CHECK(io.fins_accepted == 1);
 }
 
-TEST_CASE("QUICStream::send_data caps a carried-over pending block to the stream's current write capacity")
+TEST_CASE("QUICStream::send_data caps the retry after a partial write to the stream's current write capacity")
 {
   constexpr size_t   body_size = 100 * 1024;
   QUICStream         stream(nullptr, 0);
@@ -367,7 +551,7 @@ TEST_CASE("QUICStream::send_data caps a carried-over pending block to the stream
   stream.set_io_adapter(&adapter);
 
   // The whole body fits the stream's room, but the stream takes only part of it, so the
-  // rest of the block, FIN included, waits for the next event.
+  // rest of the body, FIN included, waits for the next event.
   io.write_capacity = body_size;
   io.accept_up_to   = 40 * 1024;
   REQUIRE(stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 40 * 1024);
@@ -419,6 +603,177 @@ TEST_CASE("QUICStream::send_data withholds the FIN when the capacity drops to on
   CHECK(io.last_fin);
   CHECK(io.fins_accepted == 1);
   CHECK(io.total_accepted == body_size);
+}
+
+TEST_CASE("QUICStreamIO::writev_stream hands each buffer to write_stream with the FIN on the last only")
+{
+  QUICStream        stream(nullptr, 0);
+  ChainTestAdapter  adapter(stream, {2, 40, 1024});
+  CapturingStreamIO io;
+
+  stream.set_io_adapter(&adapter);
+
+  CHECK(stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 1066);
+  CHECK(io.write_calls == 3);
+  CHECK(io.fin_requests == 1);
+  CHECK(io.last_fin);
+  CHECK(io.fins_accepted == 1);
+  CHECK_FALSE(stream.has_data_to_send());
+}
+
+TEST_CASE("QUICStreamIO::writev_stream stops at a buffer the stream takes only part of")
+{
+  QUICStream        stream(nullptr, 0);
+  ChainTestAdapter  adapter(stream, {2, 40, 1024});
+  CapturingStreamIO io;
+
+  stream.set_io_adapter(&adapter);
+
+  // The first buffer goes in whole, the second only in part, so the third is not offered.
+  io.accept_up_to = 20;
+  CHECK(stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 22);
+  CHECK(io.write_calls == 2);
+  CHECK(io.fin_requests == 0);
+  CHECK(stream.has_data_to_send());
+
+  io.accept_up_to = std::numeric_limits<size_t>::max();
+  CHECK(stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 1044);
+  CHECK(io.write_calls == 4);
+  CHECK(io.fins_accepted == 1);
+  CHECK(io.total_accepted == 1066);
+  CHECK_FALSE(stream.has_data_to_send());
+}
+
+TEST_CASE("QUICStreamIO::writev_stream reports the bytes taken before a write fails, and a failure before any")
+{
+  QUICStream        stream(nullptr, 0);
+  ChainTestAdapter  adapter(stream, {2, 40});
+  CapturingStreamIO io;
+
+  stream.set_io_adapter(&adapter);
+
+  // The second buffer fails after the first went in: the first counts as sent, and is not sent again.
+  io.fail_on_call = 2;
+  CHECK(stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 2);
+  CHECK(io.fins_accepted == 0);
+  CHECK(stream.has_data_to_send());
+
+  // The next write fails at once: nothing is sent or consumed.
+  io.fail_on_call = 3;
+  CHECK(stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 0);
+  CHECK(stream.has_data_to_send());
+
+  io.fail_on_call = 0;
+  CHECK(stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 40);
+  CHECK(io.fins_accepted == 1);
+  CHECK(io.total_accepted == 42);
+  CHECK_FALSE(stream.has_data_to_send());
+}
+
+TEST_CASE("QUICStream::send_data goes on in the same event after a write that used all its buffers")
+{
+  QUICStream         stream(nullptr, 0);
+  ChainTestAdapter   adapter(stream, std::vector<size_t>(QUICStream::MAX_SEND_BUFFERS + 4, 100));
+  GatherTestStreamIO io;
+
+  stream.set_io_adapter(&adapter);
+
+  CHECK(stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == (QUICStream::MAX_SEND_BUFFERS + 4) * 100);
+  CHECK(io.writev_calls == 2);
+  CHECK(io.last_iovcnt == 4);
+  CHECK(io.fins_accepted == 1);
+  CHECK_FALSE(stream.has_data_to_send());
+}
+
+TEST_CASE("QUICStreamVCAdapter sends the buffered response from the reader's position, in order")
+{
+  VCAdapterStream         s;
+  CapturingGatherStreamIO io;
+  std::string const       body = make_body(3000);
+
+  // The reader starts inside the first block, as it does once part of a block was sent.
+  s.buffer->write("0123456789", 10);
+  s.buffer->write(body.data(), body.size());
+  s.reader->consume(10);
+  REQUIRE(s.reader->start_offset == 10);
+  VIO *vio = s.adapter.do_io_write(nullptr, body.size(), s.reader);
+
+  SECTION("in one event")
+  {
+    // 3,010 bytes of 128-byte blocks are more than one write's buffers.
+    CHECK(s.stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == static_cast<int64_t>(body.size()));
+    CHECK(io.writev_calls >= 2);
+  }
+
+  SECTION("in pieces that end inside blocks")
+  {
+    // The backend has room for 1,000 bytes on each of the first two events.
+    io.write_capacity = 1000;
+    CHECK(s.stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 1000);
+    CHECK(io.fins_accepted == 0);
+    CHECK(vio->ndone == 1000);
+    io.write_capacity = 1000;
+    CHECK(s.stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 1000);
+    io.write_capacity = std::numeric_limits<int64_t>::max();
+    CHECK(s.stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 1000);
+  }
+
+  CHECK(io.data == body);
+  CHECK(io.fins_accepted == 1);
+  CHECK(vio->ndone == static_cast<int64_t>(body.size()));
+  CHECK(s.reader->read_avail() == 0);
+  CHECK_FALSE(s.stream.has_data_to_send());
+}
+
+TEST_CASE("QUICStream::send_data writes on while the backend regains room during the event")
+{
+  constexpr size_t   room   = 10 * 1024;
+  constexpr size_t   budget = 64 * 1024;
+  QUICStream         stream(nullptr, 0);
+  ChainTestAdapter   adapter(stream, std::vector<size_t>(16, 8 * 1024));
+  GatherTestStreamIO io;
+
+  stream.set_io_adapter(&adapter);
+
+  // Every write fills the room it was offered, and the backend frees that much again while taking it, so the stream
+  // can go on until the event's budget is used.
+  io.write_capacity = room;
+  io.refill_to      = room;
+  CHECK(stream.send_data(io, budget) == static_cast<int64_t>(budget));
+  CHECK(io.total_accepted == budget);
+  CHECK(io.fins_accepted == 0);
+  CHECK(stream.has_data_to_send());
+}
+
+TEST_CASE("QUICStreamVCAdapter::reenable asks for a send while data or the FIN is waiting")
+{
+  VCAdapterStream s;
+
+  SECTION("data buffered from the reader's position")
+  {
+    VIO *vio = s.adapter.do_io_write(nullptr, INT64_MAX, s.reader);
+
+    // Nothing is buffered and the length is not known yet, so there is nothing to send.
+    s.adapter.reenable(vio);
+    CHECK(s.info.updates == 0);
+
+    // The reader starts inside the block, as it does once part of a block was sent.
+    s.buffer->write("0123456789", 10);
+    s.reader->consume(4);
+    s.adapter.reenable(vio);
+    CHECK(s.info.updates == 1);
+
+    s.reader->consume(6);
+    s.adapter.reenable(vio);
+    CHECK(s.info.updates == 1);
+  }
+
+  SECTION("the FIN of a write whose length has been reached")
+  {
+    VIO *vio = s.adapter.do_io_write(nullptr, 0, s.reader);
+    s.adapter.reenable(vio);
+    CHECK(s.info.updates == 1);
+  }
 }
 
 TEST_CASE("QUICStream::compute_fair_send_budget")

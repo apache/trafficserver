@@ -149,7 +149,7 @@ QUICStreamVCAdapter::_consume(size_t len)
     return;
   }
 
-  // A write covers at most the blocks _read() handed out, so checking that this much is available is enough;
+  // A write covers at most the bytes _peek() handed out, so checking that this much is available is enough;
   // read_avail() would walk every block the reader holds, on every write.
   int64_t consume_len = static_cast<int64_t>(len);
   if (reader->size_limit != INT64_MAX) {

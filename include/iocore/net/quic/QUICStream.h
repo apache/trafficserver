@@ -104,7 +104,9 @@ public:
 
   /// Prepares the stream's next write of at most @a max_bytes into @a plan, without making it, so that a backend can
   /// make several streams' writes at once. Returns false if there is nothing the stream can write now. The buffers in
-  /// @a plan stay valid until complete_send(), which must come before the stream is deleted or prepares again.
+  /// @a plan point into the application's write buffer, so they stay valid only until complete_send(), and nothing that
+  /// can run the application, which may close the stream and free that buffer, may happen in between. complete_send()
+  /// must come before the stream prepares again.
   bool prepare_send(QUICStreamIO &stream_io, size_t max_bytes, SendPlan &plan);
   /// Records the outcome of the write in @a plan: the backend took @a written bytes, or failed if it is negative.
   /// Returns true if the stream has more to write and the backend took all it was offered, so the stream may write more
