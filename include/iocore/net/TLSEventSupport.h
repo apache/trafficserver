@@ -68,7 +68,8 @@ public:
   virtual Ptr<ProxyMutex> getMutexForTLSEvents()        = 0;
   virtual void            reenable(int event)           = 0;
 
-  /// Whether a plugin rejected the handshake by reenabling a TLS hook with TS_EVENT_ERROR.
+  /// Whether a plugin rejected the handshake by reenabling a TLS hook with TS_EVENT_ERROR. A rejection at
+  /// the verify hooks is returned by TLSBasicSupport::verify_certificate() instead.
   bool is_handshake_rejected() const;
 
 protected:
