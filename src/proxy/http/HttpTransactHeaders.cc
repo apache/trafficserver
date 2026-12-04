@@ -65,8 +65,11 @@ HttpTransactHeaders::is_method_cache_lookupable(int method)
 {
   // responses to GET, HEAD, and POST are cacheable
   // URL's requested in DELETE and PUT are looked up to remove cached copies
+  // A method that is not well-known, such as PATCH, has an index of -1. Its
+  // safety is unknown, so its URL is looked up to remove the cached copy
+  // (RFC 9111, Section 4.4).
   return (method == HTTP_WKSIDX_GET || method == HTTP_WKSIDX_HEAD || method == HTTP_WKSIDX_POST || method == HTTP_WKSIDX_DELETE ||
-          method == HTTP_WKSIDX_PUT || method == HTTP_WKSIDX_PURGE || method == HTTP_WKSIDX_PUSH);
+          method == HTTP_WKSIDX_PUT || method == HTTP_WKSIDX_PURGE || method == HTTP_WKSIDX_PUSH || method < 0);
 }
 
 bool

@@ -917,8 +917,9 @@ do_cookies_prevent_caching(int cookies_conf, HTTPHdr *request, HTTPHdr *response
 inline static bool
 does_method_require_cache_copy_deletion(const OverridableHttpConfigParams *http_config_param, const int method)
 {
+  // A method that is not well-known has an index of -1, and its safety is unknown.
   return ((method != HTTP_WKSIDX_GET) &&
-          (method == HTTP_WKSIDX_DELETE || method == HTTP_WKSIDX_PURGE || method == HTTP_WKSIDX_PUT ||
+          (method == HTTP_WKSIDX_DELETE || method == HTTP_WKSIDX_PURGE || method == HTTP_WKSIDX_PUT || method < 0 ||
            (http_config_param->cache_post_method != 1 && method == HTTP_WKSIDX_POST)));
 }
 
