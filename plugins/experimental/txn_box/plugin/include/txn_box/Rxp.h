@@ -93,7 +93,7 @@ public:
    * @param jit_p Also compile with the PCRE2 JIT, if available.
    * @return An instance if successful, errors if not.
    *
-   * JIT compilation costs far more than a match, so @a jit_p should be set only for an
+   * JIT compilation costs much more than one match, so @a jit_p should be set only for an
    * expression that is compiled once and used for many matches, such as a configuration
    * literal. If the JIT is not available or fails, matching uses the interpreter.
    */

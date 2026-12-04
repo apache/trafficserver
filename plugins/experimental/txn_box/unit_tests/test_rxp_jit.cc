@@ -50,6 +50,18 @@ struct MatchDeleter {
 using Code      = std::unique_ptr<pcre2_code, CodeDeleter>;
 using MatchData = std::unique_ptr<pcre2_match_data, MatchDeleter>;
 
+// A match context with the 1 MB JIT stack Rxp uses.
+struct JitContext {
+  pcre2_match_context *ctx   = pcre2_match_context_create(nullptr);
+  pcre2_jit_stack     *stack = pcre2_jit_stack_create(4096, 1024 * 1024, nullptr);
+  JitContext() { pcre2_jit_stack_assign(ctx, nullptr, stack); }
+  ~JitContext()
+  {
+    pcre2_match_context_free(ctx);
+    pcre2_jit_stack_free(stack);
+  }
+};
+
 bool
 jit_available()
 {
@@ -74,10 +86,11 @@ compile(std::string_view pattern, uint32_t options, bool jit_p)
 int
 match(pcre2_code *code, std::string_view subject, pcre2_match_data *md, uint32_t options = 0)
 {
-  auto text = reinterpret_cast<PCRE2_SPTR>(subject.data());
-  int  rc   = pcre2_match(code, text, subject.size(), 0, options, md, nullptr);
+  static JitContext jit;
+  auto              text = reinterpret_cast<PCRE2_SPTR>(subject.data());
+  int               rc   = pcre2_match(code, text, subject.size(), 0, options, md, jit.ctx);
   if (rc == PCRE2_ERROR_JIT_STACKLIMIT) {
-    rc = pcre2_match(code, text, subject.size(), 0, options | PCRE2_NO_JIT, md, nullptr);
+    rc = pcre2_match(code, text, subject.size(), 0, options | PCRE2_NO_JIT, md, jit.ctx);
   }
   return rc;
 }
@@ -140,13 +153,30 @@ TEST_CASE("Rxp falls back to the interpreter when the JIT stack runs out", "[rxp
   if (!jit_available()) {
     SKIP("PCRE2 JIT is not available");
   }
-  // Each repetition of the group leaves a backtracking frame, so a long subject exhausts the
-  // default JIT stack, while the interpreter keeps its frames on the heap.
+  // Each repetition of the group leaves a backtracking frame, so a subject this long exhausts
+  // even the 1 MB JIT stack, while the interpreter keeps its frames on the heap.
   std::string subject(200000, 'a');
-  subject        += 'c';
-  auto      code  = compile("^(?:a|b)*c$", 0, true);
-  MatchData md{pcre2_match_data_create_from_pattern(code.get(), nullptr)};
-  auto      text = reinterpret_cast<PCRE2_SPTR>(subject.data());
-  REQUIRE(pcre2_match(code.get(), text, subject.size(), 0, 0, md.get(), nullptr) == PCRE2_ERROR_JIT_STACKLIMIT);
+  subject         += 'c';
+  auto       code  = compile("^(?:a|b)*c$", 0, true);
+  MatchData  md{pcre2_match_data_create_from_pattern(code.get(), nullptr)};
+  auto       text = reinterpret_cast<PCRE2_SPTR>(subject.data());
+  JitContext jit;
+  REQUIRE(pcre2_match(code.get(), text, subject.size(), 0, 0, md.get(), jit.ctx) == PCRE2_ERROR_JIT_STACKLIMIT);
   CHECK(match(code.get(), subject, md.get()) == 1);
+}
+
+TEST_CASE("Rxp JIT stack covers subjects the default stack does not", "[rxp][jit]")
+{
+  if (!jit_available()) {
+    SKIP("PCRE2 JIT is not available");
+  }
+  // Long enough to exhaust the default 32 KiB JIT stack but well within 1 MB.
+  std::string subject(10000, 'a');
+  subject         += 'c';
+  auto       code  = compile("^(?:a|b)*c$", 0, true);
+  MatchData  md{pcre2_match_data_create_from_pattern(code.get(), nullptr)};
+  auto       text = reinterpret_cast<PCRE2_SPTR>(subject.data());
+  JitContext jit;
+  REQUIRE(pcre2_match(code.get(), text, subject.size(), 0, 0, md.get(), nullptr) == PCRE2_ERROR_JIT_STACKLIMIT);
+  CHECK(pcre2_match(code.get(), text, subject.size(), 0, 0, md.get(), jit.ctx) == 1);
 }

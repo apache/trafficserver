@@ -31,6 +31,42 @@ using namespace swoc::literals;
 using swoc::Errata;
 using swoc::Rv;
 
+namespace
+{
+/// Per thread match context with a JIT stack larger than the 32 KiB default, as the core
+/// regular expression support uses, so long subjects rarely exhaust it.
+class JitMatchContext
+{
+public:
+  JitMatchContext()
+  {
+    _ctx   = pcre2_match_context_create(nullptr);
+    _stack = pcre2_jit_stack_create(4096, 1024 * 1024, nullptr); // 1 page min and 1 MB max
+    if (_ctx != nullptr && _stack != nullptr) {
+      pcre2_jit_stack_assign(_ctx, nullptr, _stack);
+    }
+  }
+  ~JitMatchContext()
+  {
+    pcre2_match_context_free(_ctx);
+    pcre2_jit_stack_free(_stack);
+  }
+  JitMatchContext(JitMatchContext const &)            = delete;
+  JitMatchContext &operator=(JitMatchContext const &) = delete;
+
+  static pcre2_match_context *
+  get()
+  {
+    thread_local JitMatchContext instance;
+    return instance._ctx;
+  }
+
+private:
+  pcre2_match_context *_ctx   = nullptr;
+  pcre2_jit_stack     *_stack = nullptr;
+};
+} // namespace
+
 Rv<Rxp>
 Rxp::parse(TextView const &str, Options const &options, bool jit_p)
 {
@@ -58,9 +94,11 @@ int
 Rxp::operator()(swoc::TextView text, pcre2_match_data *match) const
 {
   auto subject = reinterpret_cast<PCRE2_SPTR>(text.data());
-  auto result  = pcre2_match(_rxp.get(), subject, text.size(), 0, 0, match, nullptr);
-  if (result == PCRE2_ERROR_JIT_STACKLIMIT) { // The interpreter does not use the JIT stack.
-    result = pcre2_match(_rxp.get(), subject, text.size(), 0, PCRE2_NO_JIT, match, nullptr);
+  auto mctx    = JitMatchContext::get();
+  auto result  = pcre2_match(_rxp.get(), subject, text.size(), 0, 0, match, mctx);
+  if (result == PCRE2_ERROR_JIT_STACKLIMIT) {
+    // Retry with the interpreter, which keeps its backtracking frames on the heap instead.
+    result = pcre2_match(_rxp.get(), subject, text.size(), 0, PCRE2_NO_JIT, match, mctx);
   }
   return result;
 }
