@@ -703,6 +703,15 @@ Log::init_fields()
   register_field(new LogField("proxy_req_ssl_reused", "pqssr", LogField::Type::sINT, &LogAccess::marshal_proxy_req_ssl_reused,
                               &LogAccess::unmarshal_int_to_str));
 
+  register_field(new LogField("proxy_req_sec_protocol", "pqssv", LogField::Type::STRING,
+                              &LogAccess::marshal_proxy_req_security_protocol, &LogAccess::unmarshal_str));
+
+  register_field(new LogField("proxy_req_cipher_suite", "pqssc", LogField::Type::STRING, &LogAccess::marshal_proxy_req_cipher_suite,
+                              &LogAccess::unmarshal_str));
+
+  register_field(new LogField("proxy_req_group", "pqssg", LogField::Type::STRING, &LogAccess::marshal_proxy_req_security_group,
+                              &LogAccess::unmarshal_str));
+
   register_field(new LogField("proxy_request_all_header_fields", "pqah", LogField::Type::STRING,
                               &LogAccess::marshal_proxy_req_all_header_fields, &LogUtils::unmarshalMimeHdr));
 

@@ -137,6 +137,9 @@ protected:
   void _record_tls_handshake_end_time();
   void _update_end_of_handshake_stats();
 
+  /// Counts a completed outbound (origin) handshake by TLS version, cipher and key exchange group.
+  void _update_end_of_outbound_handshake_stats();
+
   /**
    * Implementation should schedule either TS_EVENT_SSL_VERIFY_SERVER or TS_EVENT_SSL_VERIFY_CLIENT accordingly.
    *
