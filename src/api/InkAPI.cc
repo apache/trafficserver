@@ -9058,7 +9058,8 @@ TSSslServerCertUpdate(const char *cert_path, const char *key_path)
     // Update context to use cert
     cc = lookup->find(common_name_str);
     if (cc && cc->getCtx()) {
-      test_ctx = shared_SSL_CTX(SSLCreateServerContext(config, cc->userconfig.get(), cert_path, key_path), SSLReleaseContext);
+      test_ctx = shared_SSL_CTX(SSLCreateServerContext(config, cc->userconfig.get(), cert_path, key_path, common_name_str),
+                                SSLReleaseContext);
       if (!test_ctx) {
         return TS_ERROR;
       }
