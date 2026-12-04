@@ -71,6 +71,8 @@ urtest:
             description: 'The third answer issued its late write lock'
           - expression: 'origin DNS hook rewrote the request path to /memo/d-rw'
             description: 'The Lua script rewrote the third request at the origin DNS hook'
+          - expression: 'saved the late write URL .*/memo/d-rw'
+            description: 'The late write URL was saved after the origin DNS hook rewrote it'
 
 sessions:
 - transactions:
