@@ -24,9 +24,7 @@
 #include "inkevent_test_fixtures.h"
 
 #include <atomic>
-#include <memory>
 #include <thread>
-#include <vector>
 
 using inkevent_test::EventProcessorListener;
 
@@ -35,7 +33,8 @@ CATCH_REGISTER_LISTENER(EventProcessorListener)
 namespace
 {
 
-/// Start continuation for a dedicated thread; counts the threads that have run it.
+/// Start continuation for a dedicated thread; counts the threads that have run it. It frees itself, because
+/// only its thread knows when the start event is done with it.
 class StartContinuation : public Continuation
 {
 public:
@@ -48,6 +47,7 @@ public:
   handle_event(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
   {
     _started.fetch_add(1, std::memory_order_release);
+    delete this;
     return EVENT_DONE;
   }
 
@@ -100,27 +100,18 @@ TEST_CASE("active_dthreads can be walked while dedicated threads spawn", "[iocor
     std::this_thread::yield();
   }
 
-  std::vector<std::unique_ptr<StartContinuation>> conts;
   for (int i = 0; i < SPAWNS; ++i) {
-    conts.push_back(std::make_unique<StartContinuation>(started));
-    CHECK(eventProcessor.spawn_thread(conts.back().get(), "[TEST_DTHREAD]") != nullptr);
+    CHECK(eventProcessor.spawn_thread(new StartContinuation(started), "[TEST_DTHREAD]") != nullptr);
   }
   is_spawning.store(false, std::memory_order_release);
   walker.join();
 
-  // Wait for every handler to run before conts is destroyed.
+  // Every spawned thread must run its start handler; the deadline makes one that never starts a failure, not a hang.
   auto const deadline = std::chrono::steady_clock::now() + inkevent_test::DEFAULT_TIMEOUT;
   while (started.load(std::memory_order_acquire) < SPAWNS && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::yield();
   }
-  int const ran = started.load(std::memory_order_acquire);
-  if (ran < SPAWNS) {
-    // The start event of a handler that has not run yet still points at its continuation; keep them all alive.
-    for (auto &cont : conts) {
-      static_cast<void>(cont.release());
-    }
-  }
-  REQUIRE(ran == SPAWNS);
+  REQUIRE(started.load(std::memory_order_acquire) == SPAWNS);
 
   CHECK(null_entries.load() == 0);
 
