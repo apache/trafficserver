@@ -494,6 +494,12 @@ do a Country lookup, but the following qualifiers are supported::
     %{GEO:COUNTRY-ISO}  The country ISO code (e.g. 225)
     %{GEO:ASN}          The AS number for the provider network (e.g. 7922)
     %{GEO:ASN-NAME}     A descriptive string of the AS provider
+    %{GEO:CONTINENT}    The continent code (e.g. "NA")
+
+``CONTINENT`` is only supported with MaxMindDB. It reads ``continent.code`` from
+a GeoLite2 or GeoIP2 style database, and the top-level ``continent`` field from
+a vendor database with a flat layout. The value comes from the database as is,
+so the set of codes depends on the database vendor.
 
 These operators can be used both as conditionals, as well as values for
 setting headers. For example::
@@ -504,6 +510,7 @@ setting headers. For example::
         set-header ATS-Geo-Country-ISO %{GEO:COUNTRY-ISO}
         set-header ATS-Geo-ASN %{GEO:ASN}
         set-header ATS-Geo-ASN-NAME %{GEO:ASN-NAME}
+        set-header ATS-Geo-Continent %{GEO:CONTINENT}
 
 GROUP
 ~~~~~

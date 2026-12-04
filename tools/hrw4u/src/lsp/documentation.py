@@ -204,6 +204,12 @@ GEO_FIELDS: Final[dict[str, FieldInfo]] = {
         '%{GEO:ASN-NAME}',
         'Used for organization-based routing and analytics.',
     ),
+    'CONTINENT': FieldInfo(
+        'Continent Code',
+        'Continent code from the geo database (e.g., NA, EU, AS)',
+        '%{GEO:CONTINENT}',
+        'Used for coarse geographic routing. MaxMindDB only.',
+    ),
 }
 
 # Certificate Field Descriptions

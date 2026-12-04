@@ -147,6 +147,13 @@ MMConditionGeo::get_geo_string(const sockaddr *addr, void *geo_handle) const
   case GEO_QUAL_ASN_NAME:
     status = MMDB_get_value(&result.entry, &entry_data, "autonomous_system_organization", NULL);
     break;
+  case GEO_QUAL_CONTINENT:
+    if (handle->schema == MmdbSchema::FLAT) {
+      status = MMDB_get_value(&result.entry, &entry_data, "continent", NULL);
+    } else {
+      status = MMDB_get_value(&result.entry, &entry_data, "continent", "code", NULL);
+    }
+    break;
   default:
     Dbg(pi_dbg_ctl, "Unsupported field %d", _geo_qual);
     return ret;
