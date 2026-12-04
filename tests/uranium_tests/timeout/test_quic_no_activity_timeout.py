@@ -48,6 +48,12 @@ QLOG_SLACK_MS = 50
 # can push the close later, but on loopback by far less than this.
 IDLE_CLOSE_LATENESS_MS = 1000
 
+# qlog event names, older quiche first: quiche 0.27 moved these events from the
+# connectivity: and transport: categories to quic:.
+CONNECTION_CLOSED = ("connectivity:connection_closed", "quic:connection_closed")
+PACKET_RECEIVED = ("transport:packet_received", "quic:packet_received")
+PACKET_SENT = ("transport:packet_sent", "quic:packet_sent")
+
 
 @dataclass(frozen=True)
 class IdleTimeoutCase:
@@ -189,13 +195,12 @@ def verify(result: CommandResult, *, _ats: ATS, _case: IdleTimeoutCase) -> None:
     # server's connection ID, which is the ID the client prints. The file is
     # buffered, so wait for the whole close record.
     qlog = _ats.log_directory / f"qlog-{match.group(1)}.sqlog"
-    events = read_qlog_events(wait_for_file_lines(qlog, r'"name":"connectivity:connection_closed".*\n', 1))
-    closed = next(event for event in events if event["name"] == "connectivity:connection_closed")
-    packets = [
-        event
-        for event in events
-        if event["name"] in ("transport:packet_received", "transport:packet_sent") and event["time"] <= closed["time"]
-    ]
+    closed_pattern = "|".join(re.escape(name) for name in CONNECTION_CLOSED)
+    events = read_qlog_events(wait_for_file_lines(qlog, rf'"name":"(?:{closed_pattern})".*\n', 1))
+    closed = next(event for event in events if event["name"] in CONNECTION_CLOSED)
+    # quiche records why it closed the connection: idle_timeout when its idle timer fired.
+    assert closed["data"].get("trigger") == "idle_timeout", closed
+    packets = [event for event in events if event["name"] in PACKET_RECEIVED + PACKET_SENT and event["time"] <= closed["time"]]
     # An idle timeout closes the connection silently: neither side sent CONNECTION_CLOSE.
     close_frames = [
         event for event in packets if any(frame["frame_type"] == "connection_close" for frame in event["data"].get("frames", ()))
@@ -203,7 +208,7 @@ def verify(result: CommandResult, *, _ats: ATS, _case: IdleTimeoutCase) -> None:
     assert not close_frames, close_frames
     # The check above means nothing unless the qlog lists packet frames at all.
     assert any(event["data"].get("frames") for event in packets), "the qlog packet events carry no frames"
-    last_received = max((event["time"] for event in packets if event["name"] == "transport:packet_received"), default=None)
+    last_received = max((event["time"] for event in packets if event["name"] in PACKET_RECEIVED), default=None)
     assert last_received is not None, f"no packet received before the close: {sorted({event['name'] for event in events})}"
     silence = closed["time"] - last_received
     earliest = _case.no_activity_timeout_in - QLOG_SLACK_MS
