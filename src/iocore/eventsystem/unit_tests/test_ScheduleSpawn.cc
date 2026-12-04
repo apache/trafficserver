@@ -162,7 +162,7 @@ TEST_CASE("EventProcessor::spawn_thread delivers EVENT_IMMEDIATE on the dedicate
   Event     *scheduled = eventProcessor.spawn_thread(cont.get(), "[TEST_DTHREAD_EV]", DEFAULT_TEST_STACKSIZE);
   REQUIRE(scheduled != nullptr);
   auto const dthreads = eventProcessor.active_dthreads();
-  REQUIRE(std::distance(dthreads.begin(), dthreads.end()) == already + 1);
+  CHECK(std::distance(dthreads.begin(), dthreads.end()) == already + 1);
   EThread *spawned_thread = dthreads.begin()[already];
 
   ink_thread_join(spawned_thread->tid);
