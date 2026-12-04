@@ -89,8 +89,17 @@ def test_h3_session_ticket(ats_factory: ATSFactory) -> None:
     version = re.search(r"\d+(?:\.\d+)+", version_output)
     if version is None or tuple(int(part) for part in version.group().split(".")) < (3, 5, 0):
         pytest.skip("OpenSSL 3.5.0 or newer is required")
-    help_result = subprocess.run(("openssl", "s_client", "-help"), capture_output=True, text=True, check=False)
-    if "-quic" not in help_result.stdout + help_result.stderr:
+    # s_client can accept -quic even when built without QUIC, and it then connects over TCP. Only a build with QUIC
+    # requires ALPN, so this refusal identifies one without connecting.
+    probe = subprocess.run(
+        ("openssl", "s_client", "-quic", "-connect", "127.0.0.1:1"),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if "QUIC requires ALPN" not in probe.stderr:
         pytest.skip("OpenSSL s_client with QUIC support is required")
     _ats = configure_ats(ats_factory)
     _session_file = ats_factory.run_directory / "h3-quic-session.pem"
