@@ -463,10 +463,98 @@ generate_leaf_key()
   return scoped_EVP_PKEY{pkey};
 }
 
-/** Load the leaf key pair from @a path, creating it there if it does not exist.
+/** Read the leaf key pair stored at @a path.
  *
- * A new key file is readable only by the owner because it holds the private
- * key that every served certificate is issued for.
+ * @param[in] path The leaf key file in the certificate store.
+ * @param[out] is_missing Set to @c true if @a path does not exist, which is not an error.
+ * @return The leaf key pair, or @c nullptr if it is missing or cannot be read.
+ */
+static scoped_EVP_PKEY
+load_leaf_key(const std::string &path, bool &is_missing)
+{
+  is_missing = false;
+  FILE *fp   = fopen(path.c_str(), "r");
+  if (fp == nullptr) {
+    if (errno == ENOENT) {
+      is_missing = true;
+    } else {
+      TSError("[%s] failed to open leaf key '%s': %s", PLUGIN_NAME, path.c_str(), strerror(errno));
+    }
+    return nullptr;
+  }
+
+  scoped_EVP_PKEY pkey{PEM_read_PrivateKey(fp, nullptr, nullptr, nullptr)};
+
+  fclose(fp);
+  if (pkey == nullptr) {
+    TSError("[%s] failed to parse leaf key '%s'", PLUGIN_NAME, path.c_str());
+  } else {
+    Dbg(dbg_ctl, "loaded leaf key from '%s'", path.c_str());
+  }
+  return pkey;
+}
+
+/** Store @a pkey at @a path without ever exposing a partial file there.
+ *
+ * The key is written and synced to an owner-only temporary file which is then
+ * linked into place, so an interrupted start leaves either no key file or a
+ * complete one. Linking fails rather than replace a key that another process
+ * published first.
+ *
+ * @param[in] path The leaf key file in the certificate store.
+ * @param[in] pkey The key pair to store.
+ * @return Zero once @a path holds @a pkey and is synced to disk, otherwise the errno of the failure, which is
+ * @c EEXIST if @a path already existed.
+ */
+static int
+publish_leaf_key(const std::string &path, EVP_PKEY *pkey)
+{
+  // Processes in other containers or on other hosts may share the store and have the same process ID, so each
+  // publisher needs a name that mkstemp guarantees no one else holds.
+  std::string tmp_path = path + ".tmp.XXXXXX";
+  int         fd       = mkstemp(tmp_path.data());
+
+  if (fd == -1) {
+    return errno;
+  }
+  FILE *fp = fdopen(fd, "w");
+  if (fp == nullptr) {
+    int const error = errno;
+
+    close(fd);
+    unlink(tmp_path.c_str());
+    return error;
+  }
+
+  errno = 0;
+  bool const was_written =
+    PEM_write_PrivateKey(fp, pkey, nullptr, nullptr, 0, nullptr, nullptr) == 1 && fflush(fp) == 0 && fsync(fileno(fp)) == 0;
+  int error = was_written ? 0 : (errno != 0 ? errno : EIO);
+
+  if (fclose(fp) != 0 && error == 0) {
+    error = errno;
+  }
+  if (error == 0 && link(tmp_path.c_str(), path.c_str()) != 0) {
+    error = errno;
+  }
+  unlink(tmp_path.c_str());
+  if (error != 0) {
+    return error;
+  }
+
+  // The new directory entry must also reach the disk for the key to survive a crash, since certificates cached under
+  // this key are unusable without it.
+  int dir_fd = open(store_path.c_str(), O_RDONLY | O_DIRECTORY);
+
+  if (dir_fd == -1) {
+    return errno;
+  }
+  error = fsync(dir_fd) == 0 ? 0 : errno;
+  close(dir_fd);
+  return error;
+}
+
+/** Load the leaf key pair from @a path, creating it there if it does not exist.
  *
  * @param[in] path The leaf key file in the certificate store.
  * @return The leaf key pair, or @c nullptr if it could be neither loaded nor created.
@@ -474,43 +562,24 @@ generate_leaf_key()
 static scoped_EVP_PKEY
 load_or_create_leaf_key(const std::string &path)
 {
-  if (FILE *fp = fopen(path.c_str(), "r"); fp != nullptr) {
-    scoped_EVP_PKEY pkey{PEM_read_PrivateKey(fp, nullptr, nullptr, nullptr)};
+  bool            is_missing = false;
+  scoped_EVP_PKEY pkey       = load_leaf_key(path, is_missing);
 
-    fclose(fp);
-    if (pkey == nullptr) {
-      TSError("[%s] failed to parse leaf key '%s'", PLUGIN_NAME, path.c_str());
-    } else {
-      Dbg(dbg_ctl, "loaded leaf key from '%s'", path.c_str());
-    }
+  if (pkey != nullptr || !is_missing) {
     return pkey;
-  } else if (errno != ENOENT) {
-    TSError("[%s] failed to open leaf key '%s': %s", PLUGIN_NAME, path.c_str(), strerror(errno));
-    return nullptr;
   }
 
-  scoped_EVP_PKEY pkey = generate_leaf_key();
+  pkey = generate_leaf_key();
   if (pkey == nullptr) {
     TSError("[%s] failed to generate leaf key", PLUGIN_NAME);
     return nullptr;
   }
 
-  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
-  if (fd == -1) {
-    TSError("[%s] failed to create leaf key '%s': %s", PLUGIN_NAME, path.c_str(), strerror(errno));
-    return nullptr;
-  }
-  FILE *fp = fdopen(fd, "w");
-  if (fp == nullptr) {
-    TSError("[%s] failed to open leaf key '%s' for writing: %s", PLUGIN_NAME, path.c_str(), strerror(errno));
-    close(fd);
-    unlink(path.c_str());
-    return nullptr;
-  }
-  bool const was_written = PEM_write_PrivateKey(fp, pkey.get(), nullptr, nullptr, 0, nullptr, nullptr) == 1;
-  if (fclose(fp) != 0 || !was_written) {
-    TSError("[%s] failed to write leaf key '%s'", PLUGIN_NAME, path.c_str());
-    unlink(path.c_str());
+  if (int const error = publish_leaf_key(path, pkey.get()); error == EEXIST) {
+    // Another process stored a key first. Certificates in the store are issued for that one, so it must be used.
+    return load_leaf_key(path, is_missing);
+  } else if (error != 0) {
+    TSError("[%s] failed to store leaf key '%s': %s", PLUGIN_NAME, path.c_str(), strerror(error));
     return nullptr;
   }
   Dbg(dbg_ctl, "created leaf key '%s'", path.c_str());
