@@ -521,6 +521,82 @@ TEST_CASE("MimeDateParser", "[proxy][mimedateparser]")
   CHECK(d1 == d2);
 }
 
+TEST_CASE("MimeDateParserFormats", "[proxy][mimedateparser]")
+{
+  struct DateTestCase {
+    std::string_view description;
+    std::string_view value;
+    time_t           expected;
+  };
+
+  // A value that is not a valid HTTP-date gives 0.
+  static const std::vector<DateTestCase> date_test_cases = {
+    {"IMF-fixdate",                     "Sun, 06 Nov 1994 08:49:37 GMT"sv,    784111777   },
+    {"RFC 850",                         "Sunday, 06-Nov-94 08:49:37 GMT"sv,   784111777   },
+    {"asctime",                         "Sun Nov  6 08:49:37 1994"sv,         784111777   },
+    {"asctime with two-digit day",      "Sun Nov 16 08:49:37 1994"sv,         784975777   },
+    {"RFC 850 with four-digit year",    "Sunday, 06-Nov-1994 08:49:37 GMT"sv, 784111777   },
+    {"NNTP",                            "6 Nov 1994 08:49:37 GMT"sv,          784111777   },
+    {"names are not case-sensitive",    "THU, 18 AUG 2050 02:01:18 gmt"sv,    2544400878  },
+    {"wrong day name",                  "Fri, 18 Aug 2050 02:01:18 GMT"sv,    2544400878  },
+    {"leading and trailing whitespace", " Sun, 06 Nov 1994 08:49:37 GMT "sv,  784111777   },
+    {"after 2038",                      "Sun, 01 Jan 2040 00:00:00 GMT"sv,    2208988800  },
+    {"after 2106",                      "Sun, 07 Feb 2106 06:28:16 GMT"sv,    4294967296  },
+    {"largest HTTP-date",               "Fri, 31 Dec 9999 23:59:59 GMT"sv,    253402300799},
+    {"asctime after 2038",              "Fri Dec 31 23:59:59 9999"sv,         253402300799},
+    {"leap day",                        "Thu, 29 Feb 2024 12:00:00 GMT"sv,    1709208000  },
+    {"epoch",                           "Thu, 01 Jan 1970 00:00:00 GMT"sv,    0           },
+    {"before 1970",                     "Wed, 31 Dec 1969 23:59:59 GMT"sv,    0           },
+    {"UTC",                             "Thu, 18 Aug 2050 02:01:18 UTC"sv,    0           },
+    {"other time zone",                 "Thu, 18 Aug 2050 02:01:18 AEST"sv,   0           },
+    {"two-digit year in IMF-fixdate",   "Thu, 18 Aug 50 02:01:18 GMT"sv,      0           },
+    {"no comma",                        "Thu 18 Aug 2050 02:01:18 GMT"sv,     0           },
+    {"two spaces",                      "Thu, 18  Aug  2050 02:01:18 GMT"sv,  0           },
+    {"dashes in IMF-fixdate",           "Thu, 18-Aug-2050 02:01:18 GMT"sv,    0           },
+    {"periods in time",                 "Thu, 18 Aug 2050 02.01.18 GMT"sv,    0           },
+    {"one-digit hour",                  "Thu, 18 Aug 2050 2:01:18 GMT"sv,     0           },
+    {"one-digit day in IMF-fixdate",    "Thu, 8 Aug 2050 02:01:18 GMT"sv,     0           },
+    {"hour 24",                         "Thu, 18 Aug 2050 24:00:00 GMT"sv,    0           },
+    {"day 32",                          "Thu, 32 Aug 2050 02:01:18 GMT"sv,    0           },
+    {"bad month",                       "Thu, 18 Agu 2050 02:01:18 GMT"sv,    0           },
+    {"long month",                      "Thu, 18 August 2050 02:01:18 GMT"sv, 0           },
+    {"bad day name",                    "Xyz, 18 Aug 2050 02:01:18 GMT"sv,    0           },
+    {"text after the date",             "Thu, 18 Aug 2050 02:01:18 GMT x"sv,  0           },
+    {"asctime with GMT",                "Sun Nov  6 08:49:37 1994 GMT"sv,     0           },
+    {"RFC 850 with short day name",     "Sun, 06-Nov-94 08:49:37 GMT"sv,      0           },
+    {"empty",                           ""sv,                                 0           },
+    {"zero",                            "0"sv,                                0           },
+  };
+
+  auto test = GENERATE(from_range(date_test_cases));
+  CAPTURE(test.description, test.value);
+
+  CHECK(mime_parse_date(test.value.data(), test.value.data() + test.value.size()) == test.expected);
+}
+
+TEST_CASE("MimeDateParserTwoDigitYear", "[proxy][mimedateparser]")
+{
+  time_t    now = time(nullptr);
+  struct tm now_tm;
+  gmtime_r(&now, &now_tm);
+  int this_year = now_tm.tm_year + 1900;
+
+  auto parse_year = [](int two_digit_year) {
+    char value[64];
+    snprintf(value, sizeof(value), "Thursday, 01-Jan-%02d 00:00:00 GMT", two_digit_year);
+    time_t    t = mime_parse_date(value, value + strlen(value));
+    struct tm t_tm;
+    gmtime_r(&t, &t_tm);
+    return t_tm.tm_year + 1900;
+  };
+
+  // A year up to 50 years in the future is in the future.
+  CHECK(parse_year((this_year + 10) % 100) == this_year + 10);
+  CHECK(parse_year((this_year + 49) % 100) == this_year + 49);
+  // A year more than 50 years in the future is in the past.
+  CHECK(parse_year((this_year + 60) % 100) == this_year - 40);
+}
+
 // m_len_name is uint16_t (m_len_value is uint32_t : 24 and could hold more, but
 // is capped at UINT16_MAX for a uniform limit). A name of 65536+n bytes used to
 // wrap to length n while the byte pointer still spanned the full input, so the

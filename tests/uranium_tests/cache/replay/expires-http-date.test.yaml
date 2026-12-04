@@ -1,0 +1,265 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# This replay file tests the parsing of the Expires field (RFC 9111, Section
+# 5.3). A cache treats an Expires value that is not a valid HTTP-date as a
+# time in the past, so it does not reuse the response. Dates after 2038 are
+# valid.
+#
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'Test that an Expires value that is not a valid HTTP-date is in the past'
+
+  server:
+    name: 'server-expires'
+
+  client:
+    name: 'client-expires'
+
+  ats:
+    name: 'ts-expires'
+
+    process_config:
+      enable_cache: true
+
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http'
+      proxy.config.http.cache.guaranteed_max_lifetime: 2147483647
+
+    remap_config:
+      - from: "/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+
+sessions:
+  # UTC is not GMT, so the value is not valid.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /expires/utc
+          headers:
+            fields:
+              - [uuid, utc-fill]
+              - [Host, example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Expires, "Thu, 18 Aug 2050 02:01:18 UTC"]
+
+        proxy-response:
+          status: 200
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /expires/utc
+          headers:
+            fields:
+              - [uuid, utc-reuse]
+              - [Host, example.com]
+
+        server-response:
+          status: 404
+          reason: "Not Found"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 404
+
+  # IMF-fixdate has a four-digit year.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /expires/two-digit-year
+          headers:
+            fields:
+              - [uuid, two-digit-year-fill]
+              - [Host, example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Expires, "Thu, 18 Aug 50 02:01:18 GMT"]
+
+        proxy-response:
+          status: 200
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /expires/two-digit-year
+          headers:
+            fields:
+              - [uuid, two-digit-year-reuse]
+              - [Host, example.com]
+
+        server-response:
+          status: 404
+          reason: "Not Found"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 404
+
+  # The hour has two digits.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /expires/one-digit-hour
+          headers:
+            fields:
+              - [uuid, one-digit-hour-fill]
+              - [Host, example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Expires, "Thu, 18 Aug 2050 2:01:18 GMT"]
+
+        proxy-response:
+          status: 200
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /expires/one-digit-hour
+          headers:
+            fields:
+              - [uuid, one-digit-hour-reuse]
+              - [Host, example.com]
+
+        server-response:
+          status: 404
+          reason: "Not Found"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 404
+
+  # A valid Expires after 2038.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /expires/valid
+          headers:
+            fields:
+              - [uuid, valid-fill]
+              - [Host, example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Expires, "Thu, 18 Aug 2050 02:01:18 GMT"]
+
+        proxy-response:
+          status: 200
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /expires/valid
+          headers:
+            fields:
+              - [uuid, valid-reuse]
+              - [Host, example.com]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+
+  # Date and Expires after 2038 give one hour of freshness.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /expires/date-after-2038
+          headers:
+            fields:
+              - [uuid, date-after-2038-fill]
+              - [Host, example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Date, "Sun, 01 Jan 2040 00:00:00 GMT"]
+              - [Expires, "Sun, 01 Jan 2040 01:00:00 GMT"]
+
+        proxy-response:
+          status: 200
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /expires/date-after-2038
+          headers:
+            fields:
+              - [uuid, date-after-2038-reuse]
+              - [Host, example.com]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
