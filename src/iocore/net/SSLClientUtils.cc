@@ -49,6 +49,7 @@ namespace
 DbgCtl dbg_ctl_ssl_verify{"ssl_verify"};
 DbgCtl dbg_ctl_ssl_origin_session_cache{"ssl.origin_session_cache"};
 
+bool             is_cert_for_origin(NetVConnection *netvc, X509 *cert, bool enforce_mode);
 bool             is_cert_for_hostname(X509 *cert, std::string_view hostname, char **matched_name);
 bool             is_cert_for_ip(X509 *cert, sockaddr const *addr, std::string_view addr_text, char **matched_name);
 std::string_view get_ip_san_bytes(sockaddr const *addr);
@@ -269,31 +270,8 @@ verify_callback(int signature_ok, X509_STORE_CTX *ctx)
 
   bool check_name =
     static_cast<uint8_t>(netvc->options.verifyServerProperties) & static_cast<uint8_t>(YamlSNIConfig::Property::NAME_MASK);
-  if (check_name) {
-    sockaddr const *remote = netvc->get_effective_remote_addr();
-    char            buff[INET6_ADDRSTRLEN];
-    ats_ip_ntop(remote, buff, INET6_ADDRSTRLEN);
-    // The server must prove the identity the connection expects: the SNI server name if there is one, otherwise the
-    // destination IP address.
-    std::string_view expected_name;
-    char            *matched_name = nullptr;
-    bool             verified;
-    if (netvc->options.sni_servername) {
-      expected_name = netvc->options.sni_servername.get();
-      verified      = is_cert_for_hostname(cert, expected_name, &matched_name);
-    } else {
-      expected_name = buff;
-      verified      = is_cert_for_ip(cert, remote, expected_name, &matched_name);
-    }
-    if (verified) {
-      Dbg(dbg_ctl_ssl_verify, "Hostname %.*s verified OK, matched %s", static_cast<int>(expected_name.length()),
-          expected_name.data(), matched_name ? matched_name : "an IP SAN");
-      ats_free(matched_name);
-    } else { // Name validation failed
-      Warning("SNI (%.*s) not in certificate. Action=%s server=%s(%s)", static_cast<int>(expected_name.length()),
-              expected_name.data(), enforce_mode ? "Terminate" : "Continue", netvc->options.ssl_servername.get(), buff);
-      return !enforce_mode;
-    }
+  if (check_name && !is_cert_for_origin(netvc, cert, enforce_mode)) {
+    return !enforce_mode;
   }
 
   // If the previous configured checks passed, give the hook a try
@@ -322,6 +300,35 @@ verify_callback(int signature_ok, X509_STORE_CTX *ctx)
 
 namespace
 {
+// The server must prove the identity the connection expects: the SNI server name if there is one, otherwise the
+// destination IP address. A mismatch is warned about with the action enforce_mode implies.
+bool
+is_cert_for_origin(NetVConnection *netvc, X509 *cert, bool enforce_mode)
+{
+  sockaddr const *remote = netvc->get_effective_remote_addr();
+  char            buff[INET6_ADDRSTRLEN];
+  ats_ip_ntop(remote, buff, INET6_ADDRSTRLEN);
+  std::string_view expected_name;
+  char            *matched_name = nullptr;
+  bool             verified;
+  if (netvc->options.sni_servername) {
+    expected_name = netvc->options.sni_servername.get();
+    verified      = is_cert_for_hostname(cert, expected_name, &matched_name);
+  } else {
+    expected_name = buff;
+    verified      = is_cert_for_ip(cert, remote, expected_name, &matched_name);
+  }
+  if (verified) {
+    Dbg(dbg_ctl_ssl_verify, "Hostname %.*s verified OK, matched %s", static_cast<int>(expected_name.length()), expected_name.data(),
+        matched_name ? matched_name : "an IP SAN");
+    ats_free(matched_name);
+  } else {
+    Warning("SNI (%.*s) not in certificate. Action=%s server=%s(%s)", static_cast<int>(expected_name.length()),
+            expected_name.data(), enforce_mode ? "Terminate" : "Continue", netvc->options.ssl_servername.get(), buff);
+  }
+  return verified;
+}
+
 // Matches hostname against a DNS SAN or the common name.
 bool
 is_cert_for_hostname(X509 *cert, std::string_view hostname, char **matched_name)
@@ -501,17 +508,8 @@ ssl_client_custom_verify_callback(SSL *ssl, uint8_t *out_alert)
       alert = SSL_alert_from_verify_result(err);
     }
 
-    if (accepted && check_name) {
-      char *matched_name = nullptr;
-      if (validate_hostname(leaf, sni_name, false, &matched_name)) {
-        Dbg(dbg_ctl_ssl_verify, "Hostname %.*s verified OK, matched %s", static_cast<int>(sni_name.length()), sni_name.data(),
-            matched_name);
-        ats_free(matched_name);
-      } else {
-        Warning("SNI (%.*s) not in certificate. Action=%s server=%s(%s)", static_cast<int>(sni_name.length()), sni_name.data(),
-                enforce_mode ? "Terminate" : "Continue", netvc->options.ssl_servername.get(), buff);
-        accepted = !enforce_mode;
-      }
+    if (accepted && check_name && !is_cert_for_origin(netvc, leaf, enforce_mode)) {
+      accepted = !enforce_mode;
     }
 
     // As on the other paths, the hook always runs and may only add rejection. It runs once for the
