@@ -53,6 +53,7 @@ IDLE_CLOSE_LATENESS_MS = 1000
 CONNECTION_CLOSED = ("connectivity:connection_closed", "quic:connection_closed")
 PACKET_RECEIVED = ("transport:packet_received", "quic:packet_received")
 PACKET_SENT = ("transport:packet_sent", "quic:packet_sent")
+PACKET_EVENTS = PACKET_RECEIVED + PACKET_SENT
 
 
 @dataclass(frozen=True)
@@ -198,9 +199,11 @@ def verify(result: CommandResult, *, _ats: ATS, _case: IdleTimeoutCase) -> None:
     closed_pattern = "|".join(re.escape(name) for name in CONNECTION_CLOSED)
     events = read_qlog_events(wait_for_file_lines(qlog, rf'"name":"(?:{closed_pattern})".*\n', 1))
     closed = next(event for event in events if event["name"] in CONNECTION_CLOSED)
-    # quiche records why it closed the connection: idle_timeout when its idle timer fired.
-    assert closed["data"].get("trigger") == "idle_timeout", closed
-    packets = [event for event in events if event["name"] in PACKET_RECEIVED + PACKET_SENT and event["time"] <= closed["time"]]
+    # quiche logs the close before it marks the connection timed out, so an idle
+    # close carries no trigger. Any trigger but idle_timeout means some other close.
+    assert closed["data"].get("trigger") in (None, "idle_timeout"), closed
+    packets = [event for event in events if event["name"] in PACKET_EVENTS and event["time"] <= closed["time"]]
+    assert packets, f"no {PACKET_EVENTS} events before the close: {sorted({event['name'] for event in events})}"
     # An idle timeout closes the connection silently: neither side sent CONNECTION_CLOSE.
     close_frames = [
         event for event in packets if any(frame["frame_type"] == "connection_close" for frame in event["data"].get("frames", ()))
