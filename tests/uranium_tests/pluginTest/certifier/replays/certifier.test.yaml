@@ -133,6 +133,47 @@ urtest:
           - path: "{LOG_DIR}/traffic.out"
             contains: "creating shadow certs"
 
+    # A restart must keep the stored leaf key and serve the certificate already
+    # issued for it, since replacing either would invalidate the store.
+    - name: reuse-stored-leaf-key
+      replay: https.replay.yaml
+      ats:
+        pre_start_commands:
+          - "install -d -m 0777 {CONFIG_DIR}/certifier-certs/store/4f5"
+          - "chmod 0666 {CONFIG_DIR}/certifier-certs/ca-serial.txt"
+          - >-
+            openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256
+            -out {CONFIG_DIR}/certifier-certs/store/certifier-leaf.key
+          - "cp {CONFIG_DIR}/certifier-certs/store/certifier-leaf.key {ATS_ROOT}/leaf-key-before.pem"
+          - >-
+            openssl req -new -key {CONFIG_DIR}/certifier-certs/store/certifier-leaf.key -subj /CN=www.tls.com
+            -out {ATS_ROOT}/leaf-keyed.csr
+          - >-
+            openssl x509 -req -in {ATS_ROOT}/leaf-keyed.csr -CA {CONFIG_DIR}/certifier-certs/ca.cert
+            -CAkey {CONFIG_DIR}/certifier-certs/ca.key -set_serial 9 -days 30
+            -out {CONFIG_DIR}/certifier-certs/store/4f5/www.tls.com.crt
+          - "cp {CONFIG_DIR}/certifier-certs/store/4f5/www.tls.com.crt {ATS_ROOT}/cert-before.crt"
+        post_client_commands:
+          - >-
+            if cmp -s {ATS_ROOT}/leaf-key-before.pem {CONFIG_DIR}/certifier-certs/store/certifier-leaf.key;
+            then echo "leaf key file: unchanged"; else echo "leaf key file: changed"; fi
+            > {ATS_ROOT}/leaf-key-file-check.txt
+          - >-
+            if cmp -s {ATS_ROOT}/cert-before.crt {CONFIG_DIR}/certifier-certs/store/4f5/www.tls.com.crt;
+            then echo "stored cert: unchanged"; else echo "stored cert: changed"; fi
+            > {ATS_ROOT}/stored-cert-check.txt
+        file_checks:
+          - path: "{ATS_ROOT}/leaf-key-file-check.txt"
+            contains: "leaf key file: unchanged"
+          - path: "{ATS_ROOT}/stored-cert-check.txt"
+            contains: "stored cert: unchanged"
+          - path: "{LOG_DIR}/traffic.out"
+            contains: "loaded leaf key from"
+          - path: "{LOG_DIR}/traffic.out"
+            contains: "loaded certificate from"
+          - path: "{LOG_DIR}/traffic.out"
+            excludes: "creating shadow certs"
+
     - name: reuse
       replay: https-two-sessions.replay.yaml
       ats:
