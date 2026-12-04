@@ -26,6 +26,7 @@
 #include <atomic>
 #include <memory>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using inkevent_test::EventProcessorListener;
@@ -57,6 +58,10 @@ private:
 
 // Static so a handler that runs after a timed-out case has failed still has a counter to update.
 std::atomic<int> started{0};
+
+// Continuations whose handler had not run when a case timed out. Never freed: a start event that
+// fires late still points at its continuation, even during static destruction.
+auto *const stranded = new std::vector<std::unique_ptr<StartContinuation>>;
 
 int
 count_active_dthreads()
@@ -117,7 +122,7 @@ TEST_CASE("active_dthreads can be walked while dedicated threads spawn", "[iocor
   if (ran < SPAWNS) {
     // The start event of a handler that has not run yet still points at its continuation; keep them all alive.
     for (auto &cont : conts) {
-      static_cast<void>(cont.release());
+      stranded->push_back(std::move(cont));
     }
   }
   REQUIRE(ran == SPAWNS);
