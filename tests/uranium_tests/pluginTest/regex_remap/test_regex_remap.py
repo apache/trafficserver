@@ -321,23 +321,45 @@ def test_regex_remap_bad_config(ats_factory: ATSFactory) -> None:
     cases = (
         ("missing-config", "", r"missing configuration file"),
         ("invalid-option", "@pparam=rules.conf @pparam=invalid_opt", r"invalid option 'invalid_opt'"),
+        ("prefixed-option", "@pparam=rules.conf @pparam=no-query-string-typo", r"invalid option 'no-query-string-typo'"),
         ("missing-file", "@pparam=nonexistent.conf", r"failed to stat.*nonexistent\.conf"),
         ("bad-regex", "@pparam=bad_regex.conf", r"Regex compile failed"),
         ("bad-rule-option", "@pparam=bad_rule_option.conf", r"can't create a new regex remap rule"),
         ("missing-option-val", "@pparam=missing_val.conf", r"can't create a new regex remap rule"),
+        ("bad-status-number", "@pparam=bad_status.conf", r"Invalid status value '302oops'"),
+        ("bad-timeout-number", "@pparam=bad_timeout.conf", r"Invalid active_timeout value 'abc'"),
+        (
+            "out-of-range-number",
+            "@pparam=out_of_range.conf",
+            r"Invalid connect_timeout value '99999999999999999999'",
+        ),
+        (
+            "bad-float-override",
+            "@pparam=bad_float.conf",
+            r"Invalid float value '0\.5oops' for 'proxy\.config\.http\.background_fill_completed_threshold'",
+        ),
     )
+    config_files = {
+        "invalid-option": ("rules.conf", "^/ http://127.0.0.1/\n"),
+        "prefixed-option": ("rules.conf", "^/ http://127.0.0.1/\n"),
+        "bad-regex": ("bad_regex.conf", "[invalid(regex http://127.0.0.1/\n"),
+        "bad-rule-option": ("bad_rule_option.conf", "^/ http://127.0.0.1/ @bogus=1\n"),
+        "missing-option-val": ("missing_val.conf", "^/ http://127.0.0.1/ @status @active_timeout=302\n"),
+        "bad-status-number": ("bad_status.conf", "^/ http://127.0.0.1/ @status=302oops\n"),
+        "bad-timeout-number": ("bad_timeout.conf", "^/ http://127.0.0.1/ @active_timeout=abc\n"),
+        "out-of-range-number": ("out_of_range.conf", "^/ http://127.0.0.1/ @connect_timeout=99999999999999999999\n"),
+        "bad-float-override": (
+            "bad_float.conf",
+            "^/ http://127.0.0.1/ @proxy.config.http.background_fill_completed_threshold=0.5oops\n",
+        ),
+    }
     for name, params, error_marker in cases:
         ats = ats_factory.create(f"ats-bad-{name}", enable_cache=False)
         if not ats.plugin_exists("regex_remap.so"):
             pytest.skip("regex_remap.so is not installed")
-        if name == "invalid-option":
-            ats.write_config_file("rules.conf", "^/ http://127.0.0.1/\n")
-        elif name == "bad-regex":
-            ats.write_config_file("bad_regex.conf", "[invalid(regex http://127.0.0.1/\n")
-        elif name == "bad-rule-option":
-            ats.write_config_file("bad_rule_option.conf", "^/ http://127.0.0.1/ @bogus=1\n")
-        elif name == "missing-option-val":
-            ats.write_config_file("missing_val.conf", "^/ http://127.0.0.1/ @status @active_timeout=302\n")
+        if name in config_files:
+            filename, content = config_files[name]
+            ats.write_config_file(filename, content)
         ats.remap_config.add_line(f"map http://{name}.example.com/ http://127.0.0.1/ @plugin=regex_remap.so {params}")
         ats.expect_start_failure(error_marker)
         ats.start()

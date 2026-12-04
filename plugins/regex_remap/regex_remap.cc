@@ -31,12 +31,17 @@
 #include <cstring>
 
 #include <cctype>
+#include <cerrno>
 #include <unistd.h>
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <cctype>
 #include <memory>
 #include <mutex>
@@ -264,6 +269,38 @@ private:
   int       _sub_ix[MAX_SUBS];
 };
 
+namespace
+{
+template <typename T>
+bool
+parse_int(std::string_view sv, T &value)
+{
+  T parsed{};
+  auto const [end, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), parsed);
+  if (ec != std::errc{} || end != sv.data() + sv.size()) {
+    return false;
+  }
+  value = parsed;
+  return true;
+}
+
+bool
+parse_float(std::string const &str, float &value)
+{
+  if (str.empty() || std::isspace(static_cast<unsigned char>(str.front()))) {
+    return false;
+  }
+  char *end          = nullptr;
+  errno              = 0;
+  float const parsed = std::strtof(str.c_str(), &end);
+  if (errno == ERANGE || end != str.c_str() + str.size() || !std::isfinite(parsed)) {
+    return false;
+  }
+  value = parsed;
+  return true;
+}
+} // namespace
+
 bool
 RemapRegex::initialize(const std::string &reg, const std::string &sub, const std::string &opt)
 {
@@ -315,15 +352,21 @@ RemapRegex::initialize(const std::string &reg, const std::string &sub, const std
       TSError("[%s] Malformed options: %s", PLUGIN_NAME, opt.c_str());
       return false;
     } else if (opt_name == "status") {
-      _status = static_cast<TSHttpStatus>(strtol(opt_val.c_str(), nullptr, 10));
-    } else if (opt_name == "active_timeout") {
-      _active_timeout = strtol(opt_val.c_str(), nullptr, 10);
-    } else if (opt_name == "no_activity_timeout") {
-      _no_activity_timeout = strtol(opt_val.c_str(), nullptr, 10);
-    } else if (opt_name == "connect_timeout") {
-      _connect_timeout = strtol(opt_val.c_str(), nullptr, 10);
-    } else if (opt_name == "dns_timeout") {
-      _dns_timeout = strtol(opt_val.c_str(), nullptr, 10);
+      int status = 0;
+      if (!parse_int(opt_val, status) || status < 0) {
+        TSError("[%s] Invalid status value '%s'", PLUGIN_NAME, opt_val.c_str());
+        return false;
+      }
+      _status = static_cast<TSHttpStatus>(status);
+    } else if (int *timeout = (opt_name == "active_timeout")      ? &_active_timeout :
+                              (opt_name == "no_activity_timeout") ? &_no_activity_timeout :
+                              (opt_name == "connect_timeout")     ? &_connect_timeout :
+                              (opt_name == "dns_timeout")         ? &_dns_timeout :
+                                                                    nullptr) {
+      if (!parse_int(opt_val, *timeout)) {
+        TSError("[%s] Invalid %s value '%s'", PLUGIN_NAME, opt_name.c_str(), opt_val.c_str());
+        return false;
+      }
     } else {
       TSOverridableConfigKey key;
       TSRecordDataType       type;
@@ -334,10 +377,16 @@ RemapRegex::initialize(const std::string &reg, const std::string &sub, const std
         TSReleaseAssert(cur.get());
         switch (type) {
         case TS_RECORDDATATYPE_INT:
-          cur->data.rec_int = strtoll(opt_val.c_str(), nullptr, 10);
+          if (!parse_int(opt_val, cur->data.rec_int)) {
+            TSError("[%s] Invalid integer value '%s' for '%s'", PLUGIN_NAME, opt_val.c_str(), opt_name.c_str());
+            return false;
+          }
           break;
         case TS_RECORDDATATYPE_FLOAT:
-          cur->data.rec_float = strtof(opt_val.c_str(), nullptr);
+          if (!parse_float(opt_val, cur->data.rec_float)) {
+            TSError("[%s] Invalid float value '%s' for '%s'", PLUGIN_NAME, opt_val.c_str(), opt_name.c_str());
+            return false;
+          }
           break;
         case TS_RECORDDATATYPE_STRING:
           cur->data.rec_string = TSstrdup(opt_val.c_str());
@@ -854,21 +903,21 @@ TSRemapNewInstance(int argc, char *argv[], void **ih, char * /* errbuf ATS_UNUSE
 
   // Really simple (e.g. basic) config parser
   for (int i = 3; i < argc; ++i) {
-    if (strncmp(argv[i], "profile", 7) == 0) {
+    if (strcmp(argv[i], "profile") == 0) {
       ri->profile = true;
-    } else if (strncmp(argv[i], "no-profile", 10) == 0) {
+    } else if (strcmp(argv[i], "no-profile") == 0) {
       ri->profile = false;
-    } else if (strncmp(argv[i], "method", 6) == 0) {
+    } else if (strcmp(argv[i], "method") == 0) {
       ri->method = true;
-    } else if (strncmp(argv[i], "no-method", 9) == 0) {
+    } else if (strcmp(argv[i], "no-method") == 0) {
       ri->method = false;
-    } else if (strncmp(argv[i], "query-string", 12) == 0) {
+    } else if (strcmp(argv[i], "query-string") == 0) {
       ri->query_string = true;
-    } else if (strncmp(argv[i], "no-query-string", 15) == 0) {
+    } else if (strcmp(argv[i], "no-query-string") == 0) {
       ri->query_string = false;
-    } else if (strncmp(argv[i], "host", 4) == 0) {
+    } else if (strcmp(argv[i], "host") == 0) {
       ri->host = true;
-    } else if (strncmp(argv[i], "no-host", 7) == 0) {
+    } else if (strcmp(argv[i], "no-host") == 0) {
       ri->host = false;
     } else if (strcmp(argv[i], "pristine") == 0) {
       ri->pristine_url = true;
