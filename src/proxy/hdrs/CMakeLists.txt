@@ -30,6 +30,7 @@ add_library(
     HuffmanCodec.cc
     XPACK.cc
     HeaderValidator.cc
+    StructuredFields.cc
 )
 add_library(ts::hdrs ALIAS hdrs)
 
@@ -48,6 +49,7 @@ if(BUILD_TESTING)
     unit_tests/test_HeaderValidator.cc
     unit_tests/test_Huffmancode.cc
     unit_tests/test_mime.cc
+    unit_tests/test_StructuredFields.cc
     unit_tests/test_URL.cc
     unit_tests/unit_test_main.cc
   )
