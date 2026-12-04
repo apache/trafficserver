@@ -61,6 +61,19 @@ private:
   pcre2_match_context *_ctx   = nullptr;
   pcre2_jit_stack     *_stack = nullptr;
 };
+
+/// @return @c true if the interpreter keeps its backtracking frames on the heap. PCRE2 10.30 and
+/// later always do. Older releases are usually built to recurse on the thread stack instead, so a
+/// subject long enough to exhaust the JIT stack would overflow the thread stack in the interpreter.
+bool
+interpreter_uses_heap()
+{
+  static bool const heap_p = [] {
+    uint32_t stack_p = 1;
+    return pcre2_config(PCRE2_CONFIG_STACKRECURSE, &stack_p) >= 0 && stack_p == 0;
+  }();
+  return heap_p;
+}
 } // namespace
 
 Rv<Rxp>
@@ -92,7 +105,7 @@ Rxp::operator()(swoc::TextView text, pcre2_match_data *match) const
   auto subject = reinterpret_cast<PCRE2_SPTR>(text.data());
   auto mctx    = JitMatchContext::get();
   auto result  = pcre2_match(_rxp.get(), subject, text.size(), 0, 0, match, mctx);
-  if (result == PCRE2_ERROR_JIT_STACKLIMIT) {
+  if (result == PCRE2_ERROR_JIT_STACKLIMIT && interpreter_uses_heap()) {
     // Retry with the interpreter, which keeps its backtracking frames on the heap instead.
     result = pcre2_match(_rxp.get(), subject, text.size(), 0, PCRE2_NO_JIT, match, mctx);
   }
