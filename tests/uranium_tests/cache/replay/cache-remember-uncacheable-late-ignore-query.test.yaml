@@ -16,8 +16,8 @@
 
 # A remembered miss takes the write lock only once the response turns out
 # cacheable, which is after a plugin may have changed the transaction's cache
-# settings. The lock must still be taken under the key computed when the miss
-# deferred. Two no-store answers remember /memo/a?x=1. The third answer is
+# settings. The lock must still be taken under the key saved when the request
+# went to the origin. Two no-store answers remember /memo/a?x=1. The third answer is
 # cacheable and the Lua script turns on cache.ignore_query for that
 # transaction as it arrives, so a late lock keyed with the setting as it is
 # then would store the answer under the key of /memo/a. The fourth request,
@@ -67,8 +67,8 @@ urtest:
     log_validation:
       traffic_out:
         contains:
-          - expression: 'late write lock: the URL saved at the miss replaces'
-            description: 'The third answer took its late write lock'
+          - expression: 'late write lock: the saved write URL replaces'
+            description: 'The third answer issued its late write lock'
           - expression: 'cache.ignore_query is now 1'
             description: 'The Lua script turned on ignore_query for the third request'
 

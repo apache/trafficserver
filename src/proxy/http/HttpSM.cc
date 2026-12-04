@@ -5639,10 +5639,11 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
     s_url->copy(c_url);
   }
   // A deferred miss takes the lock only once the response arrives, after a plugin may have
-  // rewritten the request URL in place, so it writes under the URL saved when it deferred.
+  // rewritten the request URL in place, so it writes under the URL saved where the lock would
+  // have been issued.
   if (t_state.uncacheable_memo_late_lock) {
     ink_release_assert(t_state.uncacheable_memo_write_url.valid() && t_state.uncacheable_memo_write_hash);
-    SMDbg(dbg_ctl_http_cache_write, "late write lock: the URL saved at the miss replaces %s", s_url->string_get(&t_state.arena));
+    SMDbg(dbg_ctl_http_cache_write, "late write lock: the saved write URL replaces %s", s_url->string_get(&t_state.arena));
     s_url = &t_state.uncacheable_memo_write_url;
   }
 
@@ -5652,7 +5653,7 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
   HttpCacheKey key;
   generate_cache_key(&key, s_url);
   // The hash also depends on the transaction's ignore_query and generation settings, which a
-  // plugin may have changed since the miss deferred, so a late lock uses the hash saved then.
+  // plugin may have changed since the URL was saved, so a late lock uses the hash saved with it.
   if (t_state.uncacheable_memo_late_lock) {
     key.hash = *t_state.uncacheable_memo_write_hash;
   }

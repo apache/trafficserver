@@ -930,10 +930,18 @@ does_method_effect_cache(int method)
            method == HTTP_WKSIDX_POST));
 }
 
+static void save_uncacheable_memo_write_key(HttpTransact::State *s);
+
 inline static HttpTransact::StateMachineAction_t
 how_to_open_connection(HttpTransact::State *s)
 {
   ink_assert((s->pending_work == nullptr) || (s->current.request_to == ResolveInfo::PARENT_PROXY));
+
+  // A deferred miss would have issued its write lock here, so this is where it saves the URL and
+  // key its late lock will use.
+  if (s->cache_open_write_deferred) {
+    save_uncacheable_memo_write_key(s);
+  }
 
   // Originally we returned which type of server to open
   // Now, however, we may want to issue a cache
@@ -3605,15 +3613,34 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
   return true;
 }
 
+/** Save the URL and key a deferred miss's late write lock uses: those its lock would have used had
+    the miss not deferred, issued in how_to_open_connection() once any origin DNS hook has run. Saved
+    once per leg, so an origin retry that passes through there again keeps them, as it keeps a lock
+    taken there.
+ */
+static void
+save_uncacheable_memo_write_key(HttpTransact::State *s)
+{
+  if (s->uncacheable_memo_write_url.valid()) {
+    return;
+  }
+  CryptoHash hash;
+  bool const have_key = HttpTransact::uncacheable_memo_key(s, hash);
+  ink_release_assert(have_key);
+  s->uncacheable_memo_write_hash = hash;
+  s->uncacheable_memo_write_url.create(nullptr);
+  s->uncacheable_memo_write_url.copy(uncacheable_memo_url(s));
+}
+
 /** This leg's memo key as its miss looked it up, or as it is now for a leg that saved none: one
     that had no miss, or whose transaction turned the setting on after its miss. That key may come
     from a URL a plugin has since rewritten, which can make a later miss defer or not defer
-    wrongly. Deferring can also change the key a write goes under, when a plugin rewrites the URL
-    or changes the ignore_query or generation setting after the miss: a deferred miss writes under
-    the URL and key saved when it deferred, while a miss that does not defer takes its lock under
-    them as they are when the lock is issued, after the origin DNS hook when a lookup follows the
-    miss. A transform writes under that lock, unless it also caches the untransformed copy and so
-    opens its own lock once the response arrives, under the URL and key as they are then.
+    wrongly. Deferring does not change the key a write goes under: a deferred miss saves the URL
+    and key where its lock would have been issued, after the origin DNS hook when a lookup follows
+    the miss, so a plugin that rewrites the URL or changes the ignore_query or generation setting
+    after that cannot move the write. A transform writes under that lock, unless it also caches the
+    untransformed copy and so opens its own lock once the response arrives, under the URL and key
+    as they are then.
  */
 static bool
 leg_memo_key(HttpTransact::State *s, CryptoHash &hash)
@@ -3923,17 +3950,8 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
     // turns out to be cacheable. Concurrent misses on this key are not collapsed.
     s->cache_open_write_deferred = true;
     s->cache_info.action         = CacheAction_t::NO_ACTION;
-    // The lock is taken once the response arrives, by when a plugin may have rewritten the URL or
-    // changed the settings its key depends on, so the URL and key it would use now are saved, once
-    // per leg like the memo key. A miss with no URL to save does not defer.
-    if (!s->uncacheable_memo_write_url.valid()) {
-      CryptoHash hash;
-      bool const have_key = uncacheable_memo_key(s, hash);
-      ink_release_assert(have_key);
-      s->uncacheable_memo_write_hash = hash;
-      s->uncacheable_memo_write_url.create(nullptr);
-      s->uncacheable_memo_write_url.copy(uncacheable_memo_url(s));
-    }
+    // The URL and key the late lock uses are saved once the request goes to the origin; a miss
+    // with no URL to save does not defer.
     TxnDbg(dbg_ctl_http_trans, "deferring the cache write until the response arrives");
   } else {
     HttpTransact::set_cache_prepare_write_action_for_new_request(s);

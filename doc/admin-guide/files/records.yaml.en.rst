@@ -3987,7 +3987,7 @@ Dynamic Content & Content Negotiation
     and ``set_full``):
 
     ``proxy.process.http.cache.remember_uncacheable.hits``
-       Misses that skipped the write lock because their URL was remembered.
+       Misses that deferred the write lock because their URL was remembered.
 
     ``proxy.process.http.cache.remember_uncacheable.admits``
        Times a URL answered uncacheable a second time and became remembered. A URL that lapses
