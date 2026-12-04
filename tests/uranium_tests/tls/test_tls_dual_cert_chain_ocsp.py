@@ -159,6 +159,18 @@ def start_ats(ats_factory: ATSFactory, version: str) -> tuple[ATS, dict[str, Lin
         openssl_version = re.search(r"\d+(?:\.\d+)+", subprocess.check_output(("openssl", "version"), text=True))
         if openssl_version is None or tuple(int(part) for part in openssl_version.group().split(".")) < (3, 5, 0):
             pytest.skip("s_client needs OpenSSL 3.5 or later for QUIC")
+        # s_client can accept -quic even when built without QUIC, and it then connects over TCP. Only a build with QUIC
+        # requires ALPN, so this refusal identifies one without connecting.
+        probe = subprocess.run(
+            ("openssl", "s_client", "-quic", "-connect", "127.0.0.1:1"),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if "QUIC requires ALPN" not in probe.stderr:
+            pytest.skip("s_client lacks QUIC support")
 
     certificates = {
         "rsa": LineCertificate(
@@ -227,7 +239,7 @@ def handshake(ats: ATS, version: str, client: str) -> str:
         f"{CLIENT_OPTIONS[client][version]} </dev/null"
     )
     assert result.returncode == 0, f"{version} {client} client: {result.output}"
-    # An s_client built without QUIC still accepts -quic and connects over TCP, where the TLS listener shares the port.
+    # The TLS listener shares the port, so check the transport itself rather than rely on that listener refusing h3.
     if version == "quic":
         assert "Protocol: QUICv1" in result.output, f"{client} client did not use QUIC: {result.output}"
     return result.output
