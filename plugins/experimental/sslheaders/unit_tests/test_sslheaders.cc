@@ -234,6 +234,7 @@ TEST_CASE("SSLHeaders", "[ssl_hdrs]")
 
 #undef EXPECT_FIELD
 
+    X509_free(x509);
     BIO_free(exp);
     BIO_free(bio);
     free(certhdr);
