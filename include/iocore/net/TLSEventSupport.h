@@ -68,13 +68,8 @@ public:
   virtual Ptr<ProxyMutex> getMutexForTLSEvents()        = 0;
   virtual void            reenable(int event)           = 0;
 
-  /// Whether a plugin rejected the handshake by reenabling a TLS hook with TS_EVENT_ERROR. False unless the connection type
-  /// overrides it.
-  virtual bool
-  is_handshake_rejected() const
-  {
-    return false;
-  }
+  /// Whether a plugin rejected the handshake by reenabling a TLS hook with TS_EVENT_ERROR.
+  bool is_handshake_rejected() const;
 
 protected:
   void clear();
@@ -87,6 +82,7 @@ protected:
 
   virtual bool _is_tunneling_requested() const = 0;
   virtual void _switch_to_tunneling_mode()     = 0;
+  virtual bool _is_handshake_rejected() const  = 0;
 
 private:
   static int _ex_data_index;

@@ -524,7 +524,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
   // a PERMISSIVE policy must let the origin handshake continue. A rejecting
   // plugin's reenable still hands the connection to any later plugin on the
   // hook, so wait for that plugin's reenable rather than freeing the VC it holds.
-  if (get_context() == NET_VCONNECTION_IN && getSSLHandShakeRejected()) {
+  if (get_context() == NET_VCONNECTION_IN && is_handshake_rejected()) {
     if (this->is_invoked_state()) {
       return;
     }
