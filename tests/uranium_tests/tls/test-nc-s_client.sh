@@ -24,11 +24,15 @@ then
   ignore_unexpected_eof='-ignore_unexpected_eof'
 fi
 printf "This is a reply" | nc -l "$1"  > test.out &
-# Wait for nc to listen, or the tunnel's connection to it is refused. A probe
-# connection would use up nc's one accept, so look for the listening socket.
+# Wait for nc to listen, or ATS's forward_route connection to it is refused. A
+# probe connection would use up nc's one accept, so look for the listening
+# socket. The tests resolve localhost to 127.0.0.1, so only /proc/net/tcp
+# counts. After five seconds the client starts anyway.
 port=$(printf ':%04X ' "$1")
+listening=''
 for _ in $(seq 50); do
-  grep -q "^ *[0-9]*: [0-9A-F]*${port}[0-9A-F]*:0000 0A " /proc/net/tcp /proc/net/tcp6 2>/dev/null && break
+  grep -q "^ *[0-9]*: [0-9A-F]*${port}[0-9A-F]*:0000 0A " /proc/net/tcp && listening=1 && break
   sleep 0.1
 done
+[ -n "$listening" ] || echo "nc is not listening on port $1" >&2
 echo "This is a test" | openssl s_client -servername bar.com -connect "localhost:$2" -ign_eof ${ignore_unexpected_eof}
