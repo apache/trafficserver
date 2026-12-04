@@ -23,13 +23,13 @@ import pytest
 from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceFactory, wait_for_file_lines
 
 GOOD_TOKEN = (
-    "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjE5MjMwNTYwODR9.zw_wFQ-wvrWmfPLGj3hAUWn-GOHkiJZi2but4KV0paY"
+    "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjE5MjMwNTYwODR9.4PjPbj2bEwwCERIYMykzQEAndfMuSCJvgU0IMUW2fDM"
 )
-EXPIRED_TOKEN = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjF9.GkdlOPHQc6BqS4Q6x79GeYuVFO2zuGbaPZZsJfD6ir8"
+EXPIRED_TOKEN = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjF9.UPH7Zd115njnhtmEgHOBFz9rya5M-f3wRu-tmw_tGm8"
 SECOND_KEY_TOKEN = (
-    "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjE5MjMwNTYwODR9.ozH4sNwgcOlTZT0l4RQlVCH_osxz9yI1HCBesEv-jYg"
+    "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjE5MjMwNTYwODR9.AXfY4_LjRAKspaq50no7LIxJA_EcB6nRtPZRpNnXkCQ"
 )
-MISSING_ISS_TOKEN = "eyJhbGciOiJIUzI1NiIsImtpZCI6IjAifQ.eyJleHAiOjcyODQxODg0OTl9.wQOWi2nZEWVdFobE6hldi79rUgbPeyuJ4ZUDaD7_JEE"
+MISSING_ISS_TOKEN = "eyJhbGciOiJIUzI1NiIsImtpZCI6IjAifQ.eyJleHAiOjcyODQxODg0OTl9.vKAgnOYzG9amy5xAQ2oISaOKs7Mu2eKhycPmKuMmIb4"
 # A token with alg "none" must be rejected before any key lookup.
 ALG_NONE_TOKEN = "eyJhbGciOiJub25lIn0.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjcyODQxODg0OTl9."
 # A token with no alg header at all.
@@ -42,7 +42,7 @@ KEY_TYPE_MISMATCH_TOKEN = (
 ALG_MISMATCH_TOKEN = (
     "eyJhbGciOiJIUzUxMiIsImtpZCI6IjAifQ."
     "eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjcyODQxODg0OTl9."
-    "vPIaTGbrn0WuZ1Tyd9K8TVjL71MWG9kT6M3mjqYvht_jNIZ7KRcIRfioQgpXgJP44bVfV73J3fAOi0iNtQ2XnQ"
+    "BLot0iBzAfraav4upBuq_UALvlyCUlIBwh-KvFRQzwYFNFo6-AJw1r0tHRznqXNaqwg-Po4LiLQ1himMceRbzg"
 )
 
 # The diagnostic each rejected token must leave in traffic.out.
