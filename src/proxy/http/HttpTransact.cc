@@ -3629,8 +3629,8 @@ save_uncacheable_memo_write_key(HttpTransact::State *s)
   if (s->uncacheable_memo_write_url.valid()) {
     return;
   }
-  URL *url = uncacheable_memo_url(s);
-  if (url == nullptr) {
+  CryptoHash hash;
+  if (!HttpTransact::uncacheable_memo_key(s, hash)) {
     // The miss checked for a URL before deferring, so one should be here. If it is gone there is
     // nothing to key the late lock by: a debug build stops, and a release build serves the response
     // without storing it rather than ending the transaction.
@@ -3640,11 +3640,10 @@ save_uncacheable_memo_write_key(HttpTransact::State *s)
     s->cache_open_write_deferred = false;
     return;
   }
+  // The hash comes from the same URL that is copied here, under the settings as they are now.
+  s->uncacheable_memo_write_hash = hash;
   s->uncacheable_memo_write_url.create(nullptr);
-  s->uncacheable_memo_write_url.copy(url);
-  HttpCacheKey key;
-  s->state_machine->generate_cache_key(&key, &s->uncacheable_memo_write_url);
-  s->uncacheable_memo_write_hash = key.hash;
+  s->uncacheable_memo_write_url.copy(uncacheable_memo_url(s));
   TxnDbg(dbg_ctl_http_trans, "saved the late write URL %s", s->uncacheable_memo_write_url.string_get(&s->arena));
 }
 
