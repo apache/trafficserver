@@ -32,24 +32,28 @@ def configure_ats(ats_factory: ATSFactory, setting: str) -> ATS:
     if not ats.plugin_exists("multiplexer.so"):
         pytest.skip("multiplexer.so is not installed")
     ats.remap_config.add_line(
-        "map http://origin.server.com http://127.0.0.1:8080 @plugin=multiplexer.so "
-        f"@pparam=copy.server.com @pparam={setting}")
+        f"map http://origin.server.com http://127.0.0.1:8080 @plugin=multiplexer.so @pparam=copy.server.com @pparam={setting}"
+    )
     # The core's remap error line carries the plugin's reason, which is what an operator reloading the
     # configuration sees.
     ats.expect_start_failure(
         r"failed to add remap rule at .* line 1: failed to create instance for plugin multiplexer\.so: "
-        rf"\[multiplexer\] invalid \w+ '{re.escape(setting)}'", 33)
+        rf"\[multiplexer\] invalid \w+ '{re.escape(setting)}'",
+        33,
+    )
     return ats
 
 
 @pytest.mark.parametrize(
-    "setting", (
+    "setting",
+    (
         "proxy.config.multiplexer.sample=150%",
         "proxy.config.multiplexer.sample=ten",
         "proxy.config.multiplexer.sample=",
         "proxy.config.multiplexer.sampel=10%",
         "sample=10%",
-    ))
+    ),
+)
 def test_multiplexer_bad_setting_refused(ats_factory: ATSFactory, setting: str) -> None:
     """A malformed or unknown multiplexer setting fails remap loading instead of being taken as an origin.
 
