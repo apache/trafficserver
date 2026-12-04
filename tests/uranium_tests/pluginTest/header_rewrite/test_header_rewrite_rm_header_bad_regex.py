@@ -45,7 +45,6 @@ def test_header_rewrite_rm_header_bad_regex(ats_factory: ATSFactory, pattern: st
     if not ats.plugin_exists("header_rewrite.so"):
         pytest.skip("header_rewrite.so is required")
     ats.write_config_file("bad_regex.conf", f"cond %{{SEND_RESPONSE_HDR_HOOK}}\n  rm-header {pattern}\n")
-    ats.remap_config.add_line("map http://bad.example.com/ http://127.0.0.1/ "
-                              "@plugin=header_rewrite.so @pparam=bad_regex.conf")
+    ats.remap_config.add_line("map http://bad.example.com/ http://127.0.0.1/ @plugin=header_rewrite.so @pparam=bad_regex.conf")
     ats.expect_start_failure(f"failed to initialize operator rm-header: .*{reason}")
     ats.start()

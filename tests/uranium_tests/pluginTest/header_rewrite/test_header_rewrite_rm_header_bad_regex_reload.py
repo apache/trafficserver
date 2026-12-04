@@ -41,14 +41,8 @@ def configure_origin(services: ServiceFactory) -> OriginServer:
 
     origin = services.origin("origin")
     origin.add_response(
-        {
-            "headers": f"GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n",
-            "body": ""
-        },
-        {
-            "headers": "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Amz-Request-Id: abc\r\nConnection: close\r\n\r\n",
-            "body": ""
-        },
+        {"headers": f"GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n", "body": ""},
+        {"headers": "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Amz-Request-Id: abc\r\nConnection: close\r\n\r\n", "body": ""},
     )
     return origin
 
@@ -103,10 +97,12 @@ def test_header_rewrite_rm_header_bad_regex_reload(ats_factory: ATSFactory, serv
     ats = ats_factory.create("ts", enable_cache=False, disable_log_checks=True)
     if not ats.plugin_exists("header_rewrite.so"):
         pytest.skip("header_rewrite.so is required")
-    ats.records.update({
-        "proxy.config.diags.debug.enabled": 1,
-        "proxy.config.diags.debug.tags": "header_rewrite",
-    })
+    ats.records.update(
+        {
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "header_rewrite",
+        }
+    )
     ats.write_config_file("good_rules.conf", GOOD_RULES)
     ats.write_config_file("bad_rules.conf", BAD_RULES)
     ats.remap_config.add_line(f"map http://{HOST} http://127.0.0.1:{origin.port} @plugin=header_rewrite.so @pparam=good_rules.conf")
@@ -116,7 +112,8 @@ def test_header_rewrite_rm_header_bad_regex_reload(ats_factory: ATSFactory, serv
     assert_header_removed(_ats=ats, _curl=curl)
 
     ats.remap_config.path.write_text(
-        f"map http://{HOST} http://127.0.0.1:{origin.port} @plugin=header_rewrite.so @pparam=bad_rules.conf\n")
+        f"map http://{HOST} http://127.0.0.1:{origin.port} @plugin=header_rewrite.so @pparam=bad_rules.conf\n"
+    )
     reject_reload(_ats=ats)
     assert_header_removed(_ats=ats, _curl=curl)
     deadline = time.monotonic() + 5
