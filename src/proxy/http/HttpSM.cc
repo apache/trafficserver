@@ -7272,14 +7272,26 @@ HttpSM::attach_server_session()
 
   NetVConnection *server_vc = server_txn->get_netvc();
 
-  // set flag for server session is SSL
-  if (server_vc->get_service<TLSBasicSupport>()) {
+  // Set on every attach, TLS or not, because an internal redirect can attach a plain-text origin
+  // session to an HttpSM that previously used a TLS one.
+  if (auto tbs = server_vc->get_service<TLSBasicSupport>(); tbs) {
     server_connection_is_ssl = true;
+
+    auto const sec_protocol = tbs->get_tls_protocol_name();
+    server_sec_protocol     = sec_protocol ? sec_protocol : "-";
+    auto const cipher       = tbs->get_tls_cipher_suite();
+    server_cipher_suite     = cipher ? cipher : "-";
+    auto const group        = tbs->get_tls_group();
+    server_security_group   = group.empty() ? "-" : group;
+  } else {
+    server_connection_is_ssl = false;
+    server_sec_protocol      = "-";
+    server_cipher_suite      = "-";
+    server_security_group    = "-";
   }
 
-  if (auto tsrs = server_vc->get_service<TLSSessionResumptionSupport>(); tsrs) {
-    server_ssl_reused = tsrs->getIsResumedOriginSSLSession();
-  }
+  auto const tsrs   = server_vc->get_service<TLSSessionResumptionSupport>();
+  server_ssl_reused = tsrs != nullptr && tsrs->getIsResumedOriginSSLSession();
 
   server_protocol = server_txn->get_protocol_string();
 
