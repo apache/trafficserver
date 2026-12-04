@@ -1,6 +1,6 @@
 /** @file
 
-  PCRE2 JIT and interpreter agreement for txn_box regular expressions.
+  Rxp matching with and without the PCRE2 JIT.
 
   @section license License
 
@@ -21,25 +21,16 @@
   limitations under the License.
 */
 
-#define PCRE2_CODE_UNIT_WIDTH 8
-#include <pcre2.h>
-
 #include <catch2/catch_test_macros.hpp>
 
-#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "txn_box/Rxp_code.h"
+
 namespace
 {
-struct CodeDeleter {
-  void
-  operator()(pcre2_code *code)
-  {
-    pcre2_code_free(code);
-  }
-};
 struct MatchDeleter {
   void
   operator()(pcre2_match_data *md)
@@ -47,18 +38,15 @@ struct MatchDeleter {
     pcre2_match_data_free(md);
   }
 };
-using Code      = std::unique_ptr<pcre2_code, CodeDeleter>;
 using MatchData = std::unique_ptr<pcre2_match_data, MatchDeleter>;
 
-// A match context with the 1 MB JIT stack Rxp uses.
-struct JitContext {
-  pcre2_match_context *ctx   = pcre2_match_context_create(nullptr);
-  pcre2_jit_stack     *stack = pcre2_jit_stack_create(4096, 1024 * 1024, nullptr);
-  JitContext() { pcre2_jit_stack_assign(ctx, nullptr, stack); }
-  ~JitContext()
+/// Reach the compiled code to ask PCRE2 whether the JIT compile took.
+struct RxpProbe : Rxp {
+  static bool
+  jit_compiled(Rxp const &rxp)
   {
-    pcre2_match_context_free(ctx);
-    pcre2_jit_stack_free(stack);
+    size_t size = 0;
+    return pcre2_pattern_info((rxp.*(&RxpProbe::_rxp)).get(), PCRE2_INFO_JITSIZE, &size) == 0 && size > 0;
   }
 };
 
@@ -69,30 +57,20 @@ jit_available()
   return pcre2_config(PCRE2_CONFIG_JIT, &jit) >= 0 && jit != 0;
 }
 
-// Compile as Rxp::parse does, with JIT when @a jit_p.
-Code
-compile(std::string_view pattern, uint32_t options, bool jit_p)
+Rxp
+parse(std::string_view pattern, bool nc, bool jit_p)
 {
-  int        errc    = 0;
-  PCRE2_SIZE err_off = 0;
-  Code       code{pcre2_compile(reinterpret_cast<PCRE2_SPTR>(pattern.data()), pattern.size(), options, &errc, &err_off, nullptr)};
-  if (code && jit_p) {
-    pcre2_jit_compile(code.get(), PCRE2_JIT_COMPLETE);
-  }
-  return code;
+  Rxp::Options opt{};
+  opt.f.nc             = nc;
+  auto &&[rxp, errata] = Rxp::parse(swoc::TextView{pattern}, opt, jit_p);
+  REQUIRE(errata.is_ok());
+  return std::move(rxp);
 }
 
-// Match as Rxp::operator() does, falling back to the interpreter on JIT stack exhaustion.
-int
-match(pcre2_code *code, std::string_view subject, pcre2_match_data *md, uint32_t options = 0)
+MatchData
+match_data(Rxp const &rxp)
 {
-  static JitContext jit;
-  auto              text = reinterpret_cast<PCRE2_SPTR>(subject.data());
-  int               rc   = pcre2_match(code, text, subject.size(), 0, options, md, jit.ctx);
-  if (rc == PCRE2_ERROR_JIT_STACKLIMIT) {
-    rc = pcre2_match(code, text, subject.size(), 0, options | PCRE2_NO_JIT, md, jit.ctx);
-  }
-  return rc;
+  return MatchData{pcre2_match_data_create(rxp.capture_count(), nullptr)};
 }
 
 std::vector<PCRE2_SIZE>
@@ -104,79 +82,61 @@ groups(pcre2_match_data *md, int rc)
 
 struct Case {
   std::string_view pattern;
-  uint32_t         options;
+  bool             nc;
   std::string_view subject;
 };
 
 // Expressions from the txn_box tests and documentation, with matching and non-matching subjects.
 Case const CASES[] = {
-  {R"(^v1/video/channels/(.*)/subchannel/(.*))",                                                                  0,              "v1/video/channels/delain/subchannel/streaming"},
-  {R"(^v1/video/channels/(.*)/subchannel/(.*))",                                                                  0,              "v1/video/channels/delain"                     },
-  {R"(^(?:(.*?)[.])?mail(?:[.](.*?))?$)",                                                                         0,              "us.mail.example"                              },
-  {R"(^(?:(.*?)[.])?mail(?:[.](.*?))?$)",                                                                         0,              "mailbox"                                      },
-  {R"(^rxp/([^-]+)-key(?:/(.*))?)",                                                                               0,              "rxp/alpha-key/beta/gamma"                     },
-  {R"(^channel=(?:(?:.* metal)|(?:.*symphonic.*)))",                                                              0,              "channel=dutch symphonic metal"                },
-  {R"(^https?://([^/]+)/)",                                                                                       PCRE2_CASELESS, "HTTPS://Delain.Example/music"                 },
-  {R"((.*?)[&;]emailaddress=[^&;]*(.*)$)",                                                                        PCRE2_CASELESS, "a=1&EmailAddress=x@y.z&b=2"                   },
-  {R"(^(.*)%26emailAddress%3D.*?(%26.*)?$)",                                                                      PCRE2_CASELESS, "q%3D1%26EMAILADDRESS%3Dx%40y%26r%3D2"         },
-  {R"(domain=(?:[^=]*[.])?protected[.]com)",                                                                      PCRE2_CASELESS, "domain=www.Protected.com"                     },
+  {R"(^v1/video/channels/(.*)/subchannel/(.*))",                                                                  false, "v1/video/channels/delain/subchannel/streaming"},
+  {R"(^v1/video/channels/(.*)/subchannel/(.*))",                                                                  false, "v1/video/channels/delain"                     },
+  {R"(^(?:(.*?)[.])?mail(?:[.](.*?))?$)",                                                                         false, "us.mail.example"                              },
+  {R"(^(?:(.*?)[.])?mail(?:[.](.*?))?$)",                                                                         false, "mailbox"                                      },
+  {R"(^rxp/([^-]+)-key(?:/(.*))?)",                                                                               false, "rxp/alpha-key/beta/gamma"                     },
+  {R"(^channel=(?:(?:.* metal)|(?:.*symphonic.*)))",                                                              false, "channel=dutch symphonic metal"                },
+  {R"(^https?://([^/]+)/)",                                                                                       true,  "HTTPS://Delain.Example/music"                 },
+  {R"((.*?)[&;]emailaddress=[^&;]*(.*)$)",                                                                        true,  "a=1&EmailAddress=x@y.z&b=2"                   },
+  {R"(^(.*)%26emailAddress%3D.*?(%26.*)?$)",                                                                      true,  "q%3D1%26EMAILADDRESS%3Dx%40y%26r%3D2"         },
+  {R"(domain=(?:[^=]*[.])?protected[.]com)",                                                                      true,  "domain=www.Protected.com"                     },
   {R"(apis.one.ex/ws/v3/mailboxes/@[.]id==(.+)/messages/@[.]id==(.+)/content/parts/@[.]id==(.+)/thumbnail(\d+))", 0,
-   "apis.one.ex/ws/v3/mailboxes/@.id==m1/messages/@.id==n2/content/parts/@.id==p3/thumbnail42"                                                                                   },
-  {R"(([^/]+)/(.*)$)",                                                                                            0,              ""                                             },
+   "apis.one.ex/ws/v3/mailboxes/@.id==m1/messages/@.id==n2/content/parts/@.id==p3/thumbnail42"                                                                          },
+  {R"(([^/]+)/(.*)$)",                                                                                            false, ""                                             },
 };
 } // namespace
 
-TEST_CASE("Rxp JIT and interpreter agree", "[rxp][jit]")
+TEST_CASE("Rxp gives the same results with and without the JIT", "[rxp][jit]")
 {
   for (auto const &c : CASES) {
     INFO("pattern " << c.pattern << " subject \"" << c.subject << "\"");
-    auto jit    = compile(c.pattern, c.options, true);
-    auto interp = compile(c.pattern, c.options, false);
-    REQUIRE(jit);
-    REQUIRE(interp);
+    auto jit    = parse(c.pattern, c.nc, true);
+    auto interp = parse(c.pattern, c.nc, false);
+    CHECK_FALSE(RxpProbe::jit_compiled(interp));
     if (jit_available()) {
-      size_t jit_size = 0;
-      REQUIRE(pcre2_pattern_info(jit.get(), PCRE2_INFO_JITSIZE, &jit_size) == 0);
-      CHECK(jit_size > 0);
+      CHECK(RxpProbe::jit_compiled(jit));
     }
-    MatchData jmd{pcre2_match_data_create_from_pattern(jit.get(), nullptr)};
-    MatchData imd{pcre2_match_data_create_from_pattern(interp.get(), nullptr)};
-    int       jrc = match(jit.get(), c.subject, jmd.get());
-    int       irc = match(interp.get(), c.subject, imd.get());
+    auto jmd = match_data(jit);
+    auto imd = match_data(interp);
+    int  jrc = jit(c.subject, jmd.get());
+    int  irc = interp(c.subject, imd.get());
     CHECK(jrc == irc);
     CHECK(groups(jmd.get(), jrc) == groups(imd.get(), irc));
   }
 }
 
-TEST_CASE("Rxp falls back to the interpreter when the JIT stack runs out", "[rxp][jit]")
+TEST_CASE("Rxp matches long subjects with the JIT", "[rxp][jit]")
 {
-  if (!jit_available()) {
+  auto rxp = parse("^(?:a|b)*c$", false, true);
+  if (!RxpProbe::jit_compiled(rxp)) {
     SKIP("PCRE2 JIT is not available");
   }
-  // Each repetition of the group leaves a backtracking frame, so a subject this long exhausts
-  // even the 1 MB JIT stack, while the interpreter keeps its frames on the heap.
-  std::string subject(200000, 'a');
-  subject         += 'c';
-  auto       code  = compile("^(?:a|b)*c$", 0, true);
-  MatchData  md{pcre2_match_data_create_from_pattern(code.get(), nullptr)};
-  auto       text = reinterpret_cast<PCRE2_SPTR>(subject.data());
-  JitContext jit;
-  REQUIRE(pcre2_match(code.get(), text, subject.size(), 0, 0, md.get(), jit.ctx) == PCRE2_ERROR_JIT_STACKLIMIT);
-  CHECK(match(code.get(), subject, md.get()) == 1);
-}
-
-TEST_CASE("Rxp JIT stack covers subjects the default stack does not", "[rxp][jit]")
-{
-  if (!jit_available()) {
-    SKIP("PCRE2 JIT is not available");
+  auto md = match_data(rxp);
+  // Each repetition of the group leaves a backtracking frame. 10,000 characters exhaust the
+  // default 32 KiB JIT stack but not the 1 MB one Rxp assigns, and 100,000 exhaust both, so
+  // that match falls back to the interpreter, which keeps its frames on the heap.
+  for (size_t n : {10000, 100000}) {
+    INFO("subject length " << n);
+    std::string subject(n, 'a');
+    subject += 'c';
+    CHECK(rxp(subject, md.get()) == 1);
   }
-  // Long enough to exhaust the default 32 KiB JIT stack but well within 1 MB.
-  std::string subject(10000, 'a');
-  subject         += 'c';
-  auto       code  = compile("^(?:a|b)*c$", 0, true);
-  MatchData  md{pcre2_match_data_create_from_pattern(code.get(), nullptr)};
-  auto       text = reinterpret_cast<PCRE2_SPTR>(subject.data());
-  JitContext jit;
-  REQUIRE(pcre2_match(code.get(), text, subject.size(), 0, 0, md.get(), nullptr) == PCRE2_ERROR_JIT_STACKLIMIT);
-  CHECK(pcre2_match(code.get(), text, subject.size(), 0, 0, md.get(), jit.ctx) == 1);
 }
