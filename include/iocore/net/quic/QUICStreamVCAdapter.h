@@ -25,6 +25,9 @@
 #include "iocore/net/quic/QUICStreamAdapter.h"
 #include "iocore/eventsystem/IOBuffer.h"
 
+#include <cstddef>
+#include <sys/uio.h>
+
 class QUICStreamVCAdapter : public VConnection, public QUICStreamAdapter
 {
 public:
@@ -68,6 +71,7 @@ public:
 protected:
   Ptr<IOBufferBlock> _read(size_t len) override;
   void               _consume(size_t len) override;
+  int                _peek(iovec *iov, int max_iov, size_t len, size_t &bytes) override;
 
   VIO _read_vio;
   VIO _write_vio;

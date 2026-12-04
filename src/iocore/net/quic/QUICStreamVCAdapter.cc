@@ -104,6 +104,37 @@ QUICStreamVCAdapter::_read(size_t len)
   return block;
 }
 
+int
+QUICStreamVCAdapter::_peek(iovec *iov, int max_iov, size_t len, size_t &bytes)
+{
+  bytes = 0;
+  if (this->_write_vio.op != VIO::WRITE) {
+    return 0;
+  }
+
+  SCOPED_MUTEX_LOCK(lock, this->_write_vio.mutex, this_ethread());
+
+  IOBufferReader *reader = this->_write_vio.get_reader();
+  if (reader == nullptr || reader->block_read_avail() <= 0) {
+    return 0;
+  }
+
+  // The buffers point into the reader's own blocks, which hold the data until it is consumed. Only the blocks needed
+  // for @a len are visited, so the cost does not grow with how much is buffered.
+  int     count  = 0;
+  int64_t offset = reader->start_offset;
+  for (IOBufferBlock *b = reader->get_current_block(); b != nullptr && bytes < len && count < max_iov; b = b->next.get()) {
+    int64_t const avail = b->read_avail() - offset;
+    if (avail > 0) {
+      size_t const take  = std::min(len - bytes, static_cast<size_t>(avail));
+      iov[count++]       = {b->start() + offset, take};
+      bytes             += take;
+    }
+    offset = 0;
+  }
+  return count;
+}
+
 void
 QUICStreamVCAdapter::_consume(size_t len)
 {
@@ -118,7 +149,7 @@ QUICStreamVCAdapter::_consume(size_t len)
     return;
   }
 
-  // A write covers at most the one block _read() handed out, so checking that this much is available is enough;
+  // A write covers at most the blocks _read() handed out, so checking that this much is available is enough;
   // read_avail() would walk every block the reader holds, on every write.
   int64_t consume_len = static_cast<int64_t>(len);
   if (reader->size_limit != INT64_MAX) {

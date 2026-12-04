@@ -27,6 +27,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <limits>
+#include <vector>
 
 namespace
 {
@@ -149,7 +150,136 @@ public:
   int     fins_accepted      = 0;
 };
 
+// Hands out the unsent part of a fixed sequence of blocks as a chain, as QUICStreamVCAdapter does when a response's
+// frames sit in separate blocks.
+class ChainTestAdapter : public BudgetTestAdapter
+{
+public:
+  ChainTestAdapter(QUICStream &stream, std::vector<size_t> sizes)
+    : BudgetTestAdapter(stream, sum(sizes)), _sizes(std::move(sizes)), _left(sum(_sizes))
+  {
+  }
+
+protected:
+  Ptr<IOBufferBlock>
+  _read(size_t len) override
+  {
+    Ptr<IOBufferBlock> head;
+    IOBufferBlock     *tail = nullptr;
+    size_t             skip = sum(_sizes) - _left;
+    for (size_t size : _sizes) {
+      if (len == 0) {
+        break;
+      }
+      if (skip >= size) {
+        skip -= size;
+        continue;
+      }
+      size_t const take = std::min(size - skip, len);
+      skip              = 0;
+      auto *b           = new_IOBufferBlock();
+      b->alloc(iobuffer_size_to_index(take, BUFFER_SIZE_INDEX_128));
+      b->fill(take);
+      if (tail == nullptr) {
+        head = make_ptr<IOBufferBlock>(b);
+      } else {
+        tail->next = make_ptr<IOBufferBlock>(b);
+      }
+      tail  = b;
+      len  -= take;
+    }
+    return head;
+  }
+
+  void
+  _consume(size_t len) override
+  {
+    _left -= std::min(len, _left);
+    BudgetTestAdapter::_consume(len);
+  }
+
+private:
+  static size_t
+  sum(std::vector<size_t> const &sizes)
+  {
+    size_t total = 0;
+    for (size_t size : sizes) {
+      total += size;
+    }
+    return total;
+  }
+
+  std::vector<size_t> _sizes;
+  size_t              _left;
+};
+
+// Records the gather writes QUICStream::send_data() makes, accepting at most accept_up_to bytes of each.
+class GatherTestStreamIO : public BudgetTestStreamIO
+{
+public:
+  int64_t
+  writev_stream(QUICStreamId, iovec const *iov, int iovcnt, bool fin, ErrorCode &) override
+  {
+    size_t len = 0;
+    for (int i = 0; i < iovcnt; ++i) {
+      len += iov[i].iov_len;
+    }
+    size_t const accepted = std::min(len, accept_up_to);
+    ++writev_calls;
+    last_iovcnt     = iovcnt;
+    last_fin        = fin;
+    total_accepted += accepted;
+    if (fin && accepted == len) {
+      ++fins_accepted;
+    }
+    return static_cast<int64_t>(accepted);
+  }
+
+  int writev_calls = 0;
+  int last_iovcnt  = 0;
+};
+
 } // namespace
+
+TEST_CASE("QUICStream::send_data writes a chain of blocks in one gather write with the FIN")
+{
+  QUICStream         stream(nullptr, 0);
+  ChainTestAdapter   adapter(stream, {2, 40, 1024});
+  GatherTestStreamIO io;
+
+  stream.set_io_adapter(&adapter);
+
+  CHECK(stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 1066);
+  CHECK(io.writev_calls == 1);
+  CHECK(io.write_calls == 0);
+  CHECK(io.last_iovcnt == 3);
+  CHECK(io.fins_accepted == 1);
+  CHECK_FALSE(stream.has_data_to_send());
+}
+
+TEST_CASE("QUICStream::send_data resumes a partly written chain inside a block")
+{
+  QUICStream         stream(nullptr, 0);
+  ChainTestAdapter   adapter(stream, {2, 40, 1024});
+  GatherTestStreamIO io;
+
+  stream.set_io_adapter(&adapter);
+
+  // The backend takes the first block and part of the second, so the FIN stays unsent.
+  io.accept_up_to = 10;
+  CHECK(stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 10);
+  CHECK(io.fins_accepted == 0);
+  CHECK(stream.has_data_to_send());
+
+  // The rest of the second block and the third go in one write, with the FIN.
+  io.accept_up_to = std::numeric_limits<size_t>::max();
+  CHECK(stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 1056);
+  CHECK(io.writev_calls == 2);
+  CHECK(io.last_iovcnt == 2);
+  CHECK(io.fins_accepted == 1);
+  CHECK(io.total_accepted == 1066);
+  CHECK_FALSE(stream.has_data_to_send());
+}
 
 TEST_CASE("QUICStream::send_data caps a carried-over pending block to the current event's budget")
 {

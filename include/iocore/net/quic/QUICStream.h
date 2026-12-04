@@ -33,6 +33,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <sys/uio.h>
 
 class QUICStreamAdapter;
 class QUICStreamStateListener;
@@ -48,6 +49,11 @@ public:
   virtual bool    stream_read_finished(QUICStreamId stream_id)                                                          = 0;
   virtual int64_t stream_write_capacity(QUICStreamId stream_id)                                                         = 0;
   virtual int64_t write_stream(QUICStreamId stream_id, uint8_t const *buf, size_t len, bool fin, ErrorCode &error_code) = 0;
+
+  /// Writes the @a iovcnt buffers in @a iov to the stream in order, with @a fin after the last byte if all of them are
+  /// taken. Returns the bytes taken, which may be fewer than offered, or a negative value on error. The default hands the buffers
+  /// to write_stream() one at a time; a backend whose stream writes are system calls overrides it to make one call.
+  virtual int64_t writev_stream(QUICStreamId stream_id, iovec const *iov, int iovcnt, bool fin, ErrorCode &error_code);
 };
 
 /**
@@ -65,6 +71,17 @@ public:
   // Total send budget for one connection's write event, divided across its writable
   // streams by compute_fair_send_budget(). A lone writable stream gets it all.
   static constexpr size_t MAX_CONNECTION_SEND_BYTES_PER_EVENT = 256 * 1024;
+  // Most buffers one stream write offers the backend.
+  static constexpr int MAX_SEND_BUFFERS = 16;
+
+  /// One stream write prepared by prepare_send() and not yet made.
+  struct SendPlan {
+    iovec  iov[MAX_SEND_BUFFERS];
+    int    iovcnt   = 0;
+    size_t len      = 0; ///< Bytes in iov.
+    bool   fin      = false;
+    bool   fin_only = false; ///< The write carries only the FIN, which comes after all the stream's data was sent.
+  };
 
   QUICStream() {}
   QUICStream(QUICConnectionInfoProvider *cinfo, QUICStreamId sid);
@@ -84,6 +101,15 @@ public:
 
   void    receive_data(QUICStreamIO &stream_io);
   int64_t send_data(QUICStreamIO &stream_io, size_t max_bytes_this_event);
+
+  /// Prepares the stream's next write of at most @a max_bytes into @a plan, without making it, so that a backend can
+  /// make several streams' writes at once. Returns false if there is nothing the stream can write now. The buffers in
+  /// @a plan stay valid until complete_send(), which must come before the stream is deleted or prepares again.
+  bool prepare_send(QUICStreamIO &stream_io, size_t max_bytes, SendPlan &plan);
+  /// Records the outcome of the write in @a plan: the backend took @a written bytes, or failed if it is negative.
+  /// Returns true if the stream has more to write and the backend took all it was offered, so the stream may write more
+  /// within the same event, as far as its budget and the backend's room, which prepare_send() asks for again, allow.
+  bool complete_send(SendPlan const &plan, int64_t written);
 
   // Computes the per-stream send budget for one write event given how many streams
   // are writable this event on this connection. Scales down toward
@@ -115,8 +141,6 @@ protected:
   uint64_t                    _received_bytes   = 0;
   uint64_t                    _sent_bytes       = 0;
   bool                        _has_no_more_data = false;
-  Ptr<IOBufferBlock>          _pending_send_block;
-  bool                        _pending_send_fin = false;
   bool                        _sent_fin         = false;
 };
 
