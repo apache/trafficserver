@@ -1,0 +1,11 @@
+REMAP {
+    inbound.req.X-A = "1";
+}
+
+CACHEKEY {
+    cache.key.headers.add("X-A", "X-C");
+}
+
+REMAP {
+    inbound.req.X-C = "1";
+}

@@ -1,0 +1,5 @@
+CACHEKEY {
+    if inbound.req.Host == "a.example.com" {
+        test::add-debug-header("foo");
+    }
+}
