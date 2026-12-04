@@ -445,8 +445,10 @@ def test_stek_share_loaded_twice(ats_factory: ATSFactory, services: ServiceFacto
     """A second plugin.config entry for stek_share is ignored, and the first still works and shuts down cleanly.
 
     The loader warns about the duplicate and runs TSPluginInit() again in the
-    same image. A second run would start a second raft server on the one
-    shared launcher and add lifecycle hooks under a second mutex.
+    same image. A second run would take the shared raft launcher and state
+    from the running server and add a second shutdown and message hook. The
+    duplicate names a config that does not exist, so a second run that reads
+    its arguments fails with a config error.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
@@ -456,25 +458,36 @@ def test_stek_share_loaded_twice(ats_factory: ATSFactory, services: ServiceFacto
     # One member, so the node elects itself leader and activates a key on its own.
     _cluster_ports = [services.allocate_port()]
     ats = configure_ats(ats_factory, 0, _cluster_ports=_cluster_ports, _origin=_origin)
-    ats.plugin_config.add_line(f"stek_share.so {ats.config_directory / 'stek_share_conf.yaml'}")
+    conf_path = ats.config_directory / "stek_share_conf.yaml"
+    duplicate_conf_path = ats.config_directory / "stek_share_duplicate_conf.yaml"
+    ats.plugin_config.add_line(f"stek_share.so {duplicate_conf_path}")
+    ignored = f"Already loaded with config '{conf_path}'; ignoring the duplicate plugin entry with config '{duplicate_conf_path}'."
+    ats.allow_errors(re.escape(ignored))
+
+    def read_logs() -> list[str]:
+        return [log.read_text(errors="replace") for log in dict.fromkeys((ats.traffic_out, ats.diags_log)) if log.exists()]
+
+    # A message can be written to more than one of these logs, so count each line within one log at a time.
+    def most_in_one_log(logs: list[str], line: str) -> int:
+        return max((text.count(line) for text in logs), default=0)
 
     _origin.start()
     ats.start()
+    # Checked before waiting for a key, so a second run that reads the duplicate's config fails here, not on a timeout.
+    # Both entries finish loading with or without the guard, so wait until diags.log shows that.
+    wait_for_file_lines(ats.diags_log, r"plugin '.*stek_share\.so' finished loading", 2)
+    logs = read_logs()
+    failures = [failure for text in logs for failure in STEK_SHARE__STARTUP_FAILURE.findall(text)]
+    assert not failures, f"stek_share failed to start: {failures}"
+    assert most_in_one_log(logs, "multiple loading of plugin") == 1, "the loader did not load stek_share a second time"
+    assert most_in_one_log(logs, ignored) == 1, "the duplicate entry was not ignored"
+
     wait_for_cluster(_ats_nodes=[ats])
     ats.send_signal(signal.SIGTERM)
     ats.wait(timeout=10)
 
-    # An error can be written to more than one of these logs, so count each line within one log at a time.
-    logs = [log.read_text(errors="replace") for log in dict.fromkeys((ats.traffic_out, ats.diags_log)) if log.exists()]
-
-    def most_in_one_log(line: str) -> int:
-        return max((text.count(line) for text in logs), default=0)
-
-    assert most_in_one_log("multiple loading of plugin") == 1, "the loader did not load stek_share a second time"
-    assert most_in_one_log("Already loaded; ignoring the duplicate plugin entry.") == 1, "the duplicate entry was not ignored"
-    assert most_in_one_log("Server ID:") == 1, "stek_share did not start raft exactly once"
-    assert most_in_one_log("Starting STEK updater thread") == 1, "stek_share did not start exactly one updater"
-    assert most_in_one_log(STEK_SHARE__SHUTDOWN_HOOK) == 1, "stek_share did not run exactly one shutdown hook"
-    assert most_in_one_log(STEK_SHARE__UPDATER_STOPPED) == 1, "exited before the STEK updater thread stopped"
-    failures = [failure for text in logs for failure in STEK_SHARE__STARTUP_FAILURE.findall(text)]
-    assert not failures, f"stek_share failed to start: {failures}"
+    logs = read_logs()
+    assert most_in_one_log(logs, "Server ID:") == 1, "stek_share did not start raft exactly once"
+    assert most_in_one_log(logs, "Starting STEK updater thread") == 1, "stek_share did not start exactly one updater"
+    assert most_in_one_log(logs, STEK_SHARE__SHUTDOWN_HOOK) == 1, "stek_share did not run exactly one shutdown hook"
+    assert most_in_one_log(logs, STEK_SHARE__UPDATER_STOPPED) == 1, "exited before the STEK updater thread stopped"

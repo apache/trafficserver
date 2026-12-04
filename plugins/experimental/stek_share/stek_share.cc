@@ -577,12 +577,15 @@ TSPluginInit(int argc, const char *argv[])
   }
 
   // A plugin listed twice in the plugin config is loaded into the same image and its TSPluginInit() runs again. There is
-  // only one raft server, updater and config, so a second run would replace a running raft server without stopping it
-  // and add hooks under a second lifecycle mutex. Only the first entry does anything. Plugins load one at a time on the
-  // main thread, so this flag needs no lock.
+  // only one raft launcher, updater and config, so a second run would take the launcher and raft state away from the
+  // running server, leaving shutdown unable to stop it, and would add a second shutdown and message hook under a second
+  // lifecycle mutex. Only the first entry is used, even if it failed to start. The check comes after TSPluginRegister()
+  // because the loader treats a plugin that never registers as fatal. Plugins load one at a time on the main thread, so
+  // this flag needs no lock.
   static bool initialized = false;
   if (initialized) {
-    TSError("[%s] Already loaded; ignoring the duplicate plugin entry.", PLUGIN_NAME);
+    TSError("[%s] Already loaded with config '%s'; ignoring the duplicate plugin entry with config '%s'.", PLUGIN_NAME,
+            conf_file_path.c_str(), argc < 2 ? "none" : argv[1]);
     return;
   }
   initialized = true;
