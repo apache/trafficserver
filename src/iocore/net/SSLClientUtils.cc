@@ -50,6 +50,7 @@ DbgCtl dbg_ctl_ssl_verify{"ssl_verify"};
 DbgCtl dbg_ctl_ssl_origin_session_cache{"ssl.origin_session_cache"};
 
 bool             is_cert_for_origin(NetVConnection *netvc, X509 *cert, bool enforce_mode);
+bool             is_cert_for_reference_identity(X509 *cert, std::string_view identity, char **matched_name);
 bool             is_cert_for_hostname(X509 *cert, std::string_view hostname, char **matched_name);
 bool             is_cert_for_ip(X509 *cert, sockaddr const *addr, std::string_view addr_text, char **matched_name);
 std::string_view get_ip_san_bytes(sockaddr const *addr);
@@ -327,6 +328,20 @@ is_cert_for_origin(NetVConnection *netvc, X509 *cert, bool enforce_mode)
             expected_name.data(), enforce_mode ? "Terminate" : "Continue", netvc->options.ssl_servername.get(), buff);
   }
   return verified;
+}
+
+// Matches identity, a transaction's name for the origin, as an IP-ID if it is an IP literal and as a DNS-ID otherwise.
+// IP literals are recognized as NetVCOptions::set_sni_servername() recognizes them, so a name never sent as SNI is the
+// one checked as an address.
+bool
+is_cert_for_reference_identity(X509 *cert, std::string_view identity, char **matched_name)
+{
+  IpEndpoint addr;
+
+  if (ats_ip_pton(identity, &addr) == 0) {
+    return is_cert_for_ip(cert, &addr.sa, identity, matched_name);
+  }
+  return is_cert_for_hostname(cert, identity, matched_name);
 }
 
 // Matches hostname against a DNS SAN or the common name.
@@ -660,7 +675,7 @@ validate_server_certificate_hostname(NetVConnection *netvc, std::string_view hos
 #endif
 
   if (cert != nullptr) {
-    verified = validate_hostname(cert, hostname, false, &matched_name);
+    verified = is_cert_for_reference_identity(cert, hostname, &matched_name);
     X509_free(cert);
   }
 
