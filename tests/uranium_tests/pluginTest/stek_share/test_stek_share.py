@@ -15,15 +15,21 @@
 #  limitations under the License.
 """Verify stek_share distributes TLS session-ticket keys across ATS nodes."""
 
+from concurrent.futures import ThreadPoolExecutor
+import ctypes
+import errno
+import os
 from pathlib import Path
 import re
 import shlex
 import signal
+import sys
 import time
 
 import pytest
 
 from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceFactory
+from tools.uranium.services.service_utils import wait_for_file_lines
 
 TEST_DIRECTORY = Path(__file__).parent
 
@@ -51,6 +57,15 @@ STEK_SHARE__FOLLOWER_STEK = re.compile(
 STEK_SHARE__LEADER_STEK = re.compile(r"Using (?:initial|new) STEK: ([0-9A-F]+)")
 
 STEK_SHARE__UPDATER_STOPPED = "Stopping STEK updater thread"
+
+STEK_SHARE__SHUTDOWN_HOOK = "Shutting down: stopping the STEK updater and Raft."
+
+STEK_SHARE__SKIPPED_STARTUP = "Shutdown began during plugin init, not starting Raft."
+
+STEK_SHARE__STARTUP_FAILURE = re.compile(
+    r"Config load failed|Raft initialization failed|Failed to create the STEK updater thread|Must specify|"
+    r"Cannot load|Wrong server|Unknown error while loading"
+)
 
 
 def configure_origin(services: ServiceFactory) -> OriginServer:
@@ -118,13 +133,21 @@ def plugin_config(ats: ATS, server_id: int, *, _cluster_ports: list[int]) -> str
     )
 
 
-def configure_ats(ats_factory: ATSFactory, index: int, *, _cluster_ports: list[int], _origin: OriginServer) -> ATS:
+def configure_ats(
+    ats_factory: ATSFactory,
+    index: int,
+    *,
+    _cluster_ports: list[int],
+    _origin: OriginServer,
+    plugin_conf_path: Path | None = None,
+) -> ATS:
     """Configure one TLS endpoint and stek_share cluster member.
 
     :param _cluster_ports: Test-local cluster ports configured by the test.
     :param _origin: Test-local origin configured by the test.
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param index: Index used by this test step.
+    :param plugin_conf_path: Plugin configuration path to pass instead of the generated stek_share_conf.yaml.
     """
 
     server_id = index + 1
@@ -160,7 +183,7 @@ def configure_ats(ats_factory: ATSFactory, index: int, *, _cluster_ports: list[i
             "proxy.config.ssl.server.cipher_suite": STEK_SHARE_CIPHER_SUITE,
         }
     )
-    ats.plugin_config.add_line(f"stek_share.so {ats.config_directory / 'stek_share_conf.yaml'}")
+    ats.plugin_config.add_line(f"stek_share.so {plugin_conf_path or ats.config_directory / 'stek_share_conf.yaml'}")
     ats.remap_config.add_line(f"map / http://127.0.0.1:{_origin.port}")
     return ats
 
@@ -285,3 +308,134 @@ def test_stek_share(ats_factory: ATSFactory, services: ServiceFactory, curl: Cur
     verify_basic_request(_ats_nodes=_ats_nodes, _curl=curl)
     verify_shared_ticket(_ats_nodes=_ats_nodes, _session_file=_session_file)
     verify_clean_shutdown(_ats_nodes=_ats_nodes)
+
+
+def traffic_server_pid(ats: ATS, timeout: float) -> int:
+    """Find the traffic_server process that writes this instance's traffic.out.
+
+    :param ats: Traffic Server instance being started.
+    :param timeout: Maximum number of seconds to wait.
+    """
+
+    marker = str(ats.traffic_out).encode()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                arguments = (entry / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if arguments and arguments[0].endswith(b"traffic_server") and marker in arguments:
+                return int(entry.name)
+        time.sleep(0.05)
+    raise AssertionError(f"traffic_server for {ats.name} did not start within {timeout} seconds")
+
+
+def send_sigterm_to_event_thread(pid: int) -> None:
+    """Deliver SIGTERM to one of Traffic Server's event threads.
+
+    A process-directed signal usually lands on the main thread, which is blocked
+    opening the plugin configuration FIFO. ATS installs its handler without
+    SA_RESTART, so that open would fail with EINTR. An event thread takes the
+    signal just as well and leaves the open alone.
+
+    :param pid: Traffic Server process id.
+    """
+
+    threads = []
+    for task in (Path("/proc") / str(pid) / "task").iterdir():
+        if task.name != str(pid):
+            threads.append(((task / "comm").read_text().strip(), int(task.name)))
+    event_threads = [tid for name, tid in threads if name.startswith("[ET_NET")]
+    assert event_threads, f"no event thread found among {threads}"
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.tgkill(pid, event_threads[0], signal.SIGTERM) != 0:
+        raise OSError(ctypes.get_errno(), "tgkill failed")
+
+
+def suppress_unstarted_acceptor_leaks(ats: ATS, path: Path) -> None:
+    """Let LeakSanitizer ignore the HTTP acceptors of a server stopped during startup.
+
+    Traffic Server builds its HTTP acceptors after plugin init and before the
+    proxy starts, and a server shut down during plugin init exits before it
+    frees them, whatever the plugin does. Any suppressions already in LSAN_OPTIONS are kept.
+
+    :param ats: Traffic Server instance to configure.
+    :param path: Suppression file to write.
+    """
+
+    options = []
+    rules = ["leak:MakeHttpProxyAcceptor"]
+    for option in os.environ.get("LSAN_OPTIONS", "").split(":"):
+        if option.startswith("suppressions="):
+            existing = Path(option.split("=", 1)[1])
+            if existing.is_file():
+                rules.extend(existing.read_text().splitlines())
+        elif option:
+            options.append(option)
+    path.write_text("\n".join(rules) + "\n")
+    ats.set_environment("LSAN_OPTIONS", ":".join([*options, f"suppressions={path}"]))
+
+
+def test_stek_share_shutdown_during_init(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """A shutdown that runs while stek_share is still initializing leaves no raft server behind.
+
+    The plugin reads its configuration from a FIFO, which holds TSPluginInit()
+    after it registers the shutdown hook. SIGTERM then runs that hook before
+    the configuration arrives, so the plugin must not start raft afterwards:
+    nothing would ever stop it.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Driving startup needs Linux /proc, tgkill and FIFOs")
+    _origin = configure_origin(services)
+    _cluster_ports = [services.allocate_port() for _index in range(5)]
+    fifo_path = ats_factory.run_directory / "stek_share_conf.fifo"
+    os.mkfifo(fifo_path, 0o666)
+    os.chmod(fifo_path, 0o666)
+    ats = configure_ats(ats_factory, 0, _cluster_ports=_cluster_ports, _origin=_origin, plugin_conf_path=fifo_path)
+    ats.records.update({"proxy.config.diags.debug.tags": "stek_share|server"})
+    ats.expect_start_failure("received exit signal", return_code=0)
+    suppress_unstarted_acceptor_leaks(ats, ats_factory.run_directory / "lsan-unstarted-acceptors.supp")
+    conf_text = plugin_config(ats, 1, _cluster_ports=_cluster_ports)
+
+    def drive_startup() -> None:
+        pid = traffic_server_pid(ats, timeout=30)
+        # Opening the write end without blocking succeeds only once the plugin is blocked opening the read end, so the
+        # shutdown hook is registered by then.
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                fifo = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+                break
+            except OSError as error:
+                if error.errno != errno.ENXIO or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+        try:
+            send_sigterm_to_event_thread(pid)
+            wait_for_file_lines(ats.traffic_out, re.escape(STEK_SHARE__SHUTDOWN_HOOK), 1, timeout=10)
+            os.write(fifo, conf_text.encode())
+        finally:
+            os.close(fifo)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        driver = pool.submit(drive_startup)
+        try:
+            ats.start()
+        finally:
+            # A failure here explains a start() failure, so it takes precedence.
+            driver.result(timeout=60)
+
+    content = ats.traffic_out.read_text(errors="replace")
+    if ats.diags_log != ats.traffic_out and ats.diags_log.exists():
+        content += ats.diags_log.read_text(errors="replace")
+    assert "Server ID:" not in content, "stek_share started raft after the shutdown hook had run"
+    assert STEK_SHARE__SKIPPED_STARTUP in content, "stek_share did not report skipping raft startup"
+    failures = STEK_SHARE__STARTUP_FAILURE.findall(content)
+    assert not failures, f"stek_share failed before it could decide whether to start raft: {failures}"
