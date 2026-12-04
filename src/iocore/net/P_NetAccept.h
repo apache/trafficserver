@@ -231,3 +231,7 @@ private:
 
 extern Ptr<ProxyMutex>          naVecMutex;
 extern std::vector<NetAccept *> naVec;
+
+// Reads the accept policy that every acceptor shares, and keeps it current as its records change.
+// Call once per process, before any acceptor starts.
+void initialize_accept_policy();

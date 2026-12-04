@@ -277,6 +277,7 @@ UnixNetProcessor::init()
   // NetHandler - do the global configuration initialization and then
   // schedule per thread start up logic. Global init is done only here.
   NetHandler::init_for_process();
+  initialize_accept_policy();
   NetHandler::active_thread_types[ET_NET] = true;
   eventProcessor.schedule_spawn(&initialize_thread_for_net, ET_NET);
 
