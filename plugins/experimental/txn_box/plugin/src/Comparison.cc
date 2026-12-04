@@ -772,7 +772,7 @@ Cmp_RxpList::expr_visitor::operator()(Feature &f)
     return Errata(S_ERROR, R"("{}" literal must be a string.)", KEY);
   }
 
-  auto &&[rxp, rxp_errata]{Rxp::parse(std::get<IndexFor(STRING)>(f), _rxp_opt)};
+  auto &&[rxp, rxp_errata]{Rxp::parse(std::get<IndexFor(STRING)>(f), _rxp_opt, true)};
   if (!rxp_errata.is_ok()) {
     rxp_errata.note(R"(While parsing feature expression for "{}" comparison.)", KEY);
     return std::move(rxp_errata);
@@ -800,7 +800,7 @@ Cmp_Rxp::rxp_visitor::operator()(Expr const &expr)
 {
   auto f = _ctx.extract(expr);
   if (auto text = std::get_if<IndexFor(STRING)>(&f); text != nullptr) {
-    auto &&[rxp, rxp_errata]{Rxp::parse(*text, _rxp_opt)};
+    auto &&[rxp, rxp_errata]{Rxp::parse(*text, _rxp_opt, false)};
     if (rxp_errata.is_ok()) {
       _ctx.rxp_match_require(rxp.capture_count());
       return (*this)(rxp); // forward to Rxp overload.
@@ -816,7 +816,7 @@ Cmp_Rxp::expr_visitor::operator()(Feature &f)
     return Errata(S_ERROR, R"("{}" literal must be a string.)", KEY);
   }
 
-  auto &&[rxp, rxp_errata]{Rxp::parse(std::get<IndexFor(STRING)>(f), _rxp_opt)};
+  auto &&[rxp, rxp_errata]{Rxp::parse(std::get<IndexFor(STRING)>(f), _rxp_opt, true)};
   if (!rxp_errata.is_ok()) {
     rxp_errata.note(R"(While parsing feature expression for "{}" comparison.)", KEY);
     return std::move(rxp_errata);

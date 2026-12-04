@@ -32,7 +32,7 @@ using swoc::Errata;
 using swoc::Rv;
 
 Rv<Rxp>
-Rxp::parse(TextView const &str, Options const &options)
+Rxp::parse(TextView const &str, Options const &options, bool jit_p)
 {
   int      errc    = 0;
   size_t   err_off = 0;
@@ -47,13 +47,22 @@ Rxp::parse(TextView const &str, Options const &options)
     return Errata(S_ERROR, R"(Failed to parse regular expression - error "{}" [{}] at offset {} in "{}".)",
                   TextView(reinterpret_cast<char const *>(err_buff), err_size), errc, err_off, str);
   }
+  if (jit_p) {
+    // A failure here, including no JIT support, leaves the interpreter in use.
+    pcre2_jit_compile(result, PCRE2_JIT_COMPLETE);
+  }
   return {result};
 };
 
 int
 Rxp::operator()(swoc::TextView text, pcre2_match_data *match) const
 {
-  return pcre2_match(_rxp.get(), reinterpret_cast<PCRE2_SPTR>(text.data()), text.size(), 0, 0, match, nullptr);
+  auto subject = reinterpret_cast<PCRE2_SPTR>(text.data());
+  auto result  = pcre2_match(_rxp.get(), subject, text.size(), 0, 0, match, nullptr);
+  if (result == PCRE2_ERROR_JIT_STACKLIMIT) { // The interpreter does not use the JIT stack.
+    result = pcre2_match(_rxp.get(), subject, text.size(), 0, PCRE2_NO_JIT, match, nullptr);
+  }
+  return result;
 }
 
 size_t
@@ -74,7 +83,7 @@ RxpOp::Cfg_Visitor::operator()(Feature &f)
     return Errata(S_ERROR, R"(Regular expression literal was not a string as required.)");
   }
 
-  auto &&[rxp, rxp_errata]{Rxp::parse(std::get<IndexFor(STRING)>(f), _rxp_opt)};
+  auto &&[rxp, rxp_errata]{Rxp::parse(std::get<IndexFor(STRING)>(f), _rxp_opt, true)};
   if (!rxp_errata.is_ok()) {
     rxp_errata.note(R"(While parsing regular expression.)");
     return std::move(rxp_errata);
@@ -130,7 +139,7 @@ RxpOp::Apply_Visitor::operator()(DynamicRxp const &dr) const
 {
   auto f = _ctx.extract(dr._expr);
   if (auto text = std::get_if<IndexFor(STRING)>(&f); text != nullptr) {
-    auto &&[rxp, rxp_errata]{Rxp::parse(*text, dr._opt)};
+    auto &&[rxp, rxp_errata]{Rxp::parse(*text, dr._opt, false)};
     if (rxp_errata.is_ok()) {
       _ctx.rxp_match_require(rxp.capture_count());
       return (*this)(rxp); // forward to Rxp overload.

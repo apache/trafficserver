@@ -19,7 +19,7 @@ set(CMAKE_CXX_STANDARD 17)
 
 pkg_check_modules(PCRE2 REQUIRED IMPORTED_TARGET libpcre2-8)
 
-add_executable(test_txn_box test_txn_box.cc test_accl_utils.cc)
+add_executable(test_txn_box test_txn_box.cc test_accl_utils.cc test_rxp_jit.cc)
 
 set_target_properties(test_txn_box PROPERTIES CLANG_FORMAT_DIRS ${CMAKE_CURRENT_SOURCE_DIR} ${YAMLCPP_INCLUDE_DIR})
 

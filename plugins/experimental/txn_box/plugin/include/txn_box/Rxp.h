@@ -90,9 +90,14 @@ public:
    *
    * @param str Regular expressions.
    * @param options Compile time options.
+   * @param jit_p Also compile with the PCRE2 JIT, if available.
    * @return An instance if successful, errors if not.
+   *
+   * JIT compilation costs far more than a match, so @a jit_p should be set only for an
+   * expression that is compiled once and used for many matches, such as a configuration
+   * literal. If the JIT is not available or fails, matching uses the interpreter.
    */
-  static swoc::Rv<self_type> parse(swoc::TextView const &str, Options const &options);
+  static swoc::Rv<self_type> parse(swoc::TextView const &str, Options const &options, bool jit_p);
 
 protected:
   RxpHandle _rxp; /// Compiled regular expression.
