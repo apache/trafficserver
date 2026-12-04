@@ -153,7 +153,7 @@ private:
 };
 
 // Connects with sslNetProcessor.connect_re() from an ET_NET thread and reports whether the TLS handshake completed.
-// Once connect() starts it, the client owns itself and is reclaimed on its event thread after it reports.
+// Once connect() starts it, the client owns itself and is reclaimed on its event thread before it reports.
 class ConnectClient : public Continuation
 {
 public:
@@ -185,6 +185,7 @@ private:
   MIOBuffer                  *_write_buf = nullptr;
   MIOBuffer                  *_read_buf  = nullptr;
   bool                        _reported{false};
+  ConnectResult               _result{ConnectResult::timed_out};
   std::promise<ConnectResult> _done;
 };
 } // namespace
@@ -502,7 +503,7 @@ ConnectClient::finish(ConnectResult result)
     _pending_connect = nullptr;
   }
   release_connection();
-  _done.set_value(result);
+  _result = result;
 
   // Deleted from a later event, after the callback that reported has unwound.
   SET_HANDLER(&ConnectClient::reclaim);
@@ -512,7 +513,13 @@ ConnectClient::finish(ConnectResult result)
 int
 ConnectClient::reclaim(int /* event */, void * /* data */)
 {
+  // The result is published only after the client is deleted, so a test that has its result has nothing left
+  // pending on the network thread when the test run shuts that thread down.
+  auto done   = std::move(_done);
+  auto result = _result;
+
   delete this;
+  done.set_value(result);
   return EVENT_DONE;
 }
 
