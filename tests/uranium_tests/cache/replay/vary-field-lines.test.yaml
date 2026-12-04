@@ -1,0 +1,181 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Verify that ATS uses the members of all the Vary field lines, and not
+# only the members of the first line.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'Verify that the members of all Vary field lines are used'
+
+  dns:
+    name: 'dns'
+
+  server:
+    name: 'server'
+
+  client:
+    name: 'client'
+
+  ats:
+    name: 'ts'
+    enable_cache: true
+
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http'
+
+    remap_config:
+      - from: "http://example.com/"
+        to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
+
+sessions:
+- transactions:
+
+  # An empty Vary line, then "Vary: *". The response must not be reused.
+  - client-request:
+      method: GET
+      url: /vary/star-on-second-line
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, star-request1]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "4"]
+        - [Cache-Control, "max-age=300"]
+        - [Vary, ""]
+        - [Vary, "*"]
+        - [X-Response, star-response1]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, { value: star-response1, as: equal }]
+
+  - client-request:
+      method: GET
+      url: /vary/star-on-second-line
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, star-request2]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "4"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Response, star-response2]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, { value: star-response2, as: equal }]
+
+  # "Vary: Accept-Language" on the second line. A request with a different
+  # Accept-Language must not get the stored response.
+  - client-request:
+      method: GET
+      url: /vary/header-on-second-line
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Accept-Language, en]
+        - [uuid, lang-request1]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "4"]
+        - [Cache-Control, "max-age=300"]
+        - [Vary, "Accept-Encoding"]
+        - [Vary, "Accept-Language"]
+        - [X-Response, lang-response1]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, { value: lang-response1, as: equal }]
+
+  - client-request:
+      method: GET
+      url: /vary/header-on-second-line
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Accept-Language, de]
+        - [uuid, lang-request2]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "4"]
+        - [Cache-Control, "max-age=300"]
+        - [Vary, "Accept-Encoding"]
+        - [Vary, "Accept-Language"]
+        - [X-Response, lang-response2]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, { value: lang-response2, as: equal }]
+
+  # The same Accept-Language as the first request gets the stored response.
+  - client-request:
+      method: GET
+      url: /vary/header-on-second-line
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Accept-Language, en]
+        - [uuid, lang-request3]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "4"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Response, lang-response3]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, { value: lang-response1, as: equal }]

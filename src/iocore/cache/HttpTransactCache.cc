@@ -1211,9 +1211,14 @@ HttpTransactCache::CalcVariability(const HttpConfigAccessor *http_config_params,
 
   Variability_t variability = Variability_t::NONE;
   if (obj_origin_server_response->presence(MIME_PRESENCE_VARY)) {
+    // The Vary field can have more than one field line. Use the members of all of them.
     StrList vary_list;
+    for (const MIMEField *line = obj_origin_server_response->field_find(static_cast<std::string_view>(MIME_FIELD_VARY));
+         line != nullptr; line = line->m_next_dup) {
+      line->value_get_comma_list(&vary_list);
+    }
 
-    if (obj_origin_server_response->value_get_comma_list(static_cast<std::string_view>(MIME_FIELD_VARY), &vary_list) > 0) {
+    if (vary_list.count > 0) {
       if (dbg_ctl_http_match.on() && vary_list.head) {
         DbgPrint(dbg_ctl_http_match, "Vary list of %d elements", vary_list.count);
         vary_list.dump(stderr);
