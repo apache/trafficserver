@@ -142,7 +142,7 @@ ParentRoundRobin::selectParent(bool first_call, ParentResult *result, RequestDat
   //   should be retried
   do {
     HostStatRec *hst = pStatus.getHostStatus(parents[cur_index].hostname);
-    host_stat        = (hst) ? hst->status : TSHostStatus::TS_HOST_STATUS_UP;
+    host_stat        = effective_host_status(hst);
     // if the config ignore_self_detect is set to true and the host is down due to SELF_DETECT reason
     // ignore the down status and mark it as available
     if (result->rec->ignore_self_detect && (hst && hst->status == TS_HOST_STATUS_DOWN)) {
