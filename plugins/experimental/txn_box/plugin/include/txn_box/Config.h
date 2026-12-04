@@ -306,7 +306,7 @@ public:
    *
    * @tparam T Element type.
    * @param count # of elements.
-   * @return A span covering the allocated array.
+   * @return A span covering the allocated array, aligned for @a T.
    *
    * This allocates in the config storage. Constructors are not called. No destructors are called when the config is destructed. If
    * that is required use @c mark_for_cleanup
@@ -317,7 +317,7 @@ public:
   swoc::MemSpan<T>
   alloc_span(unsigned count)
   {
-    return _arena.alloc(sizeof(T) * count).rebind<T>();
+    return _arena.alloc(sizeof(T) * count, alignof(T)).rebind<T>();
   }
 
   /** Hook for which the directives are being loaded.
