@@ -475,7 +475,7 @@ def test_stek_share_loaded_twice(ats_factory: ATSFactory, services: ServiceFacto
     ats.start()
     # Checked before waiting for a key, so a second run that reads the duplicate's config fails here, not on a timeout.
     # Both entries finish loading with or without the guard, so wait until diags.log shows that.
-    wait_for_file_lines(ats.diags_log, r"plugin '.*stek_share\.so' finished loading", 2)
+    wait_for_file_lines(ats.diags_log, r"plugin '.*stek_share\.so' finished loading", 2, timeout=30)
     logs = read_logs()
     failures = [failure for text in logs for failure in STEK_SHARE__STARTUP_FAILURE.findall(text)]
     assert not failures, f"stek_share failed to start: {failures}"

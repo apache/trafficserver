@@ -585,7 +585,7 @@ TSPluginInit(int argc, const char *argv[])
   static bool initialized = false;
   if (initialized) {
     TSError("[%s] Already loaded with config '%s'; ignoring the duplicate plugin entry with config '%s'.", PLUGIN_NAME,
-            conf_file_path.c_str(), argc < 2 ? "none" : argv[1]);
+            conf_file_path.empty() ? "none" : conf_file_path.c_str(), argc < 2 ? "none" : argv[1]);
     return;
   }
   initialized = true;
