@@ -432,6 +432,17 @@ The following :file:`sni.yaml` changes have been made:
   destination such as ``[::1]:443``, stopped |TS| at startup with an uncaught exception. A destination whose host or
   port is filled in for each connection is now not pre-warmed, and a fixed bracketed IPv6 destination is.
 
+A relative ``#include`` path in :file:`strategies.yaml` is now resolved against
+the configuration directory, the same way :file:`remap.config` resolves its
+``.include`` directive. Earlier releases resolved it against the
+:program:`traffic_server` working directory, which is the install prefix. A
+relative include that is missing from the configuration directory is temporarily
+retried relative to the install prefix and logs a deprecation warning with the
+replacement spelling. This fallback will be removed in ATS 12.0.0. For example,
+update ``#include etc/trafficserver/strategy_hosts.yaml`` to
+``#include strategy_hosts.yaml``, and give a file outside the configuration
+directory an absolute path. Absolute include paths are unaffected.
+
 Plugins
 -------
 
