@@ -34,6 +34,7 @@
 #include "tscore/BaseLogFile.h"
 #include "tscore/Diags.h"
 #include "tscore/Layout.h"
+#include "tscore/TSSystemState.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/reporters/catch_reporter_event_listener.hpp>
@@ -89,9 +90,17 @@ public:
     SSLInitializeStatistics();
   }
 
+  // The ET_NET threads keep polling and touching network state until stopped, so they must finish before static
+  // destruction frees the globals they read.
   void
   testRunEnded(Catch::TestRunStats const & /* testRunStats */) override
   {
+    TSSystemState::shut_down_event_system();
+    for (EThread *ethread : eventProcessor.active_ethreads()) {
+      if (ethread->tid != ink_thread_null()) {
+        ink_thread_join(ethread->tid);
+      }
+    }
   }
 };
 
