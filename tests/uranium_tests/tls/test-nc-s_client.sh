@@ -27,8 +27,9 @@ printf "This is a reply" | nc -l "$1"  > test.out &
 # Wait for nc to listen, or ATS's forward_route connection to it is refused. A
 # probe connection would use up nc's one accept, so look for the listening
 # socket. The tests resolve localhost to 127.0.0.1, so only IPv4 listeners
-# count: /proc/net/tcp on Linux, netstat on macOS and other hosts without it.
-# With neither, the client starts at once. After five seconds it starts anyway.
+# count: /proc/net/tcp on Linux, BSD-style netstat on macOS. With neither, the
+# client starts at once. After 50 polls, about five seconds (nearer seven with
+# netstat), it starts anyway.
 nc_port=$1
 if [ -r /proc/net/tcp ]; then
   port=$(printf ':%04X ' "$1")
