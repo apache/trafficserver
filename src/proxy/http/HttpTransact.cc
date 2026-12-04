@@ -6785,6 +6785,17 @@ HttpTransact::is_response_cacheable(State *s, HTTPHdr *request, HTTPHdr *respons
     TxnDbg(dbg_ctl_http_trans, "response has WWW-Authenticate, response is not cacheable");
     return false;
   }
+  // RFC 9111 Section 3.5: a shared cache does not store a response to a request
+  // with Authorization, unless a response directive allows it. Use the same
+  // directives as AuthenticationNeeded(), which decides when such a response is
+  // served. A plugin that adds @WWW-Auth checks the credentials of each request.
+  if (s->txn_conf->cache_ignore_auth == 0 && request->presence(MIME_PRESENCE_AUTHORIZATION) && s->cache_control.ttl_in_cache <= 0 &&
+      !response->is_cache_control_set(HTTP_VALUE_PUBLIC.c_str()) && !response->is_cache_control_set(HTTP_VALUE_S_MAXAGE.c_str()) &&
+      !response->is_cache_control_set(HTTP_VALUE_MUST_REVALIDATE.c_str()) &&
+      !response->is_cache_control_set(HTTP_VALUE_PROXY_REVALIDATE.c_str()) && !response->field_find("@WWW-Auth"sv)) {
+    TxnDbg(dbg_ctl_http_trans, "request has Authorization and the response does not allow storing, response is not cacheable");
+    return false;
+  }
   // does server explicitly forbid storing?
   // If OS forbids storing but a ttl is set, allow caching
   if (!s->cache_info.directives.does_server_permit_storing && (s->cache_control.ttl_in_cache <= 0)) {
