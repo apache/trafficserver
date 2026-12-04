@@ -937,8 +937,8 @@ how_to_open_connection(HttpTransact::State *s)
 {
   ink_assert((s->pending_work == nullptr) || (s->current.request_to == ResolveInfo::PARENT_PROXY));
 
-  // A miss that does not defer issues its write lock here, so a deferred miss saves here the URL
-  // and key its late lock will use.
+  // A miss that does not defer issues its write lock here, so this is where a deferred miss saves
+  // the URL and key its late lock will use.
   if (s->cache_open_write_deferred) {
     save_uncacheable_memo_write_key(s);
   }
@@ -3618,10 +3618,10 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
     origin DNS hook just as that lock would. Saved once per leg, so an origin retry that passes
     through there again keeps them, as it keeps a lock taken there.
 
-    One hook still sees the two apart: with a cache open write fail action of 5 or 6, a miss that
+    One hook does see the two apart: with a cache open write fail action of 5 or 6, a miss that
     does not defer runs the cache lookup complete hook after its lock, while a deferred miss runs it
-    before this save, so a plugin that rewrites the URL or changes the key's settings in that hook
-    moves only the deferred write.
+    before this save, so a plugin that rewrites the URL or changes the ignore_query or generation
+    setting in that hook moves only the deferred write.
  */
 static void
 save_uncacheable_memo_write_key(HttpTransact::State *s)
@@ -3631,9 +3631,12 @@ save_uncacheable_memo_write_key(HttpTransact::State *s)
   }
   URL *url = uncacheable_memo_url(s);
   if (url == nullptr) {
-    // The miss checked for a URL before deferring. Should one be gone, the response is served
-    // without the late lock, since a lock under a wrong key would be worse than no store.
+    // The miss checked for a URL before deferring, so one should be here. If it is gone there is
+    // nothing to key the late lock by: a debug build stops, and a release build serves the response
+    // without storing it rather than ending the transaction.
     ink_assert(!"a deferred miss has no URL to save for its late write lock");
+    SiteThrottledWarning("[%" PRId64 "] deferred cache miss has no URL for its late write lock; serving without caching",
+                         s->state_machine->sm_id);
     s->cache_open_write_deferred = false;
     return;
   }
@@ -3648,8 +3651,9 @@ save_uncacheable_memo_write_key(HttpTransact::State *s)
 /** This leg's memo key as its miss looked it up, or as it is now for a leg that saved none: one
     that had no miss, or whose transaction turned the setting on after its miss. That key may come
     from a URL a plugin has since rewritten, which can make a later miss defer or not defer
-    wrongly. It can also differ from the key the leg's write goes under, which is taken where the
-    write lock is issued, after the origin DNS hook when a lookup follows the miss.
+    wrongly. It can also differ from the key the leg's write goes under, which is taken as the
+    request goes to the origin, after the origin DNS hook when a lookup follows the miss; see
+    save_uncacheable_memo_write_key().
  */
 static bool
 leg_memo_key(HttpTransact::State *s, CryptoHash &hash)
@@ -3959,8 +3963,8 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
     // turns out to be cacheable. Concurrent misses on this key are not collapsed.
     s->cache_open_write_deferred = true;
     s->cache_info.action         = CacheAction_t::NO_ACTION;
-    // The URL and key the late lock uses are saved in how_to_open_connection(), where a lock that
-    // did not defer would be issued. A miss with no URL to key that write by does not defer, since
+    // The URL and key the late lock uses are saved in how_to_open_connection(), where a miss that
+    // does not defer issues its lock. A miss with no URL to key that write by does not defer, since
     // the save needs one.
     TxnDbg(dbg_ctl_http_trans, "deferring the cache write until the response arrives");
   } else {

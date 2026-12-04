@@ -701,8 +701,9 @@ public:
     bool skip_ip_allow_yaml                 = false;
 
     /// True while a miss is at the origin without the cache write lock; cleared once the
-    /// response headers decide whether to take it. Once the request passes
-    /// how_to_open_connection(), uncacheable_memo_write_url and uncacheable_memo_write_hash are set.
+    /// response headers decide whether to take it. If it is still set once the request passes
+    /// how_to_open_connection(), uncacheable_memo_write_url and uncacheable_memo_write_hash are set;
+    /// a save that finds no URL clears it instead.
     bool cache_open_write_deferred = false;
 
     /// This leg's memo key, taken when its miss looked the URL up. Its answer is noted under this
@@ -719,9 +720,11 @@ public:
     /// The URL a deferred miss takes its late write lock under: the one its lock would have used had
     /// the miss not deferred. Saved where that lock would have been issued, as the request goes to
     /// the origin and so after any origin DNS hook, and kept until a redirect starts a new leg; only
-    /// a write under uncacheable_memo_late_lock uses it. The cache lookup complete hook is the one
-    /// exception, with a cache open write fail action of 5 or 6; see
-    /// save_uncacheable_memo_write_key().
+    /// a write under uncacheable_memo_late_lock uses it. In two cases it can differ from the URL a
+    /// lock that did not defer would use: with a cache open write fail action of 5 or 6, the cache
+    /// lookup complete hook runs before this save but after that lock (see
+    /// save_uncacheable_memo_write_key()), and a transform's lock for the untransformed copy,
+    /// described at uncacheable_memo_late_lock.
     URL uncacheable_memo_write_url;
 
     /// The cache key hash of uncacheable_memo_write_url, computed when it is saved. The hash also
@@ -734,7 +737,9 @@ public:
     /// kept until a redirect starts a new leg, so that every write HttpSM::do_cache_prepare_action()
     /// opens in the leg, the transform's included, uses uncacheable_memo_write_url and
     /// uncacheable_memo_write_hash. A transform that also caches the untransformed copy opens its own
-    /// lock once the response arrives; in a deferred leg that lock uses them too.
+    /// lock once the transform's response headers are ready; in a leg that issued the late lock that
+    /// lock uses them too, while in a leg that did not defer it uses the URL and key as they are
+    /// then.
     bool uncacheable_memo_late_lock = false;
 
     /// True if the response is cacheable because of negative caching configuration.
