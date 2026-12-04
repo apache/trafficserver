@@ -22,7 +22,6 @@
  */
 
 #include "iocore/net/ConnectionTracker.h"
-#include "iocore/net/Net.h"
 #include "tscore/ink_inet.h"
 #include "tsutil/Metrics.h"
 
@@ -123,7 +122,6 @@ test_config()
   static bool                            initialized = false;
 
   if (!initialized) {
-    ink_net_init(NET_SYSTEM_MODULE_PUBLIC_VERSION);
     ConnectionTracker::config_init(&global, &txn, [](const char *, RecDataT, RecData, void *) -> int { return REC_ERR_OKAY; });
     initialized = true;
   }
