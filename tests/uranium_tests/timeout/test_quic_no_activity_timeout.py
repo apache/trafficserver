@@ -200,8 +200,9 @@ def verify(result: CommandResult, *, _ats: ATS, _case: IdleTimeoutCase) -> None:
     events = read_qlog_events(wait_for_file_lines(qlog, rf'"name":"(?:{closed_pattern})".*\n', 1))
     closed = next(event for event in events if event["name"] in CONNECTION_CLOSED)
     # quiche logs the close before it marks the connection timed out, so an idle
-    # close carries no trigger. Any trigger but idle_timeout means some other close.
-    assert closed["data"].get("trigger") in (None, "idle_timeout"), closed
+    # close is logged with empty data. A close for an error, including the
+    # application error HTTP/3 closes with, carries an error code.
+    assert closed["data"] == {} or closed["data"].get("trigger") == "idle_timeout", closed
     packets = [event for event in events if event["name"] in PACKET_EVENTS and event["time"] <= closed["time"]]
     assert packets, f"no {PACKET_EVENTS} events before the close: {sorted({event['name'] for event in events})}"
     # An idle timeout closes the connection silently: neither side sent CONNECTION_CLOSE.
