@@ -26,6 +26,7 @@
 #include <tscore/ink_thread.h>
 
 #include <atomic>
+#include <iterator>
 #include <memory>
 
 using inkevent_test::AtomicFlag;
@@ -75,20 +76,14 @@ private:
   }
 };
 
+// A dedicated thread runs its start event, if it has one, and exits, so the join cannot hang. Once it
+// returns, nothing else refers to the thread or the continuation and both can be freed.
 bool
-run_and_join_dedicated_thread(std::unique_ptr<EThread> &thread, std::unique_ptr<SpawnProbeContinuation> &cont,
-                              char const *thread_name)
+run_and_join_dedicated_thread(EThread &thread, SpawnProbeContinuation const &cont, char const *thread_name)
 {
-  thread->start(thread_name, nullptr, DEFAULT_TEST_STACKSIZE);
-  bool const completed = cont->called.wait_until_set();
-  if (!completed) {
-    // Keep the thread and continuation (including its payload) alive if the handler timed out before returning.
-    static_cast<void>(cont.release());
-    static_cast<void>(thread.release());
-    return false;
-  }
-  ink_thread_join(thread->tid);
-  return true;
+  thread.start(thread_name, nullptr, DEFAULT_TEST_STACKSIZE);
+  ink_thread_join(thread.tid);
+  return cont.called.is_set();
 }
 
 } // namespace
@@ -105,7 +100,7 @@ TEST_CASE("EThread::schedule_spawn delivers a non-default event code and cookie"
   REQUIRE(scheduled->callback_event == CUSTOM_SPAWN_EVENT);
   REQUIRE(scheduled->cookie == &cont->payload);
 
-  REQUIRE(run_and_join_dedicated_thread(thread, cont, "[TEST_SPAWN_EV]"));
+  REQUIRE(run_and_join_dedicated_thread(*thread, *cont, "[TEST_SPAWN_EV]"));
 
   CHECK(cont->call_count.load(std::memory_order_acquire) == 1);
   CHECK(cont->received_event.load(std::memory_order_acquire) == CUSTOM_SPAWN_EVENT);
@@ -127,7 +122,7 @@ TEST_CASE("EThread::schedule_spawn defaults to EVENT_IMMEDIATE and null cookie",
   REQUIRE(scheduled->callback_event == EVENT_IMMEDIATE);
   REQUIRE(scheduled->cookie == nullptr);
 
-  REQUIRE(run_and_join_dedicated_thread(thread, cont, "[TEST_SPAWN_DEF]"));
+  REQUIRE(run_and_join_dedicated_thread(*thread, *cont, "[TEST_SPAWN_DEF]"));
 
   CHECK(cont->call_count.load(std::memory_order_acquire) == 1);
   CHECK(cont->received_event.load(std::memory_order_acquire) == EVENT_IMMEDIATE);
@@ -148,11 +143,7 @@ TEST_CASE("EThread::schedule_spawn replaces an earlier spawn event before start"
   REQUIRE(thread->schedule_spawn(first_cont.get(), FIRST_EVENT, &first_cont->payload) != nullptr);
   REQUIRE(thread->schedule_spawn(second_cont.get(), SECOND_EVENT, &second_cont->payload) != nullptr);
 
-  bool const completed = run_and_join_dedicated_thread(thread, second_cont, "[TEST_SPAWN_REP]");
-  if (!completed) {
-    static_cast<void>(first_cont.release());
-  }
-  REQUIRE(completed);
+  REQUIRE(run_and_join_dedicated_thread(*thread, *second_cont, "[TEST_SPAWN_REP]"));
 
   CHECK(first_cont->call_count.load(std::memory_order_acquire) == 0);
   CHECK(second_cont->call_count.load(std::memory_order_acquire) == 1);
@@ -165,18 +156,19 @@ TEST_CASE("EventProcessor::spawn_thread delivers EVENT_IMMEDIATE on the dedicate
 {
   auto cont = std::make_unique<SpawnProbeContinuation>();
 
-  Event *scheduled = eventProcessor.spawn_thread(cont.get(), "[TEST_DTHREAD_EV]", DEFAULT_TEST_STACKSIZE);
+  // spawn_thread() adds the new thread at the end of the table before starting it. The returned event is
+  // freed by that thread, so take the thread from the table instead.
+  auto const already   = std::distance(eventProcessor.active_dthreads().begin(), eventProcessor.active_dthreads().end());
+  Event     *scheduled = eventProcessor.spawn_thread(cont.get(), "[TEST_DTHREAD_EV]", DEFAULT_TEST_STACKSIZE);
   REQUIRE(scheduled != nullptr);
+  auto const dthreads = eventProcessor.active_dthreads();
+  REQUIRE(std::distance(dthreads.begin(), dthreads.end()) == already + 1);
+  EThread *spawned_thread = dthreads.begin()[already];
 
-  bool const completed = cont->called.wait_until_set();
-  if (!completed) {
-    static_cast<void>(cont.release());
-  }
-  REQUIRE(completed);
-
-  EThread *spawned_thread = cont->received_ethread.load(std::memory_order_acquire);
-  REQUIRE(spawned_thread != nullptr);
   ink_thread_join(spawned_thread->tid);
+  REQUIRE(cont->called.is_set());
+
+  CHECK(cont->received_ethread.load(std::memory_order_acquire) == spawned_thread);
 
   CHECK(cont->call_count.load(std::memory_order_acquire) == 1);
   CHECK(cont->received_event.load(std::memory_order_acquire) == EVENT_IMMEDIATE);
