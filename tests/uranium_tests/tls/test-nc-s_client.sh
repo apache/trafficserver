@@ -24,4 +24,11 @@ then
   ignore_unexpected_eof='-ignore_unexpected_eof'
 fi
 printf "This is a reply" | nc -l "$1"  > test.out &
+# Wait for nc to listen, or the tunnel's connection to it is refused. A probe
+# connection would use up nc's one accept, so look for the listening socket.
+port=$(printf ':%04X ' "$1")
+for _ in $(seq 50); do
+  grep -q "^ *[0-9]*: [0-9A-F]*${port}[0-9A-F]*:0000 0A " /proc/net/tcp /proc/net/tcp6 2>/dev/null && break
+  sleep 0.1
+done
 echo "This is a test" | openssl s_client -servername bar.com -connect "localhost:$2" -ign_eof ${ignore_unexpected_eof}
