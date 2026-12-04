@@ -35,6 +35,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -531,6 +532,137 @@ TEST_CASE("RecMessageUnmarshalNext keeps each string inside its own element", "[
     ats_free(in);
   }
 
+  std::filesystem::remove(path);
+}
+
+namespace
+{
+struct StringStat {
+  const char *name;
+  const char *value;
+  const char *default_value;
+};
+
+// The middle element's strings fill it exactly: 26 + 4 + 2 bytes with their terminators, after a header and record
+// that are already aligned. Its default value's terminator is then the last byte before the next element.
+constexpr StringStat string_stats[] = {
+  {"proxy.process.test.first",  "alpha",   "a"},
+  {"proxy.process.test.middle", "two",     "2"},
+  {"proxy.process.test.third",  "charlie", "c"},
+};
+
+RecMessage *
+marshal_string_records()
+{
+  RecMessage *msg = RecMessageAlloc(RECG_NULL);
+
+  for (auto const &stat : string_stats) {
+    RecRecord rec;
+
+    RecRecordInit(&rec);
+    rec.rec_type                = RECT_PROCESS;
+    rec.data_type               = RECD_STRING;
+    rec.name                    = stat.name;
+    rec.data.rec_string         = const_cast<char *>(stat.value);
+    rec.data_default.rec_string = const_cast<char *>(stat.default_value);
+    msg                         = RecMessageMarshal_Realloc(msg, &rec);
+  }
+  return msg;
+}
+
+// The element at index, found by following o_next from the first one.
+RecMessageEleHdr *
+nth_element(RecMessage *msg, int index)
+{
+  RecMessageEleHdr *eh = first_element(msg);
+
+  for (int i = 0; i < index; ++i) {
+    eh = reinterpret_cast<RecMessageEleHdr *>(reinterpret_cast<char *>(msg) + eh->o_next);
+  }
+  return eh;
+}
+
+// Where a string of a record that has not been read back yet starts, from the offset the writer stored.
+char *
+stored_string(RecRecord *r, const char *offset)
+{
+  return reinterpret_cast<char *>(r) + reinterpret_cast<intptr_t>(offset);
+}
+} // namespace
+
+// Every element but the last ends before the end of the message, so this is the walk that shows the bound on each
+// string is its own element's end and admits a string ending right at it.
+TEST_CASE("RecMessageUnmarshalNext restores every string of a multi-element snapshot", "[librecords][RecMessage]")
+{
+  auto              path   = snap_path("stringwalk");
+  RecMessage       *msg    = marshal_string_records();
+  RecMessageEleHdr *middle = nth_element(msg, 1);
+  RecRecord        *r      = element_record(middle);
+  char             *dflt   = stored_string(r, r->data_default.rec_string);
+
+  REQUIRE(dflt + std::strlen(dflt) + 1 == reinterpret_cast<char *>(msg) + middle->o_next);
+
+  RecMessage   *in = write_and_read(msg, path);
+  RecMessageItr itr;
+  RecRecord    *got = nullptr;
+
+  for (size_t i = 0; i < std::size(string_stats); ++i) {
+    INFO("element " << i);
+    REQUIRE((i == 0 ? RecMessageUnmarshalFirst(in, &itr, &got) : RecMessageUnmarshalNext(in, &itr, &got)) == REC_ERR_OKAY);
+    CHECK(std::string(got->name) == string_stats[i].name);
+    CHECK(std::string(got->data.rec_string) == string_stats[i].value);
+    CHECK(std::string(got->data_default.rec_string) == string_stats[i].default_value);
+  }
+
+  CHECK(itr.next == in->entries);
+  CHECK(RecMessageUnmarshalNext(in, &itr, &got) == REC_ERR_FAIL);
+  CHECK(warnings().empty());
+  ats_free(in);
+  std::filesystem::remove(path);
+}
+
+// The cases above break the first element, which RecMessageUnmarshalFirst() reads. These break the middle element,
+// which RecMessageUnmarshalNext() reads after accepting the one before it, and point its strings into the element after
+// it.
+TEST_CASE("RecMessageUnmarshalNext keeps a later element's strings inside that element", "[librecords][RecMessage]")
+{
+  auto              path      = snap_path("laterelement");
+  RecMessage       *msg       = marshal_string_records();
+  RecMessageEleHdr *middle    = nth_element(msg, 1);
+  RecRecord        *r         = element_record(middle);
+  RecRecord        *third     = element_record(nth_element(msg, 2));
+  char             *next_name = stored_string(third, third->name);
+  const char       *why       = nullptr;
+
+  SECTION("a name whose terminator is only in the next element")
+  {
+    char *name = stored_string(r, r->name);
+
+    // The middle element has no padding, so this also overwrites both string values. The first zero byte after the
+    // name is then in the third element.
+    std::memset(name, 'x', reinterpret_cast<char *>(msg) + middle->o_next - name);
+    why = "bad record name";
+  }
+  SECTION("a string value offset into the next element")
+  {
+    r->data.rec_string = reinterpret_cast<char *>(next_name - reinterpret_cast<char *>(r));
+    why                = "bad string value";
+  }
+  SECTION("a default value offset into the next element")
+  {
+    r->data_default.rec_string = reinterpret_cast<char *>(next_name - reinterpret_cast<char *>(r));
+    why                        = "bad string value";
+  }
+
+  RecMessage   *in = write_and_read(msg, path);
+  RecMessageItr itr;
+  RecRecord    *got = nullptr;
+
+  REQUIRE(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_OKAY);
+  CHECK(std::string(got->name) == string_stats[0].name);
+  CHECK(RecMessageUnmarshalNext(in, &itr, &got) == REC_ERR_FAIL);
+  CHECK_THAT(only_warning(), gives_reason(why));
+  ats_free(in);
   std::filesystem::remove(path);
 }
 
