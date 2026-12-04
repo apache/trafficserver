@@ -26,6 +26,23 @@ from tools.uranium.replay import ReplayTest
 from tools.uranium.services import ATS, CommandResult
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_cache_configuration_formats(tmp_path: Path, legacy: bool) -> None:
+    """Write both cache formats without discarding first-match YAML rules.
+
+    :param tmp_path: Temporary directory for serialized configurations.
+    :param legacy: Whether this test supplies additive cache.config rules.
+    """
+
+    ats = Mock(spec=ATS)
+    ats.replace_placeholders.side_effect = lambda value: value
+    document = {"cache": [{"match": {"dest_domain": "example.com"}, "action": {"cache": "never"}}]}
+    config = {"cache_config": ["dest_domain=example.com action=never-cache"]} if legacy else {"cache_yaml": document}
+    ATS._write_configs(ats, config, {"config": tmp_path})
+    assert yaml.safe_load((tmp_path / "cache.yaml").read_text()) == ({"cache": []} if legacy else document)
+    assert (tmp_path / "cache.config").read_text() == ("dest_domain=example.com action=never-cache\n" if legacy else "")
+
+
 @pytest.mark.parametrize("stop_after_client", [None, False, True])
 def test_origin_shutdown_precedes_metrics_when_requested(tmp_path: Path, stop_after_client: bool | None) -> None:
     """Preserve intentional origin-disconnect checks without changing default teardown.
