@@ -1,6 +1,8 @@
 # AGENTS.md
 
 This file provides guidance to coding agents working with this repository.
+The same guidance for Claude Code is in `.claude/CLAUDE.md`; keep the two in
+step.
 
 ## Project Overview
 
@@ -70,15 +72,54 @@ and working conventions. This file is optional and should stay untracked.
 ### Unit Tests (Catch2)
 Built automatically with the project. Run via ctest:
 ```bash
-ctest --test-dir build -j4
+ctest --test-dir build-dev -j4
 ```
 
 ### Running a Single Unit Test
 Unit tests are built into executables. Find the test binary and run it directly:
 ```bash
-# Unit tests are typically in build/src/<component>/
-./build/src/tscore/test_tscore
+# Unit tests are typically in build-dev/src/<component>/
+./build-dev/src/tscore/test_tscore
 ```
+
+### Writing Catch2 Unit Tests
+
+When several cases exercise the same code with different inputs, write one
+parameterized test rather than repeating near-identical checks or looping over
+an array. Give each case a struct with a description field, drive the cases
+with `GENERATE`, and `CAPTURE` the description and key inputs so a failure
+names the case that broke. Name expected outcomes with `constexpr` constants
+instead of bare `true`/`false` or magic numbers, so each row reads on its own.
+Look for existing tests that repeat checks this way when you touch them.
+
+```cpp
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+constexpr bool ALLOW_MATCHES = true;  ///< The allow rule admits the method.
+constexpr bool ALLOW_MISSES  = false; ///< The allow rule does not admit the method.
+
+struct MethodCase {
+  char const *description; ///< What the case exercises.
+  char const *method;      ///< The request method as the client spelled it.
+  bool        is_allowed;  ///< Whether an allow rule for GET admits @c method.
+};
+
+TEST_CASE("Allow rules match the listed spelling exactly", "[acl]")
+{
+  auto const test = GENERATE(values<MethodCase>({
+    {"listed spelling", "GET", ALLOW_MATCHES},
+    {"lowercase",       "get", ALLOW_MISSES },
+  }));
+  CAPTURE(test.description, test.method);
+
+  CHECK(allow_rule_matches(test.method) == test.is_allowed);
+}
+```
+
+For a table defined elsewhere, use `GENERATE_REF(from_range(cases))` from
+`<catch2/generators/catch_generators_range.hpp>`. For a few plain values,
+`GENERATE(table<...>({...}))` with structured bindings also works.
 
 ### Uranium Tests (pytest)
 
@@ -155,12 +196,12 @@ select the intended test with `-k`:
 ### Code Formatting
 Always format code before committing:
 ```bash
-cmake --build build -t format
+cmake --build build-dev -t format
 ```
 
 ### Before Commit Checklist
 - Keep scope tight and avoid unrelated file churn.
-- Run formatter: `cmake --build build -t format` (or `build-dev` when used).
+- Run formatter: `cmake --build build-dev -t format`.
 - Run targeted tests for changed areas (or explain why tests were skipped).
 - Keep commit message body wrapped to 72 characters per line.
 - Describe why the change was needed, not only what changed.
@@ -307,15 +348,26 @@ SMDebug(dbg_ctl, "Processing request for URL: %s", url);
 - This includes `.cc`, `.h`, `.py`, and other code files
 - Follow the existing license header format used in the codebase
 
+### Comments
+In general, comments should explain "why" and not "what"; no narration,
+restated signatures, review-round residue, tracker tags or agent names, and
+never previous behavior — what the code used to do and why it changed go in
+the PR and commit message. Functions and classes should state their
+responsibilities and the semantics of the variables - do not restate the type
+of the variable. For instance, "Returns a std::string" is worse than useless -
+the reader of the code can see the return type. Explain what the string is and
+means in the context of its use in the codebase, such as "Returns the parsed
+URL", for example. These comment instructions apply to the whole code base,
+including production code, tests, Python, CMake and replay YAML files.
+
 ### Code Style
 - `.editorconfig` and `.clang-format` is the source of truth for baseline formatting rules.
 - C++20 standard (nothing from C++23 or later)
 - Use RAII principles
 - Prefer smart pointers for ownership
 - Don't use templates unless needed and appropriate
-- Run `cmake --build build -t format` before committing
+- Run `cmake --build build-dev -t format` before committing
 - Source code line length: 132 characters maximum
-- Don't add comments where the code documents itself, don't comment AI interactions
 
 **C++ Formatting (Mozilla-based style):**
 - Indentation: 2 spaces for C/C++
