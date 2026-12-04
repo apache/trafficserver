@@ -36,7 +36,7 @@ if [ -r /proc/net/tcp ]; then
   nc_listening() { grep -q "^ *[0-9]*: [0-9A-F]*${port}[0-9A-F]*:0000 0A " /proc/net/tcp; }
 elif command -v netstat > /dev/null; then
   nc_listening() {
-    netstat -an -p tcp 2> /dev/null |
+    netstat -an 2> /dev/null |
       awk -v p="$nc_port" '$1 ~ /^tcp4/ && $6 == "LISTEN" && $4 ~ "[.]" p "$" { f = 1 } END { exit !f }'
   }
 else
