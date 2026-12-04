@@ -59,8 +59,8 @@ private:
 // Static so a handler that runs after a timed-out case has failed still has a counter to update.
 std::atomic<int> started{0};
 
-// Continuations whose handler had not run when a case timed out. Never freed: a start event that
-// fires late still points at its continuation, even during static destruction.
+// Continuations from a case that timed out before every handler ran. Never freed: a start event
+// that fires late still points at its continuation, even during static destruction.
 auto *const stranded = new std::vector<std::unique_ptr<StartContinuation>>;
 
 int
@@ -120,7 +120,7 @@ TEST_CASE("active_dthreads can be walked while dedicated threads spawn", "[iocor
   }
   int const ran = started.load(std::memory_order_acquire);
   if (ran < SPAWNS) {
-    // The start event of a handler that has not run yet still points at its continuation; keep them all alive.
+    // Which handlers have run is unknown, so keep every continuation.
     for (auto &cont : conts) {
       stranded->push_back(std::move(cont));
     }
