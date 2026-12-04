@@ -2060,6 +2060,9 @@ HttpSM::state_http_server_open(int event, void *data)
       _netvc->do_io_write(nullptr, 0, nullptr);
       _netvc->do_io_close();
       _netvc = nullptr;
+      free_MIOBuffer(_netvc_read_buffer);
+      _netvc_read_buffer = nullptr;
+      _netvc_reader      = nullptr;
     }
     if (t_state.cause_of_death_errno == -UNKNOWN_INTERNAL_ERROR) {
       // We set this to 0 because otherwise
