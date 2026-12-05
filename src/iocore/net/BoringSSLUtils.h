@@ -28,12 +28,13 @@ bool isClientEcdsaCapable(const SSL_CLIENT_HELLO *ssl_client_hello);
 
 /** Whether the server may be able to complete a handshake with the client using a certificate with an RSA key.
 
-    Over TLS 1.3, which the connection negotiates when the client offers it and the server allows it, the client must
-    accept an RSA-PSS signature. Before TLS 1.3, it must offer a cipher suite with RSA authentication that the connection
-    enables, with RSA key exchange or with an RSA signature it accepts. This tells an ECDSA client whose curve isn't
-    recognized, such as one that supports only P-384, apart from a client that can use RSA. It doesn't check everything
-    the library does, such as a shared ECDHE group; where it can't tell, such as with a ClientHello it can't parse, it
-    answers yes, which leaves the classification to isClientEcdsaCapable.
+    The rules depend on the version the library will negotiate with the client. Over TLS 1.3, the client must accept an
+    RSA-PSS signature. Before TLS 1.3, it must offer a cipher suite for that version with RSA authentication that the
+    connection enables; over TLS 1.2, the suite must also have RSA key exchange, or the client must accept an RSA
+    signature. This tells an ECDSA client whose curve isn't recognized, such as one that supports only P-384, apart from a
+    client that can use RSA. It doesn't check everything the library does, such as a shared ECDHE group; where it can't
+    tell, such as with a ClientHello it can't parse, it answers yes, which leaves the classification to
+    isClientEcdsaCapable.
  */
 bool isClientRsaCapable(const SSL_CLIENT_HELLO *ssl_client_hello);
 

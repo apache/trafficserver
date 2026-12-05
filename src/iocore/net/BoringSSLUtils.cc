@@ -32,6 +32,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <span>
 
 namespace BoringSSLUtils
@@ -183,37 +184,115 @@ namespace
     return false;
   }
 
-  // Whether the connection will negotiate TLS 1.3 with the client: the client offers it, and the server allows it. With a
-  // supported_versions extension, the library ignores the ClientHello's legacy version (RFC 8446 section 4.2.1).
-  bool
-  negotiates_tls13(const SSL_CLIENT_HELLO *ssl_client_hello)
+  struct ProtocolVersion {
+    uint16_t version;
+    uint32_t disabled_by; ///< The SSL_OP_NO_* option that disables the version.
+  };
+
+  // The protocol versions, from the lowest.
+  constexpr ProtocolVersion PROTOCOL_VERSIONS[] = {
+    {TLS1_VERSION,   SSL_OP_NO_TLSv1  },
+    {TLS1_1_VERSION, SSL_OP_NO_TLSv1_1},
+    {TLS1_2_VERSION, SSL_OP_NO_TLSv1_2},
+    {TLS1_3_VERSION, SSL_OP_NO_TLSv1_3},
+  };
+
+  // The version the library will negotiate with the client, the way it does once the certificate is chosen: the highest
+  // version that the server enables and the client offers. Returns 0 where the handshake fails instead: they have no
+  // version in common, or the client's supported_versions can't be parsed. QUIC's requirement of TLS 1.3 needs no step of
+  // its own: a QUIC client offers only TLS 1.3 (RFC 9001 section 4.2), and the range here holds it wherever the library's
+  // does, as quiche makes TLS 1.3 the minimum and the sni.yaml settings that lower it also clear the SSL_OP_NO_* options.
+  uint16_t
+  negotiated_version(const SSL_CLIENT_HELLO *ssl_client_hello)
   {
+    const SSL *ssl         = ssl_client_hello->ssl;
+    uint16_t   min_version = SSL_get_min_proto_version(ssl);
+    uint16_t   max_version = SSL_get_max_proto_version(ssl);
+    uint32_t   options     = SSL_get_options(ssl);
+    bool       any_enabled = false;
+
+    // The SSL_OP_NO_* options narrow the range to its lowest run of enabled versions.
+    for (size_t i = 0; i < std::size(PROTOCOL_VERSIONS); ++i) {
+      auto const [version, disabled_by] = PROTOCOL_VERSIONS[i];
+
+      if (version < min_version) {
+        continue;
+      }
+      if (version > max_version) {
+        break;
+      }
+      if (!(options & disabled_by)) {
+        if (!any_enabled) {
+          any_enabled = true;
+          min_version = version;
+        }
+      } else if (any_enabled) {
+        max_version = PROTOCOL_VERSIONS[i - 1].version;
+        break;
+      }
+    }
+    if (!any_enabled) {
+      return 0;
+    }
+
     const uint8_t *data;
     size_t         len;
-    CBS            extension, versions;
-    uint16_t       version;
-    bool           offered = false;
+    CBS            versions{};
+    bool const     listed = SSL_early_callback_ctx_extension_get(ssl_client_hello, TLSEXT_TYPE_supported_versions, &data, &len);
 
-    if (!SSL_early_callback_ctx_extension_get(ssl_client_hello, TLSEXT_TYPE_supported_versions, &data, &len)) {
-      return false;
-    }
-    CBS_init(&extension, data, len);
-    if (!CBS_get_u8_length_prefixed(&extension, &versions)) {
-      return false;
-    }
-    while (!offered && CBS_get_u16(&versions, &version)) {
-      offered = version == TLS1_3_VERSION;
+    if (listed) {
+      CBS extension;
+
+      CBS_init(&extension, data, len);
+      if (!CBS_get_u8_length_prefixed(&extension, &versions) || CBS_len(&extension) != 0) {
+        return 0;
+      }
     }
 
-    const SSL *ssl = ssl_client_hello->ssl;
+    for (auto it = std::rbegin(PROTOCOL_VERSIONS); it != std::rend(PROTOCOL_VERSIONS); ++it) {
+      uint16_t const version = it->version;
 
-    return offered && SSL_get_max_proto_version(ssl) >= TLS1_3_VERSION && !(SSL_get_options(ssl) & SSL_OP_NO_TLSv1_3);
+      if (version < min_version || version > max_version) {
+        continue;
+      }
+      // Without supported_versions, the client offers every version up to the one its ClientHello names, and at most TLS
+      // 1.2.
+      if (!listed) {
+        if (version <= std::min<uint16_t>(ssl_client_hello->version, TLS1_2_VERSION)) {
+          return version;
+        }
+        continue;
+      }
+
+      CBS rest = versions;
+
+      // The library looks for each version in turn, and fails the handshake if it reaches a stray byte at the end of the
+      // list first.
+      while (CBS_len(&rest) > 0) {
+        uint16_t offer;
+
+        if (!CBS_get_u16(&rest, &offer)) {
+          return 0;
+        }
+        if (offer == version) {
+          return version;
+        }
+      }
+    }
+    return 0;
   }
 } // namespace
 
 bool
 isClientRsaCapable(const SSL_CLIENT_HELLO *ssl_client_hello)
 {
+  uint16_t const version = negotiated_version(ssl_client_hello);
+
+  // Where no version can be negotiated, the handshake fails whatever certificate is chosen.
+  if (version == 0) {
+    return true;
+  }
+
   const uint8_t *data;
   size_t         len;
   bool           listed = false;
@@ -223,9 +302,12 @@ isClientRsaCapable(const SSL_CLIENT_HELLO *ssl_client_hello)
     CBS extension;
 
     CBS_init(&extension, data, len);
-    // Answering yes for a list that can't be parsed leaves the classification to isClientEcdsaCapable.
-    if (!CBS_get_u16_length_prefixed(&extension, &signature_algorithms) || CBS_len(&extension) != 0 ||
-        CBS_len(&signature_algorithms) % 2 != 0) {
+    // The library fails the handshake on a list it can't parse; answering yes leaves the classification to
+    // isClientEcdsaCapable. Before TLS 1.2, it checks only the list's length.
+    if (!CBS_get_u16_length_prefixed(&extension, &signature_algorithms) || CBS_len(&extension) != 0) {
+      return true;
+    }
+    if (version >= TLS1_2_VERSION && (CBS_len(&signature_algorithms) == 0 || CBS_len(&signature_algorithms) % 2 != 0)) {
       return true;
     }
     listed = true;
@@ -233,14 +315,15 @@ isClientRsaCapable(const SSL_CLIENT_HELLO *ssl_client_hello)
 
   // Over TLS 1.3, the cipher suite doesn't name the key, and the server signs its handshake with an RSA key only by
   // RSA-PSS. Answering yes for a client without signature_algorithms leaves the classification to isClientEcdsaCapable.
-  if (negotiates_tls13(ssl_client_hello)) {
+  if (version >= TLS1_3_VERSION) {
     return !listed || lists_any(signature_algorithms, TLS13_RSA_SCHEMES);
   }
 
   // Before TLS 1.3, an RSA key needs a cipher suite with RSA authentication: one with RSA key exchange, where the server
-  // signs nothing, or one whose key exchange the server signs with an RSA scheme the client accepts. A client that sends
-  // no signature_algorithms accepts RSA with SHA-1 for RSA suites (RFC 5246 section 7.4.1.4.1).
-  bool const signature_ok = !listed || lists_any(signature_algorithms, TLS12_RSA_SCHEMES);
+  // signs nothing, or one whose key exchange the server signs. Over TLS 1.2 the signature needs an RSA scheme the client
+  // accepts; a client that sends no signature_algorithms accepts RSA with SHA-1 (RFC 5246 section 7.4.1.4.1). Before TLS
+  // 1.2, the scheme is fixed, whatever the client lists.
+  bool const signature_ok = version < TLS1_2_VERSION || !listed || lists_any(signature_algorithms, TLS12_RSA_SCHEMES);
   CBS        cipher_suites;
 
   CBS_init(&cipher_suites, ssl_client_hello->cipher_suites, ssl_client_hello->cipher_suites_len);
@@ -253,8 +336,8 @@ isClientRsaCapable(const SSL_CLIENT_HELLO *ssl_client_hello)
 
     const SSL_CIPHER *cipher = SSL_get_cipher_by_value(cipher_id);
 
-    if (cipher == nullptr || SSL_CIPHER_get_min_version(cipher) > ssl_client_hello->version ||
-        SSL_CIPHER_get_auth_nid(cipher) != NID_auth_rsa || !is_enabled(ssl_client_hello->ssl, cipher)) {
+    if (cipher == nullptr || SSL_CIPHER_get_min_version(cipher) > version || SSL_CIPHER_get_auth_nid(cipher) != NID_auth_rsa ||
+        !is_enabled(ssl_client_hello->ssl, cipher)) {
       continue;
     }
     if (SSL_CIPHER_get_kx_nid(cipher) == NID_kx_rsa || signature_ok) {

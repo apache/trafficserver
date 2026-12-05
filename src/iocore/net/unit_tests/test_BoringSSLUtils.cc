@@ -37,6 +37,7 @@ namespace
 {
 // Cipher suite values (RFC 5288, RFC 5289, RFC 4492, RFC 8446).
 constexpr uint16_t ECDHE_ECDSA_AES128_GCM = 0xc02b;
+constexpr uint16_t ECDHE_ECDSA_AES128_SHA = 0xc009;
 constexpr uint16_t ECDHE_RSA_AES128_GCM   = 0xc02f;
 constexpr uint16_t ECDHE_RSA_AES128_SHA   = 0xc013;
 constexpr uint16_t RSA_AES128_GCM         = 0x009c;
@@ -47,6 +48,9 @@ constexpr uint16_t GREASE = 0x0a0a;
 // Lists of suites the server enables, with and without RSA key exchange.
 constexpr char WITH_RSA_KEY_EXCHANGE[]    = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:AES128-GCM-SHA256";
 constexpr char WITHOUT_RSA_KEY_EXCHANGE[] = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256";
+// A list of suites for TLS 1.2 and for earlier versions.
+constexpr char ALL_VERSIONS[] =
+  "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA";
 
 struct SslCtxDeleter {
   void
@@ -135,8 +139,9 @@ struct ClientHello {
 struct Server {
   const char *context_ciphers    = WITH_RSA_KEY_EXCHANGE;
   const char *connection_ciphers = nullptr; ///< The connection's own list, as sni.yaml sets it, if any.
+  uint16_t    min_version        = 0;       ///< The connection's minimum version; 0 for the library's.
   uint16_t    max_version        = 0;       ///< The connection's maximum version; 0 for the library's.
-  bool        no_tls13           = false;   ///< Whether SSL_OP_NO_TLSv1_3 is set.
+  uint32_t    options            = 0;       ///< SSL_OP_NO_* options that disable versions.
 };
 
 // Whether the server can use an RSA certificate with the client, as isClientRsaCapable tells.
@@ -155,12 +160,13 @@ rsa_capable(ClientHello const &hello, Server const &server = {})
   if (server.connection_ciphers != nullptr) {
     REQUIRE(SSL_set_strict_cipher_list(ssl.get(), server.connection_ciphers) == 1);
   }
+  if (server.min_version != 0) {
+    REQUIRE(SSL_set_min_proto_version(ssl.get(), server.min_version) == 1);
+  }
   if (server.max_version != 0) {
     REQUIRE(SSL_set_max_proto_version(ssl.get(), server.max_version) == 1);
   }
-  if (server.no_tls13) {
-    SSL_set_options(ssl.get(), SSL_OP_NO_TLSv1_3);
-  }
+  SSL_set_options(ssl.get(), server.options);
   for (uint16_t suite : hello.cipher_suites) {
     put_u16(cipher_suites, suite);
   }
@@ -230,8 +236,35 @@ TEST_CASE("A suite newer than the client's version doesn't count", "[ssl][boring
   // The AES-GCM suites need TLS 1.2; the CBC suite works with TLS 1.0.
   gcm.version = TLS1_VERSION;
   cbc.version = TLS1_VERSION;
-  CHECK_FALSE(rsa_capable(gcm, {.context_ciphers = "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA"}));
-  CHECK(rsa_capable(cbc, {.context_ciphers = "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA"}));
+  CHECK_FALSE(rsa_capable(gcm, {.context_ciphers = ALL_VERSIONS, .min_version = TLS1_VERSION}));
+  CHECK(rsa_capable(cbc, {.context_ciphers = ALL_VERSIONS, .min_version = TLS1_VERSION}));
+}
+
+TEST_CASE("A suite newer than the version the server allows doesn't count", "[ssl][boringssl]")
+{
+  ClientHello hello{ECDHE_RSA_AES128_GCM, ECDHE_ECDSA_AES128_SHA};
+
+  hello.schemes({SSL_SIGN_ECDSA_SECP384R1_SHA384, SSL_SIGN_RSA_PKCS1_SHA256});
+  CHECK(rsa_capable(hello, {.context_ciphers = ALL_VERSIONS, .min_version = TLS1_VERSION}));
+  CHECK_FALSE(rsa_capable(hello, {.context_ciphers = ALL_VERSIONS, .min_version = TLS1_VERSION, .max_version = TLS1_1_VERSION}));
+}
+
+TEST_CASE("Before TLS 1.2, a client that offers ECDHE with RSA can use RSA, whatever schemes it lists", "[ssl][boringssl]")
+{
+  ClientHello hello{ECDHE_RSA_AES128_SHA};
+
+  hello.schemes({SSL_SIGN_ECDSA_SECP384R1_SHA384});
+  CHECK_FALSE(rsa_capable(hello, {.context_ciphers = ALL_VERSIONS, .min_version = TLS1_VERSION}));
+  CHECK(rsa_capable(hello, {.context_ciphers = ALL_VERSIONS, .min_version = TLS1_VERSION, .max_version = TLS1_1_VERSION}));
+}
+
+TEST_CASE("With supported_versions, the ClientHello's legacy version doesn't limit the suites", "[ssl][boringssl]")
+{
+  ClientHello hello{ECDHE_RSA_AES128_GCM};
+
+  hello.version = TLS1_1_VERSION;
+  hello.offers({TLS1_2_VERSION}).schemes({SSL_SIGN_RSA_PKCS1_SHA256});
+  CHECK(rsa_capable(hello));
 }
 
 TEST_CASE("Over TLS 1.3, a client can use RSA only if it accepts RSA-PSS, whatever TLS 1.2 suites it offers", "[ssl][boringssl]")
@@ -263,8 +296,62 @@ TEST_CASE("The TLS 1.2 rules apply when the connection won't negotiate TLS 1.3",
   offers_tls12.offers({TLS1_2_VERSION}).schemes({SSL_SIGN_ECDSA_SECP384R1_SHA384, SSL_SIGN_RSA_PKCS1_SHA256});
   CHECK_FALSE(rsa_capable(offers_tls13));
   CHECK(rsa_capable(offers_tls13, {.max_version = TLS1_2_VERSION}));
-  CHECK(rsa_capable(offers_tls13, {.no_tls13 = true}));
+  CHECK(rsa_capable(offers_tls13, {.options = SSL_OP_NO_TLSv1_3}));
   CHECK(rsa_capable(offers_tls12));
+}
+
+TEST_CASE("A version the server disables ends the range of versions it allows", "[ssl][boringssl]")
+{
+  ClientHello hello{TLS13_AES_128_GCM, ECDHE_RSA_AES128_SHA};
+
+  hello.offers({TLS1_3_VERSION, TLS1_2_VERSION, TLS1_1_VERSION}).schemes({SSL_SIGN_RSA_PKCS1_SHA256});
+  CHECK_FALSE(rsa_capable(hello, {.context_ciphers = ALL_VERSIONS, .min_version = TLS1_1_VERSION}));
+  // TLS 1.1 is the only version left, as TLS 1.3 is above the disabled TLS 1.2.
+  CHECK(rsa_capable(hello, {.context_ciphers = ALL_VERSIONS, .min_version = TLS1_1_VERSION, .options = SSL_OP_NO_TLSv1_2}));
+}
+
+TEST_CASE("A client with no version in common with the server counts as able to use RSA, as it fails the handshake anyway",
+          "[ssl][boringssl]")
+{
+  ClientHello legacy{ECDHE_ECDSA_AES128_SHA};
+  ClientHello listed{ECDHE_ECDSA_AES128_SHA};
+
+  legacy.version = TLS1_VERSION;
+  listed.offers({TLS1_1_VERSION});
+  CHECK(rsa_capable(legacy, {.context_ciphers = ALL_VERSIONS, .min_version = TLS1_2_VERSION}));
+  CHECK(rsa_capable(listed, {.context_ciphers = ALL_VERSIONS, .min_version = TLS1_2_VERSION}));
+  // The server's minimum version is disabled, so its range starts above TLS 1.0.
+  CHECK(rsa_capable(legacy, {.context_ciphers = ALL_VERSIONS, .min_version = TLS1_VERSION, .options = SSL_OP_NO_TLSv1}));
+  // Every version is disabled.
+  CHECK(rsa_capable(
+    ClientHello{ECDHE_ECDSA_AES128_SHA},
+    {.context_ciphers = ALL_VERSIONS, .min_version = TLS1_2_VERSION, .options = SSL_OP_NO_TLSv1_2 | SSL_OP_NO_TLSv1_3}));
+}
+
+TEST_CASE("Without supported_versions, a client offers at most TLS 1.2, whatever version its ClientHello names", "[ssl][boringssl]")
+{
+  ClientHello hello{ECDHE_RSA_AES128_GCM};
+
+  // Over TLS 1.3, the client couldn't use RSA without RSA-PSS.
+  hello.version = TLS1_3_VERSION;
+  hello.schemes({SSL_SIGN_RSA_PKCS1_SHA256});
+  CHECK(rsa_capable(hello));
+}
+
+TEST_CASE("A stray byte at the end of supported_versions fails the handshake only if it comes before the version",
+          "[ssl][boringssl]")
+{
+  ClientHello tls13{TLS13_AES_128_GCM};
+  ClientHello tls12{TLS13_AES_128_GCM};
+
+  // Each list holds a version and a stray byte. TLS 1.3 is found before the stray byte; looking for it in the second list
+  // reaches the stray byte first.
+  put_extension(tls13.extensions, TLSEXT_TYPE_supported_versions, {3, 0x03, 0x04, 0x05});
+  put_extension(tls12.extensions, TLSEXT_TYPE_supported_versions, {3, 0x03, 0x03, 0x05});
+  tls13.schemes({SSL_SIGN_ECDSA_SECP384R1_SHA384});
+  tls12.schemes({SSL_SIGN_ECDSA_SECP384R1_SHA384});
+  CHECK_FALSE(rsa_capable(tls13));
+  CHECK(rsa_capable(tls12));
 }
 
 TEST_CASE("A TLS 1.3 client without signature_algorithms counts as able to use RSA, as it fails the handshake anyway",
@@ -278,10 +365,13 @@ TEST_CASE("A TLS 1.3 client without signature_algorithms counts as able to use R
 
 TEST_CASE("A client whose signature_algorithms can't be parsed counts as able to use RSA", "[ssl][boringssl]")
 {
+  std::vector<uint8_t> empty;
   std::vector<uint8_t> short_list;
   std::vector<uint8_t> odd_length;
   std::vector<uint8_t> trailing = signature_algorithms({SSL_SIGN_ECDSA_SECP384R1_SHA384});
 
+  // The list holds no scheme.
+  put_u16(empty, 0);
   // The list claims four bytes but holds two.
   put_u16(short_list, 4);
   put_u16(short_list, SSL_SIGN_ECDSA_SECP384R1_SHA384);
@@ -292,11 +382,42 @@ TEST_CASE("A client whose signature_algorithms can't be parsed counts as able to
   // A byte follows the list.
   trailing.push_back(0x00);
 
-  for (auto const &body : {short_list, odd_length, trailing}) {
+  for (auto const &body : {empty, short_list, odd_length, trailing}) {
     ClientHello hello{ECDHE_ECDSA_AES128_GCM};
 
     put_extension(hello.extensions, TLSEXT_TYPE_signature_algorithms, body);
     CHECK(rsa_capable(hello));
   }
+}
+
+TEST_CASE("A byte after the supported_versions list fails the handshake", "[ssl][boringssl]")
+{
+  ClientHello hello{TLS13_AES_128_GCM};
+
+  put_extension(hello.extensions, TLSEXT_TYPE_supported_versions, {2, 0x03, 0x04, 0x00});
+  hello.schemes({SSL_SIGN_ECDSA_SECP384R1_SHA384});
+  CHECK(rsa_capable(hello));
+}
+
+TEST_CASE("Before TLS 1.2, only the length of signature_algorithms has to be right", "[ssl][boringssl]")
+{
+  std::vector<uint8_t> odd_length;
+  std::vector<uint8_t> trailing = signature_algorithms({SSL_SIGN_ECDSA_SECP384R1_SHA384});
+
+  // The list holds three bytes, not a whole number of schemes.
+  put_u16(odd_length, 3);
+  put_u16(odd_length, SSL_SIGN_ECDSA_SECP384R1_SHA384);
+  odd_length.push_back(0x05);
+  // A byte follows the list.
+  trailing.push_back(0x00);
+
+  ClientHello odd{ECDHE_ECDSA_AES128_SHA};
+  ClientHello misframed{ECDHE_ECDSA_AES128_SHA};
+  Server      tls11{.context_ciphers = ALL_VERSIONS, .min_version = TLS1_VERSION, .max_version = TLS1_1_VERSION};
+
+  put_extension(odd.extensions, TLSEXT_TYPE_signature_algorithms, odd_length);
+  put_extension(misframed.extensions, TLSEXT_TYPE_signature_algorithms, trailing);
+  CHECK_FALSE(rsa_capable(odd, tls11));
+  CHECK(rsa_capable(misframed, tls11));
 }
 #endif
