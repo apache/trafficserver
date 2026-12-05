@@ -261,7 +261,7 @@ indentation). It is written to a temporary file named after the plugin
 (e.g. ``<config_dir>/.header_rewrite_inline_1.conf``). Temporary files
 from a previous run are removed automatically at startup.
 ``traffic_server -C verify_config`` writes these files to a new directory
-under ``$TMPDIR`` (or :file:`/tmp`) instead, so a check does not change the
+under ``$TMPDIR`` (or ``/tmp``) instead, so a check does not change the
 files that a running |TS| and its plugins use. The directory is removed once
 plugin loading is done. A plugin that stops the check with a fatal error
 leaves it behind, with mode 0700.
