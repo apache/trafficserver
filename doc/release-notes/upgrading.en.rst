@@ -468,6 +468,20 @@ The plugin creates metrics of its own, such as
 ``plugin.stats_over_http.requests`` and ``plugin.stats_over_http.renders``, so
 its output has more metrics than before, in each format.
 
+* :ref:`admin-plugins-header-rewrite` - Malformed global configurations in
+  :file:`plugin.config` now call ``TSFatal`` and stop |TS| startup instead of
+  logging an error and continuing with partial rules, and malformed
+  configurations in :file:`remap.config` now reject instance initialization
+  (``TS_ERROR``) so :file:`remap.config` load or reload fails. Rejected rules
+  include syntax errors, conditions without operators, and unknown, duplicate,
+  stray, or unclosed modifiers. Validate existing rules before upgrading.
+* :ref:`admin-plugins-regex-remap` - Malformed configurations in
+  :file:`remap.config` (invalid plugin options, missing regex or substitution
+  patterns, regex compilation failures, or unknown/malformed ``@`` rule options)
+  now fail instance initialization (``TS_ERROR``) instead of logging an error and
+  skipping invalid lines, causing :file:`remap.config` load or reload to fail.
+  Validate existing rules before upgrading.
+
 ClientHello Extension Types
 ---------------------------
 

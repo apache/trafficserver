@@ -473,6 +473,54 @@ test_parsing()
     END_TEST();
   }
 
+  { /* duplicate modifier */
+    ParserTest p("cond %{CLIENT-HEADER:foo} =bar [AND,AND]");
+
+    CHECK_EQ(p.parse_succeeded, false);
+
+    END_TEST();
+  }
+
+  { /* duplicate modifier on hook declaration */
+    ParserTest p("cond %{READ_RESPONSE_HDR_HOOK} [AND,AND]");
+
+    CHECK_EQ(p.parse_succeeded, false);
+
+    END_TEST();
+  }
+
+  { /* documented single modifier on hook declaration */
+    ParserTest p("cond %{READ_RESPONSE_HDR_HOOK} [AND]");
+
+    CHECK_EQ(p.parse_succeeded, true);
+
+    END_TEST();
+  }
+
+  { /* unclosed modifier list on condition */
+    ParserTest p("cond %{CLIENT-HEADER:foo} =bar [AND");
+
+    CHECK_EQ(p.parse_succeeded, false);
+
+    END_TEST();
+  }
+
+  { /* unclosed modifier list on operator */
+    ParserTest p("set-header X-Foo bar [L");
+
+    CHECK_EQ(p.parse_succeeded, false);
+
+    END_TEST();
+  }
+
+  { /* valid modifier list */
+    ParserTest p("cond %{CLIENT-HEADER:foo} =bar [AND,NOT]");
+
+    CHECK_EQ(p.parse_succeeded, true);
+
+    END_TEST();
+  }
+
   return errors;
 }
 
