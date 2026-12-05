@@ -2830,6 +2830,9 @@ HttpSM::state_cache_open_read(int event, void *data)
           -cache_sm.get_last_error());
 
     SMDbg(dbg_ctl_http, "open read failed.");
+    if (cache_sm.get_last_error() == -ECACHE_ALT_MISS) {
+      cache_lookup_alt_miss = true;
+    }
     // A path that carries its own ";params" segment already hashes to the 9.2
     // key, so a compatibility lookup would just repeat the lookup that missed.
     if (cache_sm.get_last_error() != -ECACHE_DOC_BUSY && t_state.http_config_param->cache_try_compat_key_read &&
@@ -5485,6 +5488,7 @@ HttpSM::do_cache_lookup_and_read()
     ATS_PROBE1(milestone_cache_open_read_begin, sm_id);
     milestones[TS_MILESTONE_CACHE_OPEN_READ_BEGIN] = ink_get_hrtime();
     t_state.cache_info.lookup_count++;
+    cache_lookup_alt_miss = false;
   }
   t_state.cache_lookup_result = HttpTransact::CacheLookupResult_t::NONE;
   URL *c_url                  = cache_lookup_url();
@@ -5519,7 +5523,13 @@ HttpSM::do_cache_delete_all_alts()
 {
   // Do not delete a non-existent object.
   ink_assert(t_state.cache_info.object_read);
+  do_cache_remove_url();
+}
 
+// Remove every stored response for the URL that was looked up.
+void
+HttpSM::do_cache_remove_url()
+{
   // Address the object that was looked up. A redirect follow can look up a
   // different URL than cache_info.lookup_url, which is set once and does not
   // track the redirect when the pristine host header is maintained.
@@ -7101,6 +7111,16 @@ HttpSM::perform_transform_cache_write_action()
   }
 }
 
+// RFC 9111 Section 4.4: a non-error response to an unsafe request invalidates
+// the target URI, and with it each stored response for that URI.
+bool
+HttpSM::does_response_invalidate_url()
+{
+  HTTPHdr *response = &t_state.hdr_info.server_response;
+  return !HttpTransactHeaders::is_method_safe(t_state.method) && response->valid() &&
+         !HttpTransactHeaders::is_status_an_error_response(response->status_get());
+}
+
 // void HttpSM::perform_cache_write_action()
 //
 //   Called to do cache write, delete and updates based
@@ -7116,8 +7136,12 @@ HttpSM::perform_cache_write_action()
   case HttpTransact::CacheAction_t::NO_ACTION:
 
   {
-    // Nothing to do
     cache_sm.end_both();
+    // No stored response matched the request, but the cache has other
+    // responses for the URL. An unsafe request invalidates them too.
+    if (cache_lookup_alt_miss && does_response_invalidate_url()) {
+      do_cache_remove_url();
+    }
     break;
   }
 
@@ -7127,6 +7151,14 @@ HttpSM::perform_cache_write_action()
   }
 
   case HttpTransact::CacheAction_t::DELETE: {
+    if (does_response_invalidate_url()) {
+      // Remove all the stored responses, not only the one that matched.
+      cache_sm.abort_write();
+      cache_sm.close_read();
+      do_cache_delete_all_alts();
+      t_state.cache_info.write_lock_state = HttpTransact::CacheWriteLock_t::INIT;
+      break;
+    }
     // Write close deletes the old alternate
     cache_sm.close_write();
     // That reached only one of the two keys the object can live under while
