@@ -37,6 +37,12 @@ CLIENT_OPTIONS = {
         "tls1_2": "-sigalgs ecdsa_secp384r1_sha384 -groups P-384 -cipher ECDHE-ECDSA-AES128-GCM-SHA256",
         "tls1_3": "-sigalgs ecdsa_secp384r1_sha384",
     },
+    # A P-384-only client that lists RSA schemes to verify RSA-signed certificates, but can't be served an RSA one: over
+    # TLS 1.2 it offers only ECDSA suites, and over TLS 1.3 it lists no RSA-PSS scheme.
+    "ecdsa_p384_lists_rsa": {
+        "tls1_2": "-groups P-384 -cipher ECDHE-ECDSA-AES128-GCM-SHA256",
+        "tls1_3": "-groups P-384 -sigalgs ecdsa_secp384r1_sha384:rsa_pkcs1_sha256:rsa_pkcs1_sha384",
+    },
     "rsa": {
         "tls1_2": "-sigalgs rsa_pss_rsae_sha256 -cipher ECDHE-RSA-AES128-GCM-SHA256",
         "tls1_3": "-sigalgs rsa_pss_rsae_sha256",
@@ -45,10 +51,11 @@ CLIENT_OPTIONS = {
 }
 
 
-def generate_p384_certificate(ats_factory: ATSFactory) -> Path:
+def generate_p384_certificate(ats_factory: ATSFactory, common_name: str = "p384.example.com") -> Path:
     """Generate a self-signed P-384 certificate, with its key beside it, in the test's sandbox.
 
     :param ats_factory: Factory whose sandbox holds the generated files.
+    :param common_name: The name the certificate is for.
     """
 
     certificate = ats_factory.run_directory / "p384.pem"
@@ -68,7 +75,7 @@ def generate_p384_certificate(ats_factory: ATSFactory) -> Path:
             "-out",
             str(certificate),
             "-subj",
-            "/CN=p384.example.com",
+            f"/CN={common_name}",
             "-days",
             "1",
         ],
@@ -124,18 +131,19 @@ def certificate_prefix(certificate: Path) -> str:
     return content[: content.index("END CERTIFICATE-----")]
 
 
-def assert_served(ats: ATS, version: str, client: str, certificate: Path) -> None:
-    """Require that a client without SNI completes a handshake and receives @a certificate.
+def assert_served(ats: ATS, version: str, client: str, certificate: Path, servername: str | None = None) -> None:
+    """Require that a client completes a handshake and receives @a certificate.
 
     :param ats: The running Traffic Server.
     :param version: s_client protocol option, without the leading dash.
     :param client: Key in CLIENT_OPTIONS naming the key types the client accepts.
     :param certificate: Certificate file the client must receive.
+    :param servername: The server name the client asks for, if any; without one, the address selects the certificate.
     """
 
+    sni = f"-servername {servername}" if servername is not None else "-noservername"
     result = ats.run_shell(
-        f"openssl s_client -connect 127.0.0.1:{ats.https_port} -{version} -noservername "
-        f"{CLIENT_OPTIONS[client][version]} </dev/null"
+        f"openssl s_client -connect 127.0.0.1:{ats.https_port} -{version} {sni} {CLIENT_OPTIONS[client][version]} </dev/null"
     )
     label = f"{version} {client} client"
     assert result.returncode == 0, f"{label}: {result.output}"
@@ -186,9 +194,8 @@ def test_rsa_address_line_serves_ec_capable_client(ats_factory: ATSFactory, vers
 @pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
 def test_ec_address_line_serves_p384_client(ats_factory: ATSFactory, version: str) -> None:
     """A client that supports only P-384 gets the P-384 certificate of an EC-only address line, not
-    the catch-all line, although on BoringSSL builds Traffic Server does not recognize it as able to
-    use EC. This also holds without key-type-aware lookup; it guards against a lookup that leaves the
-    address.
+    the catch-all line. This also holds without key-type-aware lookup; it guards against a lookup that
+    leaves the address.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param version: s_client protocol option, without the leading dash.
@@ -213,3 +220,41 @@ def test_ec_port_line_serves_p384_client(ats_factory: ATSFactory, version: str) 
     p384 = generate_p384_certificate(ats_factory)
     ats = start_ats(ats_factory, [("127.0.0.1:{port}", (p384,)), ("127.0.0.1", (FOO_RSA,))])
     assert_served(ats, version, "ecdsa_p384", p384)
+
+
+@pytest.mark.parametrize("line", ("127.0.0.1", "127.0.0.1:{port}"))
+@pytest.mark.parametrize("client", ("ecdsa_p384", "ecdsa_p384_lists_rsa", "rsa"))
+@pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
+def test_dual_rsa_p384_line_serves_each_key_type(ats_factory: ATSFactory, version: str, client: str, line: str) -> None:
+    """On a line with an RSA and a P-384 certificate, a client that supports only P-384 gets the P-384
+    certificate, whether or not it lists RSA schemes, and an RSA-only client the RSA one. On BoringSSL
+    builds Traffic Server recognizes only P-256 EC support, so it tells the P-384 client from one that
+    can use RSA by the suites and schemes it offers.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param version: s_client protocol option, without the leading dash.
+    :param client: Key in CLIENT_OPTIONS.
+    :param line: dest_ip of the line, where "{port}" stands for the TLS port.
+    """
+
+    p384 = generate_p384_certificate(ats_factory)
+    ats = start_ats(ats_factory, [(line, (p384, FOO_RSA))])
+    assert_served(ats, version, client, FOO_RSA if client == "rsa" else p384)
+
+
+@pytest.mark.parametrize("client", ("ecdsa_p384", "ecdsa_p384_lists_rsa", "rsa"))
+@pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
+def test_dual_rsa_p384_name_serves_each_key_type(ats_factory: ATSFactory, version: str, client: str) -> None:
+    """With SNI for a name that both an RSA and a P-384 certificate of a line have, a client that
+    supports only P-384 gets the P-384 certificate and an RSA-only client the RSA one. The server name
+    lookup takes the classification of the client that the address lookup does. The line is for an
+    address the client doesn't connect to, so only the name selects it.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param version: s_client protocol option, without the leading dash.
+    :param client: Key in CLIENT_OPTIONS.
+    """
+
+    p384 = generate_p384_certificate(ats_factory, "foo.com")
+    ats = start_ats(ats_factory, [("127.0.0.2", (p384, FOO_RSA))])
+    assert_served(ats, version, client, FOO_RSA if client == "rsa" else p384, "foo.com")

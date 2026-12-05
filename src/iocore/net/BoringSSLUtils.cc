@@ -25,6 +25,15 @@
 #include "BoringSSLUtils.h"
 
 #ifdef OPENSSL_IS_BORINGSSL
+#include <openssl/bytestring.h>
+#include <openssl/nid.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
 namespace BoringSSLUtils
 {
 bool
@@ -128,6 +137,127 @@ isClientEcdsaCapable(const SSL_CLIENT_HELLO *ssl_client_hello)
 
     SSL_CTX *ctx = SSL_get_SSL_CTX(ssl_client_hello->ssl);
     if (isCipherEnabled(ctx, cipher_id, client_version)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+namespace
+{
+  // RSA signature schemes that a TLS 1.3 server can sign its handshake with using an rsaEncryption key (RFC 8446 section
+  // 4.2.3).
+  constexpr std::array<uint16_t, 3> TLS13_RSA_SCHEMES{SSL_SIGN_RSA_PSS_RSAE_SHA256, SSL_SIGN_RSA_PSS_RSAE_SHA384,
+                                                      SSL_SIGN_RSA_PSS_RSAE_SHA512};
+
+  // RSA signature schemes that a TLS 1.2 server can sign its key exchange with.
+  constexpr std::array<uint16_t, 7> TLS12_RSA_SCHEMES{
+    SSL_SIGN_RSA_PSS_RSAE_SHA256, SSL_SIGN_RSA_PSS_RSAE_SHA384, SSL_SIGN_RSA_PSS_RSAE_SHA512, SSL_SIGN_RSA_PKCS1_SHA256,
+    SSL_SIGN_RSA_PKCS1_SHA384,    SSL_SIGN_RSA_PKCS1_SHA512,    SSL_SIGN_RSA_PKCS1_SHA1,
+  };
+
+  // Whether the signature_algorithms list, which holds a whole number of schemes, holds one of the schemes.
+  bool
+  lists_any(CBS signature_algorithms, std::span<const uint16_t> schemes)
+  {
+    uint16_t scheme;
+
+    while (CBS_get_u16(&signature_algorithms, &scheme)) {
+      if (std::find(schemes.begin(), schemes.end(), scheme) != schemes.end()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Whether the connection enables the cipher suite. A list that sni.yaml sets on the connection before the certificate is
+  // chosen takes the place of the context's.
+  bool
+  is_enabled(const SSL *ssl, const SSL_CIPHER *cipher)
+  {
+    for (const SSL_CIPHER *ours : SSL_get_ciphers(ssl)) {
+      if (SSL_CIPHER_get_id(ours) == SSL_CIPHER_get_id(cipher)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Whether the connection will negotiate TLS 1.3 with the client: the client offers it, and the server allows it. With a
+  // supported_versions extension, the library ignores the ClientHello's legacy version (RFC 8446 section 4.2.1).
+  bool
+  negotiates_tls13(const SSL_CLIENT_HELLO *ssl_client_hello)
+  {
+    const uint8_t *data;
+    size_t         len;
+    CBS            extension, versions;
+    uint16_t       version;
+    bool           offered = false;
+
+    if (!SSL_early_callback_ctx_extension_get(ssl_client_hello, TLSEXT_TYPE_supported_versions, &data, &len)) {
+      return false;
+    }
+    CBS_init(&extension, data, len);
+    if (!CBS_get_u8_length_prefixed(&extension, &versions)) {
+      return false;
+    }
+    while (!offered && CBS_get_u16(&versions, &version)) {
+      offered = version == TLS1_3_VERSION;
+    }
+
+    const SSL *ssl = ssl_client_hello->ssl;
+
+    return offered && SSL_get_max_proto_version(ssl) >= TLS1_3_VERSION && !(SSL_get_options(ssl) & SSL_OP_NO_TLSv1_3);
+  }
+} // namespace
+
+bool
+isClientRsaCapable(const SSL_CLIENT_HELLO *ssl_client_hello)
+{
+  const uint8_t *data;
+  size_t         len;
+  bool           listed = false;
+  CBS            signature_algorithms{};
+
+  if (SSL_early_callback_ctx_extension_get(ssl_client_hello, TLSEXT_TYPE_signature_algorithms, &data, &len)) {
+    CBS extension;
+
+    CBS_init(&extension, data, len);
+    // Answering yes for a list that can't be parsed leaves the classification to isClientEcdsaCapable.
+    if (!CBS_get_u16_length_prefixed(&extension, &signature_algorithms) || CBS_len(&extension) != 0 ||
+        CBS_len(&signature_algorithms) % 2 != 0) {
+      return true;
+    }
+    listed = true;
+  }
+
+  // Over TLS 1.3, the cipher suite doesn't name the key, and the server signs its handshake with an RSA key only by
+  // RSA-PSS. Answering yes for a client without signature_algorithms leaves the classification to isClientEcdsaCapable.
+  if (negotiates_tls13(ssl_client_hello)) {
+    return !listed || lists_any(signature_algorithms, TLS13_RSA_SCHEMES);
+  }
+
+  // Before TLS 1.3, an RSA key needs a cipher suite with RSA authentication: one with RSA key exchange, where the server
+  // signs nothing, or one whose key exchange the server signs with an RSA scheme the client accepts. A client that sends
+  // no signature_algorithms accepts RSA with SHA-1 for RSA suites (RFC 5246 section 7.4.1.4.1).
+  bool const signature_ok = !listed || lists_any(signature_algorithms, TLS12_RSA_SCHEMES);
+  CBS        cipher_suites;
+
+  CBS_init(&cipher_suites, ssl_client_hello->cipher_suites, ssl_client_hello->cipher_suites_len);
+  while (CBS_len(&cipher_suites) > 0) {
+    uint16_t cipher_id;
+
+    if (!CBS_get_u16(&cipher_suites, &cipher_id)) {
+      return true;
+    }
+
+    const SSL_CIPHER *cipher = SSL_get_cipher_by_value(cipher_id);
+
+    if (cipher == nullptr || SSL_CIPHER_get_min_version(cipher) > ssl_client_hello->version ||
+        SSL_CIPHER_get_auth_nid(cipher) != NID_auth_rsa || !is_enabled(ssl_client_hello->ssl, cipher)) {
+      continue;
+    }
+    if (SSL_CIPHER_get_kx_nid(cipher) == NID_kx_rsa || signature_ok) {
       return true;
     }
   }

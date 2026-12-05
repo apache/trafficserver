@@ -325,8 +325,8 @@ SSLCertLookup::find_for_client(const IpEndpoint &address, SSLCertContextType ctx
     return this->find(address);
   }
 
-  // A client classified as RSA-only stays on the most specific entry and gets its EC context when it has
-  // no RSA one: only P-256 EC support is recognized, so the client may well be able to use it.
+  // A client classified as RSA may be able to use an RSA certificate. It stays on the most specific entry and gets
+  // its EC context when it has no RSA one: only P-256 EC support is recognized, so the client may well be able to use it.
   SSLAddressLookupKey key(address);
 
   if (auto *cc = lookup_rsa_then_ec(*ssl_storage, *ec_storage, key.get())) {

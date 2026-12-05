@@ -855,9 +855,11 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
   SSLCertContextType ctxType = SSLCertContextType::GENERIC;
 #ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
   if (arg != nullptr) {
-    const SSL_CLIENT_HELLO *client_hello         = (const SSL_CLIENT_HELLO *)arg;
-    const bool              client_ecdsa_capable = BoringSSLUtils::isClientEcdsaCapable(client_hello);
-    ctxType                                      = client_ecdsa_capable ? SSLCertContextType::EC : SSLCertContextType::RSA;
+    const SSL_CLIENT_HELLO *client_hello = (const SSL_CLIENT_HELLO *)arg;
+    // A client that can't use RSA, such as one that supports only P-384, can only be served an EC certificate.
+    const bool client_ec = BoringSSLUtils::isClientEcdsaCapable(client_hello) || !BoringSSLUtils::isClientRsaCapable(client_hello);
+
+    ctxType = client_ec ? SSLCertContextType::EC : SSLCertContextType::RSA;
   }
 #endif
 
