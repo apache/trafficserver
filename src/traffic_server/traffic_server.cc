@@ -2508,8 +2508,10 @@ main(int /* argc ATS_UNUSED */, const char **argv)
 
     udpNet.register_event_type();
     if (num_of_udp_threads) {
-      udpNet.start(num_of_udp_threads, stacksize);
+      // The last ET_UDP thread to start runs the callback, so it must be in
+      // place before the threads are spawned or main() waits for them forever.
       eventProcessor.thread_group[ET_UDP]._afterStartCallback = init_HttpProxyServer;
+      udpNet.start(num_of_udp_threads, stacksize);
     }
 
     // Initialize Response Body Factory
