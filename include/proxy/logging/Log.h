@@ -204,6 +204,9 @@ public:
   // reconfiguration stuff
   static void change_configuration();
 
+  // Release an object that TSTextLogObjectCreate() gave to the manager of the active LogConfig.
+  static bool unmanage_api_object(LogObject *object);
+
   static int handle_logging_mode_change(const char *name, RecDataT data_type, RecData data, void *cookie);
   static int handle_periodic_tasks_int_change(const char *name, RecDataT data_type, RecData data, void *cookie);
 

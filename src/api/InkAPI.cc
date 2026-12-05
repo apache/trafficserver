@@ -7124,11 +7124,7 @@ TSTextLogObjectDestroy(TSTextLogObject the_object) noexcept
 try {
   sdk_assert(sdk_sanity_check_iocore_structure(the_object) == TS_SUCCESS);
 
-  if (Log::config->log_object_manager.unmanage_api_object(reinterpret_cast<TextLogObject *>(the_object))) {
-    return TS_SUCCESS;
-  }
-
-  return TS_ERROR;
+  return Log::unmanage_api_object(reinterpret_cast<TextLogObject *>(the_object)) ? TS_SUCCESS : TS_ERROR;
 } catch (...) {
   ink_abort("exception escaped %s", __func__);
 }
