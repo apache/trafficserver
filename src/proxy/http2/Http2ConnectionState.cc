@@ -859,7 +859,8 @@ Http2ConnectionState::rcv_settings_frame(const Http2Frame &frame)
                       "recv settings header wrong length");
   }
 
-  uint32_t n_settings = 0;
+  uint32_t       n_settings          = 0;
+  uint32_t const initial_window_from = this->peer_settings.get(HTTP2_SETTINGS_INITIAL_WINDOW_SIZE);
   while (nbytes < frame.header().length) {
     if (Http2::max_settings_per_frame >= 0 && n_settings >= static_cast<uint32_t>(Http2::max_settings_per_frame)) {
       Metrics::Counter::increment(http2_rsb.max_settings_per_frame_exceeded);
@@ -919,6 +920,21 @@ Http2ConnectionState::rcv_settings_frame(const Http2Frame &frame)
   Http2SettingsFrame ack_frame(HTTP2_CONNECTION_CONTROL_STREAM, HTTP2_FLAGS_SETTINGS_ACK);
   Http2StreamDebug(this->session, stream_id, "Send SETTINGS ACK");
   this->session->xmit(ack_frame);
+
+  // Every stream window moved by the frame's net change.
+  int64_t const opened_by =
+    static_cast<int64_t>(this->peer_settings.get(HTTP2_SETTINGS_INITIAL_WINDOW_SIZE)) - static_cast<int64_t>(initial_window_from);
+  if (opened_by > 0 && this->get_peer_rwnd() > 0) {
+    for (Http2Stream *s = stream_list.head; s; s = static_cast<Http2Stream *>(s->link.next)) {
+      if (http2_window_was_reopened(s->get_peer_rwnd() - opened_by, s->get_peer_rwnd())) {
+        Http2StreamDebug(this->session, s->get_id(), "Flow-control re-drive: stream window reopened by SETTINGS");
+        // restart_streams() re-drives every stream and can free s.
+        this->restart_streams();
+        break;
+      }
+    }
+  }
+
   return Http2Error(Http2ErrorClass::HTTP2_ERROR_CLASS_NONE);
 }
 
@@ -1109,13 +1125,17 @@ Http2ConnectionState::rcv_window_update_frame(const Http2Frame &frame)
                         "window update too big");
     }
 
-    auto error = this->increment_peer_rwnd(size);
+    ssize_t const prev_peer_rwnd = this->get_peer_rwnd();
+    auto          error          = this->increment_peer_rwnd(size);
     if (error != Http2ErrorCode::HTTP2_ERROR_NO_ERROR) {
       return Http2Error(Http2ErrorClass::HTTP2_ERROR_CLASS_CONNECTION, error, "Erroneous client window update");
     }
     ATS_PROBE4(http2_window_update_rcvd, this->session->get_connection_id(), HTTP2_CONNECTION_CONTROL_STREAM, size,
                this->get_peer_rwnd());
-    this->restart_streams();
+    if (http2_window_was_reopened(prev_peer_rwnd, this->get_peer_rwnd())) {
+      Http2StreamDebug(this->session, stream_id, "Flow-control re-drive: connection window reopened by WINDOW_UPDATE");
+      this->restart_streams();
+    }
   } else {
     // Stream level window update
     Http2Stream *stream = this->find_stream(stream_id);
@@ -1144,14 +1164,15 @@ Http2ConnectionState::rcv_window_update_frame(const Http2Frame &frame)
                         "window update too big 2");
     }
 
-    auto error = stream->increment_peer_rwnd(size);
+    ssize_t const prev_stream_rwnd = stream->get_peer_rwnd();
+    auto          error            = stream->increment_peer_rwnd(size);
     if (error != Http2ErrorCode::HTTP2_ERROR_NO_ERROR) {
       return Http2Error(Http2ErrorClass::HTTP2_ERROR_CLASS_STREAM, error, "Bad stream rwnd");
     }
     ATS_PROBE4(http2_window_update_rcvd, this->session->get_connection_id(), stream_id, size, stream->get_peer_rwnd());
 
-    ssize_t wnd = std::min(this->get_peer_rwnd(), stream->get_peer_rwnd());
-    if (wnd > 0) {
+    if (http2_window_was_reopened(prev_stream_rwnd, stream->get_peer_rwnd()) && this->get_peer_rwnd() > 0) {
+      Http2StreamDebug(this->session, stream_id, "Flow-control re-drive: stream window reopened by WINDOW_UPDATE");
       SCOPED_MUTEX_LOCK(lock, stream->mutex, this_ethread());
       stream->restart_sending();
     }

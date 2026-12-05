@@ -385,6 +385,38 @@ TEST_CASE("INITIAL_WINDOW_SIZE change stream window overflow", "[HTTP2]")
   CHECK(http2_initial_window_change_would_overflow(test.window, test.delta) == test.would_overflow);
 }
 
+namespace
+{
+constexpr bool REOPENS         = true;  ///< The window rose from <= 0 to > 0.
+constexpr bool DOES_NOT_REOPEN = false; ///< The window was open before, or is still <= 0.
+
+struct WindowReopenCase {
+  char const *description;  ///< What the case exercises.
+  int64_t     before;       ///< The window before the change.
+  int64_t     after;        ///< The window after the change.
+  bool        was_reopened; ///< Whether the change must re-drive sending.
+};
+} // namespace
+
+TEST_CASE("A flow-control window reopens on rising from <= 0 to > 0", "[HTTP2]")
+{
+  auto const test = GENERATE(values<WindowReopenCase>({
+    {"an empty window raised by one",                  0,               1,          REOPENS        },
+    {"an empty window raised to the maximum",          0,               MAX_WINDOW, REOPENS        },
+    {"a negative window raised past 0",                -INITIAL_WINDOW, 1,          REOPENS        },
+    {"the most negative window raised to the maximum", -MAX_WINDOW,     MAX_WINDOW, REOPENS        },
+    {"an empty window left empty",                     0,               0,          DOES_NOT_REOPEN},
+    {"a negative window raised but still negative",    -INITIAL_WINDOW, -1,         DOES_NOT_REOPEN},
+    {"a negative window raised to 0",                  -INITIAL_WINDOW, 0,          DOES_NOT_REOPEN},
+    {"an open window raised",                          1,               2,          DOES_NOT_REOPEN},
+    {"an open window raised to the maximum",           INITIAL_WINDOW,  MAX_WINDOW, DOES_NOT_REOPEN},
+    {"an open window lowered to 0",                    1,               0,          DOES_NOT_REOPEN},
+  }));
+  CAPTURE(test.description, test.before, test.after);
+
+  CHECK(http2_window_was_reopened(test.before, test.after) == test.was_reopened);
+}
+
 TEST_CASE("The header blocks limit is double the header list size", "[HTTP2]")
 {
   CHECK(http2_max_header_blocks_length(0) == 0);

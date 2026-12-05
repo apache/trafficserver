@@ -394,6 +394,13 @@ http2_initial_window_change_would_overflow(int64_t window, int64_t delta)
   return window + delta > HTTP2_MAX_WINDOW_SIZE;
 }
 
+// A flow-control window reopens when it rises from <= 0 to > 0.
+static inline bool
+http2_window_was_reopened(int64_t before, int64_t after)
+{
+  return before <= 0 && after > 0;
+}
+
 // The limit on the total length of the header blocks of one stream, which is
 // double @a max_header_list_size and saturates at UINT32_MAX.
 static inline uint32_t
