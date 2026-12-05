@@ -32,6 +32,7 @@ add_atsplugin(
   src/Modifier.cc
   src/Machinery.cc
   src/Rxp.cc
+  src/Rxp_code.cc
   src/ts_util.cc
   src/util.cc
   src/yaml_util.cc
