@@ -29,6 +29,9 @@
 #include "StripeSM.h"
 #include "Stripe.h"
 #include "CacheShm.h"
+#ifdef AIO_FAULT_INJECTION
+#include "iocore/aio/AIO_fault_injection.h"
+#endif
 
 // Must be included after P_CacheInternal.h.
 #include "P_CacheHosting.h"
