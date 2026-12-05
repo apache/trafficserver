@@ -56,10 +56,11 @@ constexpr char const *FILLER_URL      = "http://www.example.com/open-read-start-
 // Past the aggregation buffer's high water mark, so writing this much sends what the buffer holds to disk.
 constexpr std::size_t FILLER_SIZE = AGG_HIGH_WATER + 512 * 1024;
 
-// Each wait polls every POLL_MS for at most MAX_POLLS polls, so a callback that never comes fails its case in ten seconds,
-// which leaves an AddressSanitizer build room to spare.
-constexpr int POLL_MS   = 2;
-constexpr int MAX_POLLS = 5000;
+// Each wait polls every POLL_MS for at most MAX_WAIT, so a callback that never comes fails its case in ten seconds, which
+// leaves an AddressSanitizer build room to spare. The limit is a clock time rather than a count of polls: the event queue
+// runs a timer this short on the loop's next turn, so a release build can poll thousands of times in a few milliseconds.
+constexpr int        POLL_MS  = 2;
+constexpr ink_hrtime MAX_WAIT = HRTIME_SECONDS(10);
 
 struct Gauges {
   int64_t cache = 0;
@@ -452,10 +453,13 @@ private:
   wait_for(std::function<bool()> cond, std::string what)
   {
     _steps.push_back([this, cond, what] {
+      if (_polls == 0) {
+        _wait_start = ink_get_hrtime();
+      }
       if (cond()) {
         return true;
       }
-      if (_polls + 1 >= MAX_POLLS) {
+      if (ink_get_hrtime() - _wait_start >= MAX_WAIT) {
         _failed.insert(_case);
         INFO("case: " << _case);
         FAIL_CHECK("timed out waiting for " << what);
@@ -545,6 +549,7 @@ private:
   std::vector<Step>                    _steps;
   std::size_t                          _next       = 0;
   int                                  _polls      = 0;
+  ink_hrtime                           _wait_start = 0; ///< when the step being polled first ran
   int                                  _next_entry = 0;
   std::string                          _case;
   std::vector<std::string>             _cases;
