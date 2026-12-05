@@ -914,13 +914,21 @@ do_cookies_prevent_caching(int cookies_conf, HTTPHdr *request, HTTPHdr *response
   return false; // Non text objects can be cached
 }
 
+// A method that is not well-known has an index of -1. A response to it
+// invalidates the cached copy unless the method is safe (RFC 9111, Section 4.4).
 inline static bool
-does_method_require_cache_copy_deletion(const OverridableHttpConfigParams *http_config_param, const int method)
+is_unknown_method_unsafe(HttpTransact::State *s)
 {
-  // A method that is not well-known has an index of -1, and its safety is unknown.
+  return s->method < 0 && !HttpTransactHeaders::is_method_safe(&s->hdr_info.client_request);
+}
+
+inline static bool
+does_method_require_cache_copy_deletion(HttpTransact::State *s)
+{
+  int const method = s->method;
   return ((method != HTTP_WKSIDX_GET) &&
-          (method == HTTP_WKSIDX_DELETE || method == HTTP_WKSIDX_PURGE || method == HTTP_WKSIDX_PUT || method < 0 ||
-           (http_config_param->cache_post_method != 1 && method == HTTP_WKSIDX_POST)));
+          (method == HTTP_WKSIDX_DELETE || method == HTTP_WKSIDX_PURGE || method == HTTP_WKSIDX_PUT ||
+           is_unknown_method_unsafe(s) || (s->txn_conf->cache_post_method != 1 && method == HTTP_WKSIDX_POST)));
 }
 
 inline static bool
@@ -2586,7 +2594,7 @@ HttpTransact::issue_revalidate(State *s)
     // request to the server. is_cache_response_returnable will ensure
     // that we forward the request. We now specify what the cache
     // action should be when the response is received.
-    if (does_method_require_cache_copy_deletion(s->txn_conf, s->method)) {
+    if (does_method_require_cache_copy_deletion(s)) {
       s->cache_info.action = CacheAction_t::PREPARE_TO_DELETE;
       TxnDbg(dbg_ctl_http_seq, "cache action: DELETE");
     } else {
@@ -3548,7 +3556,7 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
   }
   // We do a cache lookup for some non-GET requests as well.
   // We must, however, not cache the responses to these requests.
-  if (does_method_require_cache_copy_deletion(s->txn_conf, s->method) && s->api_req_cacheable == false) {
+  if (does_method_require_cache_copy_deletion(s) && s->api_req_cacheable == false) {
     s->cache_info.action = CacheAction_t::NO_ACTION;
   } else if ((s->hdr_info.client_request.presence(MIME_PRESENCE_RANGE) && !s->txn_conf->cache_range_write) ||
              does_method_effect_cache(s->method) == false || s->range_setup == RangeSetup_t::NOT_SATISFIABLE ||
@@ -6646,7 +6654,10 @@ HttpTransact::is_request_cache_lookupable(State *s)
     return false;
   }
   // GET, HEAD, POST, DELETE, and PUT are all cache lookupable
-  if (!HttpTransactHeaders::is_method_cache_lookupable(s->method) && s->api_req_cacheable == false) {
+  // The URL of an unsafe method that is not well-known is looked up to remove
+  // the cached copy.
+  if (!HttpTransactHeaders::is_method_cache_lookupable(s->method) && !is_unknown_method_unsafe(s) &&
+      s->api_req_cacheable == false) {
     SET_VIA_STRING(VIA_DETAIL_TUNNEL, VIA_DETAIL_TUNNEL_METHOD);
     return false;
   }

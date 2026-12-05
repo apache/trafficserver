@@ -16,7 +16,8 @@
 
 # This replay file tests RFC 9111, Section 4.4: a cache invalidates the target
 # URI when it gets a non-error response to a request with an unsafe method,
-# which includes a method whose safety is unknown.
+# which includes a method whose safety is unknown. A method that the IANA HTTP
+# Method Registry marks as safe, such as PROPFIND, does not invalidate it.
 #
 meta:
   version: "1.0"
@@ -345,6 +346,107 @@ sessions:
           headers:
             fields:
               - [X-Response, { value: m-search-error-fill, as: equal }]
+
+  # A 207 response to PROPFIND does not invalidate the stored response.
+  # PROPFIND is not a well-known method, but it is a safe method.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/propfind
+          headers:
+            fields:
+              - [uuid, propfind-fill]
+              - [Host, example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+              - [X-Response, propfind-fill]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: propfind-fill, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/propfind
+          headers:
+            fields:
+              - [uuid, propfind-cached]
+              - [Host, example.com]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: propfind-fill, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "PROPFIND"
+          version: "1.1"
+          url: /invalidate/propfind
+          headers:
+            fields:
+              - [uuid, propfind-propfind]
+              - [Host, example.com]
+              - [Depth, "0"]
+              - [Content-Length, 0]
+
+        server-response:
+          status: 207
+          reason: "Multi-Status"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 207
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/propfind
+          headers:
+            fields:
+              - [uuid, propfind-after]
+              - [Host, example.com]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: propfind-fill, as: equal }]
 
   # A 200 response to TE invalidates the stored response. TE is also the name
   # of a field, but it is not a well-known method.
