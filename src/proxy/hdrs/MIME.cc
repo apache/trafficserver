@@ -3289,353 +3289,200 @@ mime_parse_int64(const char *buf, const char *end)
   return num;
 }
 
-/*-------------------------------------------------------------------------
-
-  mime_parse_rfc822_date_fastcase (const char *buf, int length, struct tm *tp)
-
-  This routine is a fast case parser for date strings that are guaranteed
-  to be in the rfc822/rfc1123 format.  It uses integer binary searches to
-  convert daya and month names into integral indices.
-
-  This routine only supports rfc822/rfc1123 dates.  It must be called
-  with NO leading whitespace, with a length >= 29 characters, and with
-  a comma in buf[3].  The caller MUST ensure these conditions.
-
-        Sun, 06 Nov 1994 08:49:37 GMT
-        01234567890123456789012345678
-
-  This function handles the common case dates fast.  The day and month
-  are processed as 3 character integers before falling to DFA.  This
-  table shows string, hash (24 bit values of 3 characters), and the
-  resulting string index.
-
-        Fri 0x467269 5    Apr 0x417072 3
-        Mon 0x4D6F6E 1    Aug 0x417567 7
-        Sat 0x536174 6    Dec 0x446563 11
-        Sun 0x53756E 0    Feb 0x466562 1
-        Thu 0x546875 4    Jan 0x4A616E 0
-        Tue 0x547565 2    Jul 0x4A756C 6
-        Wed 0x576564 3    Jun 0x4A756E 5
-                          Mar 0x4D6172 2
-                          May 0x4D6179 4
-                          Nov 0x4E6F76 10
-                          Oct 0x4F6374 9
-                          Sep 0x536570 8
-
-  -------------------------------------------------------------------------*/
-int
-mime_parse_rfc822_date_fastcase(const char *buf, int length, struct tm *tp)
+namespace
 {
-  unsigned int three_char_wday, three_char_mon;
+constexpr std::array<std::string_view, 7> full_day_names = {
+  "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+};
 
-  ink_assert(length >= 29);
-  ink_assert(!is_ws(buf[0]));
-  ink_assert(buf[3] == ',');
-
-  ////////////////////////////
-  // binary search for wday //
-  ////////////////////////////
-  tp->tm_wday     = -1;
-  three_char_wday = (buf[0] << 16) | (buf[1] << 8) | buf[2];
-  if (three_char_wday <= 0x53756E) {
-    if (three_char_wday == 0x467269) {
-      tp->tm_wday = 5;
-    } else if (three_char_wday == 0x4D6F6E) {
-      tp->tm_wday = 1;
-    } else if (three_char_wday == 0x536174) {
-      tp->tm_wday = 6;
-    } else if (three_char_wday == 0x53756E) {
-      tp->tm_wday = 0;
-    }
-  } else {
-    if (three_char_wday == 0x546875) {
-      tp->tm_wday = 4;
-    } else if (three_char_wday == 0x547565) {
-      tp->tm_wday = 2;
-    } else if (three_char_wday == 0x576564) {
-      tp->tm_wday = 3;
-    }
+// Read exactly count digits.
+bool
+read_digits(swoc::TextView &s, size_t count, int &value)
+{
+  if (s.size() < count) {
+    return false;
   }
-  if (tp->tm_wday < 0) {
-    tp->tm_wday = match_3char_ci({buf, 3}, day_names_packed);
-    if (tp->tm_wday < 0) {
-      return 0;
+  value = 0;
+  for (size_t i = 0; i < count; ++i) {
+    if (!ParseRules::is_digit(s[i])) {
+      return false;
     }
+    value = value * 10 + (s[i] - '0');
   }
-  //////////////////////////
-  // extract day of month //
-  //////////////////////////
-  tp->tm_mday = (buf[5] - '0') * 10 + (buf[6] - '0');
-
-  /////////////////////////////
-  // binary search for month //
-  /////////////////////////////
-  tp->tm_mon     = -1;
-  three_char_mon = (buf[8] << 16) | (buf[9] << 8) | buf[10];
-  if (three_char_mon <= 0x4A756C) {
-    if (three_char_mon <= 0x446563) {
-      if (three_char_mon == 0x417072) {
-        tp->tm_mon = 3;
-      } else if (three_char_mon == 0x417567) {
-        tp->tm_mon = 7;
-      } else if (three_char_mon == 0x446563) {
-        tp->tm_mon = 11;
-      }
-    } else {
-      if (three_char_mon == 0x466562) {
-        tp->tm_mon = 1;
-      } else if (three_char_mon == 0x4A616E) {
-        tp->tm_mon = 0;
-      } else if (three_char_mon == 0x4A756C) {
-        tp->tm_mon = 6;
-      }
-    }
-  } else {
-    if (three_char_mon <= 0x4D6179) {
-      if (three_char_mon == 0x4A756E) {
-        tp->tm_mon = 5;
-      } else if (three_char_mon == 0x4D6172) {
-        tp->tm_mon = 2;
-      } else if (three_char_mon == 0x4D6179) {
-        tp->tm_mon = 4;
-      }
-    } else {
-      if (three_char_mon == 0x4E6F76) {
-        tp->tm_mon = 10;
-      } else if (three_char_mon == 0x4F6374) {
-        tp->tm_mon = 9;
-      } else if (three_char_mon == 0x536570) {
-        tp->tm_mon = 8;
-      }
-    }
-  }
-  if (tp->tm_mon < 0) {
-    tp->tm_mon = match_3char_ci({buf + 8, 3}, month_names_packed);
-    if (tp->tm_mon < 0) {
-      return 0;
-    }
-  }
-  //////////////////
-  // extract year //
-  //////////////////
-  tp->tm_year = ((buf[12] - '0') * 1000 + (buf[13] - '0') * 100 + (buf[14] - '0') * 10 + (buf[15] - '0')) - 1900;
-
-  //////////////////
-  // extract time //
-  //////////////////
-  tp->tm_hour = (buf[17] - '0') * 10 + (buf[18] - '0');
-  tp->tm_min  = (buf[20] - '0') * 10 + (buf[21] - '0');
-  tp->tm_sec  = (buf[23] - '0') * 10 + (buf[24] - '0');
-  if ((buf[19] != ':') || (buf[22] != ':')) {
-    return 0;
-  }
-  return 1;
+  s.remove_prefix(count);
+  return true;
 }
 
+bool
+read_char(swoc::TextView &s, char c)
+{
+  if (s.empty() || s.front() != c) {
+    return false;
+  }
+  s.remove_prefix(1);
+  return true;
+}
+
+// Read a three-letter month name. Case is not significant.
+bool
+read_month(swoc::TextView &s, int &month)
+{
+  if (s.size() < 3 || (s.size() > 3 && ParseRules::is_alpha(s[3]))) {
+    return false;
+  }
+  month = match_3char_ci(s.prefix(3), month_names_packed);
+  if (month < 0) {
+    return false;
+  }
+  s.remove_prefix(3);
+  return true;
+}
+
+// time-of-day = hour ":" minute ":" second. RFC 9110 permits a second of 60
+// for a leap second. A time_t cannot hold a leap second, so the caller uses 59.
+bool
+read_time_of_day(swoc::TextView &s, int &hour, int &min, int &sec)
+{
+  return read_digits(s, 2, hour) && read_char(s, ':') && read_digits(s, 2, min) && read_char(s, ':') && read_digits(s, 2, sec) &&
+         hour <= 23 && min <= 59 && sec <= 60;
+}
+
+bool
+read_gmt(swoc::TextView &s)
+{
+  if (s.size() < 3 || ptr_len_casecmp(s.data(), 3, "GMT", 3) != 0) {
+    return false;
+  }
+  s.remove_prefix(3);
+  return true;
+}
+
+// The number of days in a month of the Gregorian calendar. The month is 1 to 12.
+int
+days_in_month(int64_t year, int month)
+{
+  static constexpr int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  const bool           leap   = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+  return month == 2 && leap ? 29 : days[month - 1];
+}
+
+// The number of days from 1970-01-01 to a date in the proleptic Gregorian
+// calendar. The month is 1 to 12.
+int64_t
+days_from_civil(int64_t year, int month, int mday)
+{
+  year              -= month <= 2 ? 1 : 0;
+  const int64_t era  = (year >= 0 ? year : year - 399) / 400;
+  const int64_t yoe  = year - era * 400;
+  const int64_t doy  = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + mday - 1;
+  const int64_t doe  = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+} // namespace
+
 /*-------------------------------------------------------------------------
-   Sun, 06 Nov 1994 08:49:37 GMT  ; RFC 822, updated by RFC 1123
-   Sunday, 06-Nov-94 08:49:37 GMT ; RFC 850, obsoleted by RFC 1036
-   Sun Nov  6 08:49:37 1994       ; ANSI C's asctime() format
-   6 Nov 1994 08:49:37 GMT        ; NNTP-style date
+  mime_parse_date
+
+  Parse an HTTP-date (RFC 9110, Section 5.6.7). A recipient accepts the
+  three formats below. A value in a different format is not valid.
+
+        Sun, 06 Nov 1994 08:49:37 GMT  ; IMF-fixdate
+        Sunday, 06-Nov-94 08:49:37 GMT ; obsolete RFC 850 format
+        Sun Nov  6 08:49:37 1994       ; ANSI C's asctime() format
+
+  The day names, the month names and "GMT" are not case-sensitive, and the
+  day name is not compared with the date. For compatibility, the RFC 850
+  format can also have a four-digit year, and the NNTP format
+  "6 Nov 1994 08:49:37 GMT" is also accepted.
+
+  Return 0 for a value that is not valid and for a date before 1970.
   -------------------------------------------------------------------------*/
 time_t
 mime_parse_date(const char *buf, const char *end)
 {
-  static constexpr int DAYS_OFFSET = 25508;
-  static constexpr int days[12]    = {305, 336, -1, 30, 60, 91, 121, 152, 183, 213, 244, 274};
-
-  struct tm tp;
-  time_t    t;
-  int       year;
-  int       month;
-  int       mday;
-
-  if (!buf) {
-    return static_cast<time_t>(0);
+  if (buf == nullptr) {
+    return 0;
   }
+  swoc::TextView s{buf, end != nullptr ? end : buf + strlen(buf)};
+  s.trim_if(&ParseRules::is_ws);
 
-  while ((buf != end) && is_ws(*buf)) {
-    buf += 1;
+  size_t name_len = 0;
+  while (name_len < s.size() && ParseRules::is_alpha(s[name_len])) {
+    ++name_len;
   }
+  swoc::TextView day_name = s.prefix(name_len);
+  s.remove_prefix(name_len);
 
-  if ((buf != end) && is_digit(*buf)) { // NNTP date
-    if (!mime_parse_mday(buf, end, &tp.tm_mday)) {
-      return static_cast<time_t>(0);
+  int  year = 0, month = 0, mday = 0, hour = 0, min = 0, sec = 0;
+  bool two_digit_year = false;
+
+  if (name_len == 0) {
+    // NNTP date: 1*2DIGIT SP month SP 4DIGIT SP time-of-day SP "GMT"
+    if (!(read_digits(s, 2, mday) || read_digits(s, 1, mday)) || !read_char(s, ' ') || !read_month(s, month) ||
+        !read_char(s, ' ') || !read_digits(s, 4, year) || !read_char(s, ' ') || !read_time_of_day(s, hour, min, sec) ||
+        !read_char(s, ' ') || !read_gmt(s)) {
+      return 0;
     }
-    if (!mime_parse_month(buf, end, &tp.tm_mon)) {
-      return static_cast<time_t>(0);
+  } else if (name_len == 3 && read_char(s, ',')) {
+    // IMF-fixdate: day-name "," SP 2DIGIT SP month SP 4DIGIT SP time-of-day SP "GMT"
+    if (match_3char_ci(day_name, day_names_packed) < 0 || !read_char(s, ' ') || !read_digits(s, 2, mday) || !read_char(s, ' ') ||
+        !read_month(s, month) || !read_char(s, ' ') || !read_digits(s, 4, year) || !read_char(s, ' ') ||
+        !read_time_of_day(s, hour, min, sec) || !read_char(s, ' ') || !read_gmt(s)) {
+      return 0;
     }
-    if (!mime_parse_year(buf, end, &tp.tm_year)) {
-      return static_cast<time_t>(0);
-    }
-    if (!mime_parse_time(buf, end, &tp.tm_hour, &tp.tm_min, &tp.tm_sec)) {
-      return static_cast<time_t>(0);
-    }
-  } else if (end && (end - buf >= 29) && (buf[3] == ',')) {
-    if (!mime_parse_rfc822_date_fastcase(buf, end - buf, &tp)) {
-      return static_cast<time_t>(0);
+  } else if (name_len == 3) {
+    // asctime-date: day-name SP month SP ( 2DIGIT / ( SP DIGIT ) ) SP time-of-day SP 4DIGIT
+    if (match_3char_ci(day_name, day_names_packed) < 0 || !read_char(s, ' ') || !read_month(s, month) || !read_char(s, ' ') ||
+        !(read_char(s, ' ') ? read_digits(s, 1, mday) : read_digits(s, 2, mday)) || !read_char(s, ' ') ||
+        !read_time_of_day(s, hour, min, sec) || !read_char(s, ' ') || !read_digits(s, 4, year)) {
+      return 0;
     }
   } else {
-    if (!mime_parse_day(buf, end, &tp.tm_wday)) {
-      return static_cast<time_t>(0);
+    // rfc850-date: day-name-l "," SP 2DIGIT "-" month "-" 2DIGIT SP time-of-day SP "GMT"
+    if (std::none_of(full_day_names.begin(), full_day_names.end(),
+                     [&](std::string_view name) {
+                       return ptr_len_casecmp(day_name.data(), day_name.size(), name.data(), name.size()) == 0;
+                     }) ||
+        !read_char(s, ',') || !read_char(s, ' ') || !read_digits(s, 2, mday) || !read_char(s, '-') || !read_month(s, month) ||
+        !read_char(s, '-')) {
+      return 0;
     }
-
-    while ((buf != end) && is_ws(*buf)) {
-      buf += 1;
+    if (!read_digits(s, 4, year)) {
+      if (!read_digits(s, 2, year)) {
+        return 0;
+      }
+      two_digit_year = true;
     }
-
-    if ((buf != end) && ((*buf == ',') || is_digit(*buf))) {
-      // RFC 822 or RFC 850 time format
-      if (!mime_parse_mday(buf, end, &tp.tm_mday)) {
-        return static_cast<time_t>(0);
-      }
-      if (!mime_parse_month(buf, end, &tp.tm_mon)) {
-        return static_cast<time_t>(0);
-      }
-      if (!mime_parse_year(buf, end, &tp.tm_year)) {
-        return static_cast<time_t>(0);
-      }
-      if (!mime_parse_time(buf, end, &tp.tm_hour, &tp.tm_min, &tp.tm_sec)) {
-        return static_cast<time_t>(0);
-      }
-      // ignore timezone specifier...should always be GMT anyways
-    } else {
-      // ANSI C's asctime format
-      if (!mime_parse_month(buf, end, &tp.tm_mon)) {
-        return static_cast<time_t>(0);
-      }
-      if (!mime_parse_mday(buf, end, &tp.tm_mday)) {
-        return static_cast<time_t>(0);
-      }
-      if (!mime_parse_time(buf, end, &tp.tm_hour, &tp.tm_min, &tp.tm_sec)) {
-        return static_cast<time_t>(0);
-      }
-      if (!mime_parse_year(buf, end, &tp.tm_year)) {
-        return static_cast<time_t>(0);
-      }
+    if (!read_char(s, ' ') || !read_time_of_day(s, hour, min, sec) || !read_char(s, ' ') || !read_gmt(s)) {
+      return 0;
     }
   }
 
-  year  = tp.tm_year;
-  month = tp.tm_mon;
-  mday  = tp.tm_mday;
-
-  // what should we do?
-  if (year > 137) {
-    return static_cast<time_t>(INT_MAX);
-  }
-  if (year < 70) {
-    return static_cast<time_t>(0);
+  if (!s.empty()) {
+    return 0;
   }
 
-  mday += days[month];
-  /* month base == march */
-  if (month < 2) {
-    year -= 1;
-  }
-  mday += (year * 365) + (year / 4) - (year / 100) + (year / 100 + 3) / 4;
-  mday -= DAYS_OFFSET;
-
-  t = ((mday * 24 + tp.tm_hour) * 60 + tp.tm_min) * 60 + tp.tm_sec;
-
-  return t;
-}
-
-bool
-mime_parse_day(const char *&buf, const char *end, int *day)
-{
-  const char *e;
-
-  while ((buf != end) && *buf && !ParseRules::is_alpha(*buf)) {
-    buf += 1;
+  if (two_digit_year) {
+    // RFC 9110, Section 5.6.7: a two-digit year that appears to be more than
+    // 50 years in the future is the most recent year in the past with the same
+    // last two digits.
+    time_t    now = time(nullptr);
+    struct tm now_tm;
+    gmtime_r(&now, &now_tm);
+    int this_year  = now_tm.tm_year + 1900;
+    year          += this_year - this_year % 100;
+    if (year > this_year + 50) {
+      year -= 100;
+    }
   }
 
-  e = buf;
-  while ((e != end) && *e && ParseRules::is_alpha(*e)) {
-    e += 1;
+  if (mday < 1 || mday > days_in_month(year, month + 1)) {
+    return 0;
   }
+  sec = std::min(sec, 59);
 
-  *day = match_3char_ci({buf, static_cast<size_t>(e - buf)}, day_names_packed);
-  if (*day < 0) {
-    return false;
-  } else {
-    buf = e;
-    return true;
-  }
-}
-
-bool
-mime_parse_month(const char *&buf, const char *end, int *month)
-{
-  const char *e;
-
-  while ((buf != end) && *buf && !ParseRules::is_alpha(*buf)) {
-    buf += 1;
-  }
-
-  e = buf;
-  while ((e != end) && *e && ParseRules::is_alpha(*e)) {
-    e += 1;
-  }
-
-  *month = match_3char_ci({buf, static_cast<size_t>(e - buf)}, month_names_packed);
-  if (*month < 0) {
-    return false;
-  } else {
-    buf = e;
-    return true;
-  }
-}
-
-bool
-mime_parse_mday(const char *&buf, const char *end, int *mday)
-{
-  return mime_parse_integer(buf, end, mday);
-}
-
-bool
-mime_parse_year(const char *&buf, const char *end, int *year)
-{
-  int val;
-
-  while ((buf != end) && *buf && !is_digit(*buf)) {
-    buf += 1;
-  }
-
-  if ((buf == end) || (*buf == '\0')) {
-    return false;
-  }
-
-  val = 0;
-
-  while ((buf != end) && *buf && is_digit(*buf)) {
-    val = (val * 10) + (*buf++ - '0');
-  }
-
-  if (val >= 1900) {
-    val -= 1900;
-  } else if (val < 70) {
-    val += 100;
-  }
-
-  *year = val;
-
-  return true;
-}
-
-bool
-mime_parse_time(const char *&buf, const char *end, int *hour, int *min, int *sec)
-{
-  if (!mime_parse_integer(buf, end, hour)) {
-    return false;
-  }
-  if (!mime_parse_integer(buf, end, min)) {
-    return false;
-  }
-  if (!mime_parse_integer(buf, end, sec)) {
-    return false;
-  }
-  return true;
+  int64_t t = ((days_from_civil(year, month + 1, mday) * 24 + hour) * 60 + min) * 60 + sec;
+  return t < 0 ? 0 : static_cast<time_t>(t);
 }
 
 // This behaves slightly different than mime_parse_int(), int that we actually
