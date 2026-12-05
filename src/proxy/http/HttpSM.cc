@@ -902,16 +902,82 @@ HttpSM::wait_for_full_body()
   tunnel.tunnel_run(p);
 }
 
+// The content of a QUERY request is part of the resource it identifies, so it
+// has to take part in the cache key. wait_for_full_body() holds the full body
+// at this point. The digest also covers Content-Type and Content-Encoding,
+// because the same bytes are a different query under a different media type.
+// A chunked body gets no digest: its bytes here include the chunk framing. A
+// QUERY without Content-Type is not valid (RFC 10008, section 2.1), so it also
+// gets no digest.
+void
+HttpSM::compute_request_body_digest()
+{
+  t_state.cache_info.request_body_digest_valid = false;
+
+  if (t_state.method != HTTP_WKSIDX_QUERY || t_state.txn_conf->cache_query_method != 1 || !this->_postbuf.is_valid() ||
+      t_state.client_info.transfer_encoding == HttpTransact::TransferEncoding_t::CHUNKED ||
+      !t_state.hdr_info.client_request.presence(MIME_PRESENCE_CONTENT_TYPE)) {
+    return;
+  }
+
+  CryptoContext ctx;
+
+  // Each value has its length before it, so that two different sets of values
+  // cannot give the same input to the hash.
+  auto update_with_length = [&ctx](std::string_view value) {
+    uint64_t const length = value.size();
+
+    ctx.update(&length, sizeof(length));
+    ctx.update(value.data(), static_cast<int>(value.size()));
+  };
+
+  update_with_length(t_state.hdr_info.client_request.value_get(static_cast<std::string_view>(MIME_FIELD_CONTENT_TYPE)));
+  update_with_length(t_state.hdr_info.client_request.value_get(static_cast<std::string_view>(MIME_FIELD_CONTENT_ENCODING)));
+
+  IOBufferReader *reader = this->get_postbuf_clone_reader();
+
+  for (int64_t avail = reader->block_read_avail(); avail > 0; avail = reader->block_read_avail()) {
+    ctx.update(reader->start(), static_cast<int>(avail));
+    reader->consume(avail);
+  }
+  reader->dealloc();
+
+  ctx.finalize(t_state.cache_info.request_body_digest);
+  t_state.cache_info.request_body_digest_valid = true;
+
+  SMDbg(dbg_ctl_http_cache_write, "request body digest is ready for the cache key");
+}
+
+// Mixes the method and the request body digest, when compute_request_body_digest()
+// made one, into a cache key that was built from the URL. With the method, the
+// key of a QUERY is never the key of a GET (RFC 9111, section 2). The method
+// check keeps the digest out of the key after a plugin changes the request to a
+// different method.
+void
+HttpSM::fold_request_body_digest(HttpCacheKey *key)
+{
+  if (t_state.cache_info.request_body_digest_valid && t_state.hdr_info.client_request.method_get_wksidx() == HTTP_WKSIDX_QUERY) {
+    CryptoContext ctx;
+
+    ctx.update(key->hash.u8, sizeof(key->hash.u8));
+    ctx.update(HTTP_METHOD_QUERY.c_str(), static_cast<int>(HTTP_METHOD_QUERY.length()));
+    ctx.update(t_state.cache_info.request_body_digest.u8, sizeof(t_state.cache_info.request_body_digest.u8));
+    ctx.finalize(key->hash);
+  }
+}
+
 void
 HttpSM::generate_cache_key(HttpCacheKey *key, URL *url)
 {
   Cache::generate_key(key, url, t_state.txn_conf->cache_ignore_query, t_state.txn_conf->cache_generation_number);
+  fold_request_body_digest(key);
 }
 
 void
 HttpSM::generate_cache_key92(HttpCacheKey *key, URL *url)
 {
   Cache::generate_key92(key, url, t_state.txn_conf->cache_ignore_query, t_state.txn_conf->cache_generation_number);
+  fold_request_body_digest(key);
 }
 
 int
@@ -3120,6 +3186,7 @@ HttpSM::tunnel_handler_post(int event, void *data)
       is_buffering_request_body = true;
       client_request_body_bytes = this->postbuf_buffer_avail();
 
+      compute_request_body_digest();
       call_transact_and_set_next_state(HttpTransact::HandleRequestBufferDone);
       break;
     }
@@ -5525,6 +5592,10 @@ HttpSM::do_cache_delete_all_alts()
   // Do not delete a non-existent object.
   ink_assert(t_state.cache_info.object_read);
 
+  if (HttpTransact::is_query_without_cache_key(&t_state)) {
+    return;
+  }
+
   // Address the object that was looked up. A redirect follow can look up a
   // different URL than cache_info.lookup_url, which is set once and does not
   // track the redirect when the pristine host header is maintained.
@@ -5625,6 +5696,15 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
   bool restore_client_request = false;
 
   ink_assert(pending_action.empty());
+
+  // The same outcome as a failed write lock on a redirect: no cache write, and no error for the client.
+  if (HttpTransact::is_query_without_cache_key(&t_state)) {
+    SMDbg(dbg_ctl_http_cache_write, "QUERY without a cache key, no cache write");
+    t_state.cache_open_write_fail_action = static_cast<MgmtByte>(CacheOpenWriteFailAction_t::DEFAULT);
+    t_state.cache_info.write_lock_state  = HttpTransact::CacheWriteLock_t::FAIL;
+    call_transact_and_set_next_state(nullptr);
+    return;
+  }
 
   if (t_state.redirect_info.redirect_in_process) {
     o_url = &(t_state.redirect_info.original_url);
@@ -8612,6 +8692,11 @@ HttpSM::set_next_state()
   }
 
   case HttpTransact::StateMachineAction_t::CACHE_LOOKUP: {
+    if (HttpTransact::is_query_without_cache_key(&t_state)) {
+      SMDbg(dbg_ctl_http_seq, "QUERY without a cache key, skipping the cache lookup");
+      call_transact_and_set_next_state(HttpTransact::SkipCacheLookup);
+      break;
+    }
     HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::state_cache_open_read);
     // Every lookup starts from the canonical key. A redirect follow or a read
     // retry looks up a different object than the one a previous compatibility
