@@ -24,8 +24,83 @@
 #include "tscore/Allocator.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
+
+#if defined(__linux__)
+#include <csignal>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+TEST_CASE("MallocAllocator preserves size and alignment", "[libts][allocator]")
+{
+  struct AllocationCase {
+    char const  *description;
+    unsigned int size;
+    unsigned int alignment;
+  };
+  auto const test = GENERATE(values<AllocationCase>({
+    {"unaligned",            17,  0 },
+    {"small alignment",      32,  8 },
+    {"cache-line alignment", 128, 64},
+  }));
+  CAPTURE(test.description, test.size, test.alignment);
+
+  MallocAllocator allocator("test_malloc", test.size, 1, test.alignment);
+  void           *ptr = allocator.alloc_void();
+
+  REQUIRE(ptr != nullptr);
+  if (test.alignment) {
+    CHECK(reinterpret_cast<uintptr_t>(ptr) % test.alignment == 0);
+  }
+  std::memset(ptr, 0x5a, test.size);
+  CHECK(static_cast<unsigned char *>(ptr)[test.size - 1] == 0x5a);
+  allocator.free_void(ptr);
+}
+
+#if defined(__linux__)
+TEST_CASE("MallocAllocator aborts on allocation failure", "[libts][allocator]")
+{
+  struct AllocationCase {
+    char const  *description;
+    unsigned int alignment;
+  };
+  auto const test = GENERATE(values<AllocationCase>({
+    {"unaligned", 0 },
+    {"aligned",   64},
+  }));
+  CAPTURE(test.description, test.alignment);
+
+  pid_t const child = fork();
+
+  REQUIRE(child >= 0);
+  if (child == 0) {
+    std::signal(SIGABRT, SIG_DFL);
+    // Limit only the child so allocation failure is deterministic and cannot
+    // exhaust the machine's memory or leave a core file behind. A large
+    // request cannot be satisfied from the heap inherited at fork.
+    rlimit const limit{0, 0};
+    if (setrlimit(RLIMIT_CORE, &limit) != 0 || setrlimit(RLIMIT_AS, &limit) != 0) {
+      _exit(2);
+    }
+    constexpr unsigned int allocation_size = 1U << 30;
+    MallocAllocator        allocator("test_malloc_failure", allocation_size, 1, test.alignment);
+    _exit(allocator.alloc_void() == nullptr ? 0 : 3);
+  }
+
+  int status = 0;
+
+  REQUIRE(waitpid(child, &status, 0) == child);
+  CAPTURE(status);
+  REQUIRE(WIFSIGNALED(status));
+  CHECK(WTERMSIG(status) == SIGABRT);
+}
+#endif
 
 // Counter to track constructor/destructor calls
 static int g_construct_count = 0;
