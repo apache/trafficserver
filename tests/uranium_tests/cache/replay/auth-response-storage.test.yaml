@@ -16,7 +16,7 @@
 
 # This replay file tests RFC 9111 Section 3.5: a shared cache does not store a
 # response to a request with Authorization, unless the response has public,
-# s-maxage, must-revalidate or proxy-revalidate.
+# s-maxage or must-revalidate. proxy-revalidate alone does not allow it.
 #
 # This replay file assumes that caching is enabled and
 # proxy.config.http.cache.ignore_authentication is set to 0 (current default).
@@ -243,7 +243,7 @@ sessions:
           status: 200
 
 
-  # proxy-revalidate: the response can be stored and served while it is fresh.
+  # proxy-revalidate only: the response must not be stored.
   - transactions:
       - client-request:
           method: "GET"
@@ -266,7 +266,8 @@ sessions:
         proxy-response:
           status: 200
 
-      # A request without Authorization.
+      # A request without Authorization. ATS did not store the response, so
+      # the request goes to the origin.
       - client-request:
           delay: 100ms
           method: "GET"
@@ -278,14 +279,16 @@ sessions:
               - [Host, example.com]
 
         proxy-request:
-          expect: absent
+          headers:
+            fields:
+              - [uuid, {value: proxy-revalidate-no-auth, as: equal}]
 
         server-response:
-          status: 400
-          reason: "Bad Request"
+          status: 404
+          reason: "Not Found"
           headers:
             fields:
               - [Content-Length, 0]
 
         proxy-response:
-          status: 200
+          status: 404
