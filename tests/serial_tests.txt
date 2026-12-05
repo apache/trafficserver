@@ -28,3 +28,6 @@ post/test_post_early_response_100_continue.py
 # Counts kTLS switches in /proc/net/tls_stat, which covers every socket in the
 # network namespace.
 tls/test_tls_openssl_ktls.py
+
+# Times probe latency on one ET_NET thread under bulk load; parallel tests would skew it.
+h2/test_net_thread_fairness.py
