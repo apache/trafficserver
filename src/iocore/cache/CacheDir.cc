@@ -1072,7 +1072,7 @@ Lrestart:
     return EVENT_CONT;
   }
   {
-    CACHE_TRY_LOCK(lock, gstripes[stripe_index]->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, gstripes[stripe_index], mutex->thread_holding);
     if (!lock.is_locked()) {
       trigger = eventProcessor.schedule_in(this, HRTIME_MSECONDS(cache_config_mutex_retry_delay));
       return EVENT_CONT;

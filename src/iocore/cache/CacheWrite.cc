@@ -80,7 +80,7 @@ CacheVC::updateVector(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
   }
   int ret = 0;
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked() || od->writing_vec) {
       VC_SCHED_LOCK_RETRY();
     }
@@ -272,7 +272,7 @@ CacheVC::openWriteCloseDir(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED *
 {
   cancel_trigger();
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       SET_HANDLER(&CacheVC::openWriteCloseDir);
       ink_assert(!is_io_in_progress());
@@ -329,7 +329,7 @@ CacheVC::openWriteCloseHeadDone(int event, Event *e)
     return EVENT_CONT;
   }
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       VC_LOCK_RETRY_EVENT();
     }
@@ -408,7 +408,7 @@ CacheVC::openWriteCloseDataDone(int event, Event *e)
     return openWriteCloseDir(event, e);
   }
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, this_ethread());
+    STRIPE_TRY_LOCK(lock, stripe, this_ethread());
     if (!lock.is_locked()) {
       VC_LOCK_RETRY_EVENT();
     }
@@ -502,7 +502,7 @@ CacheVC::openWriteWriteDone(int event, Event *e)
     return calluser(VC_EVENT_ERROR);
   }
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       VC_LOCK_RETRY_EVENT();
     }
@@ -655,7 +655,7 @@ CacheVC::openWriteOverwrite(int event, Event *e)
     goto Ldone;
   }
 Lcollision: {
-  CACHE_TRY_LOCK(lock, stripe->mutex, this_ethread());
+  STRIPE_TRY_LOCK(lock, stripe, this_ethread());
   if (!lock.is_locked()) {
     VC_LOCK_RETRY_EVENT();
   }
@@ -688,7 +688,7 @@ CacheVC::openWriteStartDone(int event, Event *e)
     set_io_not_in_progress();
   }
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       VC_LOCK_RETRY_EVENT();
     }

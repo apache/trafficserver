@@ -272,7 +272,7 @@ CacheVC::openReadFromWriter(int event, Event *e)
     od = nullptr; // only open for read so no need to close
     return free_CacheVC(this);
   }
-  CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+  STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
   if (!lock.is_locked()) {
     VC_SCHED_LOCK_RETRY();
   }
@@ -503,7 +503,7 @@ CacheVC::openReadClose(int event, Event * /* e ATS_UNUSED */)
   if (f.single_fragment && !f.hit_evacuate) {
     return free_CacheVC(this);
   }
-  CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+  STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
   if (!lock.is_locked()) {
     VC_SCHED_LOCK_RETRY();
   }
@@ -531,7 +531,7 @@ CacheVC::openReadReadDone(int event, Event *e)
   }
   set_io_not_in_progress();
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       VC_SCHED_LOCK_RETRY();
     }
@@ -729,7 +729,7 @@ CacheVC::openReadMain(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
       ts::Metrics::Counter::increment(cache_rsb.read_seek_fail);
       ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.read_seek_fail);
 
-      CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+      STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
       if (!lock.is_locked()) {
         SET_HANDLER(&CacheVC::openReadDirDelete);
         VC_SCHED_LOCK_RETRY();
@@ -781,7 +781,7 @@ Lread: {
   // EVENT_IMMEDIATE events. So, we have to cancel that trigger and set
   // a new EVENT_INTERVAL event.
   cancel_trigger();
-  CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+  STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
   if (!lock.is_locked()) {
     SET_HANDLER(&CacheVC::openReadMain);
     VC_SCHED_LOCK_RETRY();
@@ -843,7 +843,7 @@ CacheVC::openReadStartEarliest(int /* event ATS_UNUSED */, Event * /* e ATS_UNUS
     return free_CacheVC(this);
   }
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       VC_SCHED_LOCK_RETRY();
     }
@@ -1012,7 +1012,7 @@ CacheVC::openReadVecWrite(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */
     return openWriteCloseDir(EVENT_IMMEDIATE, nullptr);
   }
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       VC_SCHED_LOCK_RETRY();
     }
@@ -1055,20 +1055,23 @@ Lrestart:
 
 /*
   This code follows CacheVC::openReadStartEarliest closely,
-  if you change this you might have to change that.
+  if you change this you might have to change that. Unlike
+  openReadStartEarliest, it releases the stripe lock before it
+  loads the header and selects the alternate.
 */
 int
 CacheVC::openReadStartHead(int event, Event *e)
 {
-  intptr_t err = ECACHE_NO_DOC;
-  Doc     *doc = nullptr;
+  intptr_t err            = ECACHE_NO_DOC;
+  Doc     *doc            = nullptr;
+  bool     in_evac_window = false;
   cancel_trigger();
   set_io_not_in_progress();
   if (_action.cancelled) {
     return free_CacheVC(this);
   }
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       VC_SCHED_LOCK_RETRY();
     }
@@ -1114,119 +1117,15 @@ CacheVC::openReadStartHead(int event, Event *e)
       goto Lookup;
     }
     earliest_dir = dir;
-    CacheHTTPInfo *alternate_tmp;
-    if (frag_type == CACHE_FRAG_TYPE_HTTP) {
-      uint32_t uml;
-      ink_assert(doc->hlen);
-      if (!doc->hlen) {
-        goto Ldone;
-      }
-      if ((uml = this->load_http_info(&vector, doc)) != doc->hlen) {
-        if (buf) {
-          HTTPCacheAlt *alt        = reinterpret_cast<HTTPCacheAlt *>(doc->hdr());
-          int32_t       alt_length = 0;
-          // count should be reasonable, as vector is initialized and unlikely to be too corrupted
-          // by bad disk data - count should be the number of successfully unmarshalled alts.
-          for (int32_t i = 0; i < vector.count(); ++i) {
-            CacheHTTPInfo *info = vector.get(i);
-            if (info && info->m_alt) {
-              alt_length += info->m_alt->m_unmarshal_len;
-            }
-          }
-          Note("OpenReadHead failed for cachekey %X : vector inconsistency - "
-               "unmarshalled %d expecting %d in %d (base=%zu, ver=%d:%d) "
-               "- vector n=%d size=%d"
-               "first alt=%d[%s]",
-               key.slice32(0), uml, doc->hlen, doc->len, sizeof(Doc), doc->v_major, doc->v_minor, vector.count(), alt_length,
-               static_cast<int>(alt->m_magic),
-               (CacheAltMagic::ALIVE == alt->m_magic     ? "alive" :
-                CacheAltMagic::MARSHALED == alt->m_magic ? "serial" :
-                CacheAltMagic::DEAD == alt->m_magic      ? "dead" :
-                                                           "bogus"));
-          stripe->directory.remove(&key, stripe, &dir);
-        }
-        err = ECACHE_BAD_META_DATA;
-        goto Ldone;
-      }
-      if (cache_config_select_alternate) {
-        alternate_index = HttpTransactCache::SelectFromAlternates(&vector, &request, params);
-        if (alternate_index < 0) {
-          err = ECACHE_ALT_MISS;
-          goto Ldone;
-        }
-      } else {
-        alternate_index = 0;
-      }
-      alternate_tmp = vector.get(alternate_index);
-      if (!alternate_tmp->valid()) {
-        if (buf) {
-          Note("OpenReadHead failed for cachekey %X : alternate inconsistency", key.slice32(0));
-          stripe->directory.remove(&key, stripe, &dir);
-        }
-        goto Ldone;
-      }
-
-      alternate.copy_shallow(alternate_tmp);
-      alternate.object_key_get(&key);
-      doc_len = alternate.object_size_get();
-      if (key == doc->key) { // is this my data?
-        f.single_fragment = doc->single_fragment();
-        ink_assert(f.single_fragment); // otherwise need to read earliest
-        ink_assert(doc->hlen);
-        doc_pos = doc->prefix_len();
-        next_CacheKey(&key, &doc->key);
-      } else {
-        f.single_fragment = false;
-      }
-
-      // Now that we have selected an alternate, validate that the content length and object size match
-      MIMEField *field = alternate.response_get()->field_find(static_cast<std::string_view>(MIME_FIELD_CONTENT_LENGTH));
-      if (field) {
-        uint64_t cl = static_cast<uint64_t>(field->value_get_int64());
-        if (cl != doc_len) {
-          Warning("OpenReadHead failed for cachekey %X : alternate content length doesn't match doc_len %" PRId64 " != %" PRId64,
-                  key.slice32(0), cl, doc_len);
-          ts::Metrics::Counter::increment(cache_rsb.read_invalid);
-          ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.read_invalid);
-          err = ECACHE_BAD_META_DATA;
-          goto Ldone;
-        }
-      }
-
-    } else {
-      next_CacheKey(&key, &doc->key);
-      f.single_fragment = doc->single_fragment();
-      doc_pos           = doc->prefix_len();
-      doc_len           = doc->total_len;
-    }
-
-    if (dbg_ctl_cache_read.on()) { // amc debug
-      char xt[CRYPTO_HEX_SIZE], yt[CRYPTO_HEX_SIZE];
-      DbgPrint(dbg_ctl_cache_read, "CacheReadStartHead - read %s target %s - %s %d of %" PRId64 " bytes, %d fragments",
-               doc->key.toHexStr(xt), key.toHexStr(yt), f.single_fragment ? "single" : "multi", doc->len, doc->total_len,
-               alternate.get_frag_offset_count());
-    }
-    // the first fragment might have been gc'ed. Make sure the first
-    // fragment is there before returning CACHE_EVENT_OPEN_READ
-    // For zero-length documents, don't attempt to read additional fragments.
-    if (doc_len == 0 && !f.single_fragment) {
-      f.single_fragment = true;
-    }
-    if (!f.single_fragment) {
-      goto Learliest;
-    }
-
-    if (stripe->within_hit_evacuate_window(&dir) &&
-        (!cache_config_hit_evacuate_size_limit || doc_len <= static_cast<uint64_t>(cache_config_hit_evacuate_size_limit))) {
+    // The first fragment is found. Leaving this block releases the stripe lock. The document buffer may be shared
+    // with the RAM cache and other readers, but its header was unmarshalled under the stripe lock before the buffer
+    // was published, and nothing below writes it. The evacuation window reads the directory header, so read it now.
+    in_evac_window = stripe->within_hit_evacuate_window(&dir);
+    if (in_evac_window) {
       DDbg(dbg_ctl_cache_hit_evac, "dir: %" PRId64 ", write: %" PRId64 ", phase: %d", dir_offset(&dir),
            stripe->offset_to_vol_offset(stripe->directory.header->write_pos), stripe->directory.header->phase);
-      f.hit_evacuate = 1;
     }
-
-    first_buf = buf;
-    stripe->begin_read(this);
-
-    goto Lsuccess;
+    goto Lunlocked;
 
   Lread:
     // check for collision
@@ -1254,6 +1153,132 @@ CacheVC::openReadStartHead(int event, Event *e)
       return ret;
     }
   }
+  // A probe that ran out of collisions falls out of the locked block as a miss.
+  goto Ldone;
+Lunlocked: {
+  // Alternate selection reads the cached request and response headers in place. Those headers may be shared with
+  // other readers, so it must not write them, including through lazy caches such as HTTPHdr::url_get().
+  CacheHTTPInfo *alternate_tmp;
+  if (frag_type == CACHE_FRAG_TYPE_HTTP) {
+    uint32_t uml;
+    ink_assert(doc->hlen);
+    if (!doc->hlen) {
+      goto Ldone;
+    }
+    if ((uml = this->load_http_info(&vector, doc)) != doc->hlen) {
+      if (buf) {
+        HTTPCacheAlt *alt        = reinterpret_cast<HTTPCacheAlt *>(doc->hdr());
+        int32_t       alt_length = 0;
+        // count should be reasonable, as vector is initialized and unlikely to be too corrupted
+        // by bad disk data - count should be the number of successfully unmarshalled alts.
+        for (int32_t i = 0; i < vector.count(); ++i) {
+          CacheHTTPInfo *info = vector.get(i);
+          if (info && info->m_alt) {
+            alt_length += info->m_alt->m_unmarshal_len;
+          }
+        }
+        Note("OpenReadHead failed for cachekey %X : vector inconsistency - "
+             "unmarshalled %d expecting %d in %d (base=%zu, ver=%d:%d) "
+             "- vector n=%d size=%d"
+             "first alt=%d[%s]",
+             key.slice32(0), uml, doc->hlen, doc->len, sizeof(Doc), doc->v_major, doc->v_minor, vector.count(), alt_length,
+             static_cast<int>(alt->m_magic),
+             (CacheAltMagic::ALIVE == alt->m_magic     ? "alive" :
+              CacheAltMagic::MARSHALED == alt->m_magic ? "serial" :
+              CacheAltMagic::DEAD == alt->m_magic      ? "dead" :
+                                                         "bogus"));
+        err = ECACHE_BAD_META_DATA;
+        goto Lremove;
+      }
+      err = ECACHE_BAD_META_DATA;
+      goto Ldone;
+    }
+    if (cache_config_select_alternate) {
+      alternate_index = HttpTransactCache::SelectFromAlternates(&vector, &request, params);
+      if (alternate_index < 0) {
+        err = ECACHE_ALT_MISS;
+        goto Ldone;
+      }
+    } else {
+      alternate_index = 0;
+    }
+    alternate_tmp = vector.get(alternate_index);
+    if (!alternate_tmp->valid()) {
+      if (buf) {
+        Note("OpenReadHead failed for cachekey %X : alternate inconsistency", key.slice32(0));
+        goto Lremove;
+      }
+      goto Ldone;
+    }
+
+    alternate.copy_shallow(alternate_tmp);
+    alternate.object_key_get(&key);
+    doc_len = alternate.object_size_get();
+    if (key == doc->key) { // is this my data?
+      f.single_fragment = doc->single_fragment();
+      ink_assert(f.single_fragment); // otherwise need to read earliest
+      ink_assert(doc->hlen);
+      doc_pos = doc->prefix_len();
+      next_CacheKey(&key, &doc->key);
+    } else {
+      f.single_fragment = false;
+    }
+
+    // Now that we have selected an alternate, validate that the content length and object size match
+    MIMEField *field = alternate.response_get()->field_find(static_cast<std::string_view>(MIME_FIELD_CONTENT_LENGTH));
+    if (field) {
+      uint64_t cl = static_cast<uint64_t>(field->value_get_int64());
+      if (cl != doc_len) {
+        Warning("OpenReadHead failed for cachekey %X : alternate content length doesn't match doc_len %" PRId64 " != %" PRId64,
+                key.slice32(0), cl, doc_len);
+        ts::Metrics::Counter::increment(cache_rsb.read_invalid);
+        ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.read_invalid);
+        err = ECACHE_BAD_META_DATA;
+        goto Ldone;
+      }
+    }
+
+  } else {
+    next_CacheKey(&key, &doc->key);
+    f.single_fragment = doc->single_fragment();
+    doc_pos           = doc->prefix_len();
+    doc_len           = doc->total_len;
+  }
+
+  if (dbg_ctl_cache_read.on()) { // amc debug
+    char xt[CRYPTO_HEX_SIZE], yt[CRYPTO_HEX_SIZE];
+    DbgPrint(dbg_ctl_cache_read, "CacheReadStartHead - read %s target %s - %s %d of %" PRId64 " bytes, %d fragments",
+             doc->key.toHexStr(xt), key.toHexStr(yt), f.single_fragment ? "single" : "multi", doc->len, doc->total_len,
+             alternate.get_frag_offset_count());
+  }
+  // the first fragment might have been gc'ed. Make sure the first
+  // fragment is there before returning CACHE_EVENT_OPEN_READ
+  // For zero-length documents, don't attempt to read additional fragments.
+  if (doc_len == 0 && !f.single_fragment) {
+    f.single_fragment = true;
+  }
+  if (!f.single_fragment) {
+    goto Learliest;
+  }
+
+  if (in_evac_window &&
+      (!cache_config_hit_evacuate_size_limit || doc_len <= static_cast<uint64_t>(cache_config_hit_evacuate_size_limit))) {
+    f.hit_evacuate = 1;
+  }
+
+  first_buf = buf;
+  // begin_read() only preserves the earliest fragment of a multi-fragment document. Those went to
+  // openReadStartEarliest above, which calls it under the lock.
+
+  goto Lsuccess;
+}
+Lremove:
+  // A bad entry found after the lock was released. Remove it before failing the read, as the locked path does: the
+  // client will fetch and store a new copy, and the bad entry, earlier in the bucket chain, would hide it. key and
+  // dir still name the bad entry here, since key changes only once an alternate is chosen.
+  head_remove_err = err;
+  SET_HANDLER(&CacheVC::openReadHeadRemove);
+  return openReadHeadRemove(EVENT_IMMEDIATE, nullptr);
 Ldone:
   if (!f.lookup) {
     ts::Metrics::Counter::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
@@ -1285,12 +1310,35 @@ Learliest:
 }
 
 /*
+   Remove the directory entry openReadStartHead found bad after it released
+   the stripe lock, retrying until the lock is free, then fail the read with
+   the error openReadStartHead found.
+*/
+int
+CacheVC::openReadHeadRemove(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
+{
+  cancel_trigger();
+  {
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
+    if (!lock.is_locked()) {
+      VC_SCHED_LOCK_RETRY();
+    }
+    stripe->directory.remove(&key, stripe, &dir);
+  }
+  ink_assert(!f.lookup);
+  ts::Metrics::Counter::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
+  ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
+  _action.call_back(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<void *>(-head_remove_err));
+  return free_CacheVC(this);
+}
+
+/*
    Handle a directory delete event in case of some detected corruption.
 */
 int
 CacheVC::openReadDirDelete(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
 {
-  MUTEX_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+  STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
   if (!lock.is_locked()) {
     VC_SCHED_LOCK_RETRY();
   }

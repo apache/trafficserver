@@ -154,6 +154,7 @@ struct CacheVC : public CacheVConnection {
   int openReadFromWriterFailure(int event, Event *);
   int openReadChooseWriter(int event, Event *e);
   int openReadDirDelete(int event, Event *e);
+  int openReadHeadRemove(int event, Event *e);
 
   int openWriteCloseDir(int event, Event *e);
   int openWriteCloseHeadDone(int event, Event *e);
@@ -291,6 +292,7 @@ struct CacheVC : public CacheVConnection {
   int                       header_to_write_len;
   void                     *header_to_write;
   short                     writer_lock_retry;
+  int                       head_remove_err; // openReadStartHead error to report once openReadHeadRemove has removed the entry
   union {
     uint32_t flags;
     struct {

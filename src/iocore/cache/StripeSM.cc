@@ -1456,7 +1456,7 @@ int
 StripeSM::open_write_lock(CacheVC *cont, int allow_if_writers, int max_writers)
 {
   EThread *t = cont->mutex->thread_holding;
-  CACHE_TRY_LOCK(lock, mutex, t);
+  STRIPE_TRY_LOCK(lock, this, t);
   if (!lock.is_locked()) {
     return -1;
   }

@@ -59,6 +59,89 @@ struct EvacuationBlock;
   CACHE_MUTEX_RELEASE(_l)
 #endif
 
+/** Try-lock for a stripe mutex.
+
+  MutexTryLock holds a Ptr<ProxyMutex> copy, so every try, failed or not, does an atomic increment and decrement of the
+  mutex's reference count. On a hot stripe that count is the most contended cache line. A stripe and its mutex live
+  until shutdown, so a raw pointer is safe here. STRIPE_TRY_LOCK takes the stripe, not a mutex, so it only ever locks
+  a stripe's own mutex.
+ */
+class StripeTryLock
+{
+public:
+  StripeTryLock(
+#ifdef DEBUG
+    const SourceLocation &location, const char *ahandler,
+#endif
+    ProxyMutex *am, EThread *t)
+    : m(am)
+  {
+    lock_acquired = Mutex_trylock(
+#ifdef DEBUG
+      location, ahandler,
+#endif
+      m, t);
+  }
+
+  StripeTryLock(const StripeTryLock &)            = delete;
+  StripeTryLock &operator=(const StripeTryLock &) = delete;
+
+  ~StripeTryLock() { release(); }
+
+  void
+  release()
+  {
+    if (lock_acquired) {
+      Mutex_unlock(m, m->thread_holding);
+    }
+    lock_acquired = false;
+  }
+
+  /** Leave the mutex held for the next handler this thread runs, as MutexTryLock::hand_off does. */
+  bool
+  hand_off()
+  {
+    if (!lock_acquired || m->nthread_holding != 1) {
+      release();
+      return false;
+    }
+    m->adopt_pending = true;
+    lock_acquired    = false;
+    return true;
+  }
+
+  bool
+  is_locked() const
+  {
+    return lock_acquired;
+  }
+
+  const ProxyMutex *
+  get_mutex() const
+  {
+    return m;
+  }
+
+private:
+  ProxyMutex *m;
+  bool        lock_acquired = false;
+};
+
+#ifdef DEBUG
+#define STRIPE_MUTEX_TRY_LOCK(_l, _s, _t) StripeTryLock _l(MakeSourceLocation(), (char *)nullptr, (_s)->mutex.get(), _t)
+#else
+#define STRIPE_MUTEX_TRY_LOCK(_l, _s, _t) StripeTryLock _l((_s)->mutex.get(), _t)
+#endif
+
+#ifndef CACHE_LOCK_FAIL_RATE
+#define STRIPE_TRY_LOCK(_l, _s, _t) STRIPE_MUTEX_TRY_LOCK(_l, _s, _t)
+#else
+#define STRIPE_TRY_LOCK(_l, _s, _t)                                                   \
+  STRIPE_MUTEX_TRY_LOCK(_l, _s, _t);                                                  \
+  if ((uint32_t)_t->generator.random() < (uint32_t)(UINT_MAX * CACHE_LOCK_FAIL_RATE)) \
+  MUTEX_RELEASE(_l)
+#endif
+
 #define VC_LOCK_RETRY_EVENT()                                                                                         \
   do {                                                                                                                \
     ts::Metrics::Counter::increment(cache_rsb.stripe_lock_contention);                                                \
@@ -358,7 +441,7 @@ CacheVC::handleWriteLock(int /* event ATS_UNUSED */, Event *e)
   cancel_trigger();
   int ret = 0;
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       ts::Metrics::Counter::increment(cache_rsb.stripe_lock_contention);
       if (stripe->cache_vol) {
