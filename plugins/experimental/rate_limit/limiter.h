@@ -158,7 +158,7 @@ public:
 private:
   std::vector<std::shared_ptr<RateBucket>> _buckets;
   std::mutex                               _mutex;           // Protect the bucket list
-  bool                                     _running = false; // Is the Bucket manager thread running already ?
+  std::atomic<bool>                        _running = false; // Polled by the refill thread without holding _mutex
   std::thread                              _thread;          // The thread refilling the buckets
 
 }; // End class BucketManager

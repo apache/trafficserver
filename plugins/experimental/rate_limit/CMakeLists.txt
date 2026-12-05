@@ -32,3 +32,10 @@ add_atsplugin(
 target_link_libraries(rate_limit PRIVATE libswoc::libswoc yaml-cpp::yaml-cpp OpenSSL::SSL)
 verify_global_plugin(rate_limit)
 verify_remap_plugin(rate_limit)
+
+if(BUILD_TESTING)
+  add_executable(test_rate_limit unit_tests/test_limiter.cc limiter.cc)
+  target_include_directories(test_rate_limit PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(test_rate_limit PRIVATE Catch2::Catch2WithMain ts::tsutil libswoc::libswoc yaml-cpp::yaml-cpp)
+  add_catch2_test(NAME test_rate_limit COMMAND test_rate_limit)
+endif()
