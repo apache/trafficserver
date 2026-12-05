@@ -16,7 +16,7 @@
 
 # This replay file tests RFC 9111 Section 3.5: a shared cache does not store a
 # response to a request with Authorization, unless the response has public,
-# s-maxage or must-revalidate.
+# s-maxage, must-revalidate or proxy-revalidate.
 #
 # This replay file assumes that caching is enabled and
 # proxy.config.http.cache.ignore_authentication is set to 0 (current default).
@@ -71,7 +71,8 @@ sessions:
         proxy-response:
           status: 200
 
-      # A request without Authorization.
+      # A request without Authorization. ATS did not store the response, so
+      # the request goes to the origin.
       - client-request:
           delay: 100ms
           method: "GET"
@@ -81,6 +82,11 @@ sessions:
             fields:
               - [uuid, max-age-no-auth]
               - [Host, example.com]
+
+        proxy-request:
+          headers:
+            fields:
+              - [uuid, {value: max-age-no-auth, as: equal}]
 
         server-response:
           status: 404
@@ -221,6 +227,54 @@ sessions:
           headers:
             fields:
               - [uuid, must-revalidate-no-auth]
+              - [Host, example.com]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+
+
+  # proxy-revalidate: the response can be stored and served while it is fresh.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /auth/proxy-revalidate
+          headers:
+            fields:
+              - [uuid, proxy-revalidate-fill]
+              - [Host, example.com]
+              - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300, proxy-revalidate"]
+
+        proxy-response:
+          status: 200
+
+      # A request without Authorization.
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /auth/proxy-revalidate
+          headers:
+            fields:
+              - [uuid, proxy-revalidate-no-auth]
               - [Host, example.com]
 
         proxy-request:
