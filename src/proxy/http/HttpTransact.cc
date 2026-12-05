@@ -2338,6 +2338,16 @@ HttpTransact::DecideCacheLookup(State *s)
   return;
 }
 
+// Goes to the origin as a miss does, but without a cache write. For a request that must not use the cache after
+// DecideCacheLookup() decided to look up, for example a QUERY without a cache key after a redirect.
+void
+HttpTransact::SkipCacheLookup(State *s)
+{
+  s->cache_info.action   = CacheAction_t::NO_ACTION;
+  s->cache_lookup_result = CacheLookupResult_t::SKIPPED;
+  TRANSACT_RETURN(StateMachineAction_t::API_CACHE_LOOKUP_COMPLETE, HandleCacheOpenReadMissGoToOrigin);
+}
+
 void
 HttpTransact::LookupSkipOpenServer(State *s)
 {
@@ -6661,10 +6671,7 @@ HttpTransact::is_request_cache_lookupable(State *s)
     SET_VIA_STRING(VIA_DETAIL_TUNNEL, VIA_DETAIL_TUNNEL_METHOD);
     return false;
   }
-  // The cache key of a QUERY includes a digest of the request content. Without
-  // the digest the key is the key of a GET for the same URL, so a lookup can
-  // find and replace an object that belongs to a different request.
-  if (s->method == HTTP_WKSIDX_QUERY && (s->txn_conf->cache_query_method != 1 || !s->cache_info.request_body_digest_valid)) {
+  if (is_query_without_cache_key(s)) {
     SET_VIA_STRING(VIA_DETAIL_TUNNEL, VIA_DETAIL_TUNNEL_METHOD);
     return false;
   }
@@ -8307,13 +8314,20 @@ HttpTransact::handle_server_down(State *s)
 // This function is called by build_request() to determine if the conditional
 // headers should be removed from server request.
 bool
+HttpTransact::is_query_without_cache_key(State *s)
+{
+  return s->hdr_info.client_request.method_get_wksidx() == HTTP_WKSIDX_QUERY &&
+         (s->txn_conf->cache_query_method != 1 || !s->cache_info.request_body_digest_valid);
+}
+
+bool
 HttpTransact::is_request_likely_cacheable(State *s, HTTPHdr *request)
 {
-  bool const cacheable_query =
-    s->method == HTTP_WKSIDX_QUERY && s->txn_conf->cache_query_method == 1 && s->cache_info.request_body_digest_valid;
-
-  if ((s->method == HTTP_WKSIDX_GET || cacheable_query || s->api_req_cacheable) && !s->api_server_response_no_store &&
-      !request->presence(MIME_PRESENCE_AUTHORIZATION) &&
+  if (is_query_without_cache_key(s)) {
+    return false;
+  }
+  if ((s->method == HTTP_WKSIDX_GET || s->method == HTTP_WKSIDX_QUERY || s->api_req_cacheable) &&
+      !s->api_server_response_no_store && !request->presence(MIME_PRESENCE_AUTHORIZATION) &&
       (!request->presence(MIME_PRESENCE_RANGE) || s->txn_conf->cache_range_write)) {
     return true;
   }

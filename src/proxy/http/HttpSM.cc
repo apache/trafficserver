@@ -947,8 +947,8 @@ HttpSM::compute_request_body_digest()
 
 // Mixes the request body digest, when compute_request_body_digest() made one,
 // into a cache key that was built from the URL. The method check keeps the
-// digest out of the key after a redirect or a plugin changes the request to a
-// different method.
+// digest out of the key after a plugin changes the request to a different
+// method.
 void
 HttpSM::fold_request_body_digest(HttpCacheKey *key)
 {
@@ -5587,6 +5587,10 @@ HttpSM::do_cache_delete_all_alts()
   // Do not delete a non-existent object.
   ink_assert(t_state.cache_info.object_read);
 
+  if (HttpTransact::is_query_without_cache_key(&t_state)) {
+    return;
+  }
+
   // Address the object that was looked up. A redirect follow can look up a
   // different URL than cache_info.lookup_url, which is set once and does not
   // track the redirect when the pristine host header is maintained.
@@ -5687,6 +5691,15 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
   bool restore_client_request = false;
 
   ink_assert(pending_action.empty());
+
+  // The same outcome as a failed write lock on a redirect: no cache write, and no error for the client.
+  if (HttpTransact::is_query_without_cache_key(&t_state)) {
+    SMDbg(dbg_ctl_http_cache_write, "QUERY without a cache key, no cache write");
+    t_state.cache_open_write_fail_action = static_cast<MgmtByte>(CacheOpenWriteFailAction_t::DEFAULT);
+    t_state.cache_info.write_lock_state  = HttpTransact::CacheWriteLock_t::FAIL;
+    call_transact_and_set_next_state(nullptr);
+    return;
+  }
 
   if (t_state.redirect_info.redirect_in_process) {
     o_url = &(t_state.redirect_info.original_url);
@@ -8674,6 +8687,11 @@ HttpSM::set_next_state()
   }
 
   case HttpTransact::StateMachineAction_t::CACHE_LOOKUP: {
+    if (HttpTransact::is_query_without_cache_key(&t_state)) {
+      SMDbg(dbg_ctl_http_seq, "QUERY without a cache key, skipping the cache lookup");
+      call_transact_and_set_next_state(HttpTransact::SkipCacheLookup);
+      break;
+    }
     HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::state_cache_open_read);
     // Every lookup starts from the canonical key. A redirect follow or a read
     // retry looks up a different object than the one a previous compatibility
