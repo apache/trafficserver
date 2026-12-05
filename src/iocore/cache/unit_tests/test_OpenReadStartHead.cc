@@ -57,9 +57,10 @@ constexpr char const *FILLER_URL      = "http://www.example.com/open-read-start-
 constexpr std::size_t FILLER_SIZE = AGG_HIGH_WATER + 512 * 1024;
 
 // Each wait polls every POLL_MS for at most MAX_WAIT, so a callback that never comes fails its case in ten seconds, which
-// leaves an AddressSanitizer build room to spare. The limit is a clock time rather than a count of polls: the event queue
-// runs a timer this short on the loop's next turn, so a release build can poll thousands of times in a few milliseconds.
-constexpr int        POLL_MS  = 2;
+// leaves an AddressSanitizer build room to spare. The limit is a clock time rather than a count of polls. The event queue
+// runs any timer of 5 ms or less on the loop's next turn, so POLL_MS stays above that: a shorter one would spin, and the
+// RAM hit case's probe would take the stripe lock on every turn while the flush it waits for is trying to get it.
+constexpr int        POLL_MS  = 10;
 constexpr ink_hrtime MAX_WAIT = HRTIME_SECONDS(10);
 
 struct Gauges {
