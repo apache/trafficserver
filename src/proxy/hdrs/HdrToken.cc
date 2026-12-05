@@ -661,14 +661,19 @@ hdrtoken_method_tokenize(const char *string, int string_len)
   int         retval = -1;
   if (hdrtoken_is_wks(string)) {
     retval = hdrtoken_wks_to_index(string);
-    return retval;
-  }
-  retval = hdrtoken_tokenize(string, string_len, &string_out);
-  if (retval >= 0) {
-    if (strncmp(string, string_out, string_len) != 0) {
-      // Not a case match
-      retval = -1;
+  } else {
+    retval = hdrtoken_tokenize(string, string_len, &string_out);
+    if (retval >= 0) {
+      if (strncmp(string, string_out, string_len) != 0) {
+        // Not a case match
+        retval = -1;
+      }
     }
+  }
+  // A well-known string that is not a method, such as the field name "TE",
+  // is an unknown method. Code that uses the method index expects -1 for it.
+  if (retval >= 0 && hdrtoken_index_to_token_type(retval) != HdrTokenType::METHOD) {
+    retval = -1;
   }
   return retval;
 }

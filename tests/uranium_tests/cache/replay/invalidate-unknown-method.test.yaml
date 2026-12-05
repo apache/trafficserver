@@ -345,3 +345,104 @@ sessions:
           headers:
             fields:
               - [X-Response, { value: m-search-error-fill, as: equal }]
+
+  # A 200 response to TE invalidates the stored response. TE is also the name
+  # of a field, but it is not a well-known method.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/te
+          headers:
+            fields:
+              - [uuid, te-fill]
+              - [Host, example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+              - [X-Response, te-fill]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: te-fill, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/te
+          headers:
+            fields:
+              - [uuid, te-cached]
+              - [Host, example.com]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: te-fill, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "TE"
+          version: "1.1"
+          url: /invalidate/te
+          headers:
+            fields:
+              - [uuid, te-te]
+              - [Host, example.com]
+              - [Content-Length, 3]
+          content:
+            size: 3
+
+        server-response:
+          status: 200
+          reason: "OK"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/te
+          headers:
+            fields:
+              - [uuid, te-after]
+              - [Host, example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+              - [X-Response, te-after]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: te-after, as: equal }]
