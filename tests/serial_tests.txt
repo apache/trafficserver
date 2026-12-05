@@ -24,3 +24,7 @@ h2/test_h2_to_origin_safe_retry.py
 # Pins exec_thread.limit to 1 and asserts origin connection reuse from a single
 # shared pool; parallel load skews the pooling window this depends on.
 post/test_post_early_response_100_continue.py
+
+# Counts kTLS switches in /proc/net/tls_stat, which covers every socket in the
+# network namespace.
+tls/test_tls_openssl_ktls.py
