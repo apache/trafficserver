@@ -446,3 +446,244 @@ sessions:
           headers:
             fields:
               - [X-Response, { value: te-after, as: equal }]
+
+  # A 200 response to PATCH invalidates a stored response that has a
+  # different Vary value from the PATCH request.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-miss
+          headers:
+            fields:
+              - [uuid, vary-miss-a]
+              - [Host, example.com]
+              - [X-Variant, a]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+              - [Vary, X-Variant]
+              - [X-Response, vary-miss-a]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-miss-a, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-miss
+          headers:
+            fields:
+              - [uuid, vary-miss-a-cached]
+              - [Host, example.com]
+              - [X-Variant, a]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-miss-a, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "PATCH"
+          version: "1.1"
+          url: /invalidate/vary-miss
+          headers:
+            fields:
+              - [uuid, vary-miss-patch]
+              - [Host, example.com]
+              - [X-Variant, b]
+              - [Content-Length, 3]
+          content:
+            size: 3
+
+        server-response:
+          status: 200
+          reason: "OK"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-miss
+          headers:
+            fields:
+              - [uuid, vary-miss-a-after]
+              - [Host, example.com]
+              - [X-Variant, a]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+              - [Vary, X-Variant]
+              - [X-Response, vary-miss-a-after]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-miss-a-after, as: equal }]
+
+  # A 200 response to PATCH invalidates each stored response for the URL, not
+  # only the response that matches the PATCH request.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-hit
+          headers:
+            fields:
+              - [uuid, vary-hit-a]
+              - [Host, example.com]
+              - [X-Variant, a]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+              - [Vary, X-Variant]
+              - [X-Response, vary-hit-a]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-hit-a, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-hit
+          headers:
+            fields:
+              - [uuid, vary-hit-b]
+              - [Host, example.com]
+              - [X-Variant, b]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+              - [Vary, X-Variant]
+              - [X-Response, vary-hit-b]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-hit-b, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-hit
+          headers:
+            fields:
+              - [uuid, vary-hit-b-cached]
+              - [Host, example.com]
+              - [X-Variant, b]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-hit-b, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "PATCH"
+          version: "1.1"
+          url: /invalidate/vary-hit
+          headers:
+            fields:
+              - [uuid, vary-hit-patch]
+              - [Host, example.com]
+              - [X-Variant, a]
+              - [Content-Length, 3]
+          content:
+            size: 3
+
+        server-response:
+          status: 200
+          reason: "OK"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-hit
+          headers:
+            fields:
+              - [uuid, vary-hit-b-after]
+              - [Host, example.com]
+              - [X-Variant, b]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+              - [Vary, X-Variant]
+              - [X-Response, vary-hit-b-after]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-hit-b-after, as: equal }]

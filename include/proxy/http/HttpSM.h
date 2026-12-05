@@ -460,6 +460,8 @@ private:
   void do_cache_prepare_update();
   void do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_info, bool retry, bool allow_multiple = false);
   void do_cache_delete_all_alts();
+  void do_cache_remove_url();
+  bool does_response_invalidate_url();
   void do_cache_delete_compat_alts();
   void do_auth_callout();
   int  do_api_callout();
@@ -603,6 +605,8 @@ public:
   int64_t     plugin_id  = 0;
 
   CompatibilityCacheLookup compatibility_cache_lookup = CompatibilityCacheLookup::COMPAT_CACHE_LOOKUP_NORMAL;
+  // The cache has the URL, but no stored response matched the request.
+  bool cache_lookup_alt_miss = false;
 
 private:
   HttpTunnel tunnel;
