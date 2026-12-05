@@ -1033,7 +1033,7 @@ Http2ConnectionState::rcv_goaway_frame(const Http2Frame &frame)
 
     if (drain && survivors > 0) {
       Http2ConDebug(session, "Draining %u streams after GOAWAY last_stream_id=%u", survivors, goaway.last_streamid);
-      this->_peer_goaway_drain = true;
+      this->_outbound_drain = true;
       this->session->set_half_close_local_flag(true);
       return Http2Error(Http2ErrorClass::HTTP2_ERROR_CLASS_NONE);
     }
@@ -1722,11 +1722,14 @@ Http2ConnectionState::rcv_frame(const Http2Frame *frame)
 int
 Http2ConnectionState::main_event_handler(int event, void *edata)
 {
+  bool scheduled_fini = false;
+
   if (edata == zombie_event) {
     // zombie session is still around. Assert
     ink_release_assert(zombie_event == nullptr);
   } else if (edata == fini_event) {
-    fini_event = nullptr;
+    fini_event     = nullptr;
+    scheduled_fini = true;
   } else if (edata == _priority_event) {
     _priority_event = nullptr;
   } else if (edata == _data_event) {
@@ -1741,6 +1744,31 @@ Http2ConnectionState::main_event_handler(int event, void *edata)
   case HTTP2_SESSION_EVENT_FINI: {
     SCOPED_MUTEX_LOCK(lock, this->mutex, this_ethread());
     REMEMBER(event, this->recursion);
+
+    // On any thread, a FINI scheduled from another immediate event in the
+    // same queue drain runs before the net handler has written the frames
+    // queued ahead of it. On a thread with a poll event, such as the quiche
+    // UDP poll, so does a FINI scheduled from a timed event, because that
+    // thread runs its immediate events again before it does network I/O.
+    // Closing then discards those frames. Flush first: on a stream that is
+    // not a tunnel, every DATA frame but the last is queued with
+    // flush=false, and on a session a graceful shutdown already half-closed,
+    // the error sends no GOAWAY that would flush them. They would wait for
+    // the retransmit timer (write_time_threshold, 100 ms by default), long
+    // after this wait gives up. Then wait for them 1 ms at a time, at most
+    // FINI_WRITE_WAIT_MAX times. This bounds the wait; it does not guarantee
+    // delivery.
+    if (scheduled_fini && this->session != nullptr && this->session->has_unsent_data()) {
+      if (this->_fini_write_waits < FINI_WRITE_WAIT_MAX) {
+        ++this->_fini_write_waits;
+        Http2ConDebug(session, "waiting for queued frames to be written before closing (%d)", this->_fini_write_waits);
+        this->session->flush();
+        fini_event =
+          this_ethread()->schedule_in_local(static_cast<Continuation *>(this), HRTIME_MSECONDS(1), HTTP2_SESSION_EVENT_FINI);
+        break;
+      }
+      Http2ConDebug(session, "closing with %" PRId64 " bytes still unsent", this->session->unsent_bytes());
+    }
 
     ink_assert(this->fini_received == false);
     this->fini_received = true;
@@ -2341,9 +2369,9 @@ Http2ConnectionState::release_stream()
         // Can't do this because we just destroyed right here ^,
         // or we can use a local variable to do it.
         // session = nullptr;
-      } else if (_peer_goaway_drain) {
-        // Every stream left by the origin's GOAWAY is gone. The half-closed
-        // session cannot gain streams, so the count stays at zero.
+      } else if (_outbound_drain) {
+        // Every stream left on the draining origin session is gone. The
+        // half-closed session cannot gain streams, so the count stays at zero.
         if (fini_event == nullptr) {
           fini_event = this_ethread()->schedule_imm_local(static_cast<Continuation *>(this), HTTP2_SESSION_EVENT_FINI);
         }
@@ -2898,7 +2926,10 @@ Http2ConnectionState::send_rst_stream_frame(Http2StreamId id, Http2ErrorCode ec)
   Http2StreamDebug(session, id, "Send RST_STREAM frame: Error Code: %u", static_cast<uint32_t>(ec));
   ATS_PROBE3(http2_rst_stream_sent, this->session->get_connection_id(), id, static_cast<uint32_t>(ec));
 
-  if (ec != Http2ErrorCode::HTTP2_ERROR_NO_ERROR) {
+  // CANCEL only says the stream is no longer needed, so it is not a stream error. ATS cancels an
+  // origin stream whenever it gives up on one, on a timeout or a client abort, and counting those
+  // could push the session over proxy.config.http2.stream_error_rate_threshold and close it.
+  if (ec != Http2ErrorCode::HTTP2_ERROR_NO_ERROR && ec != Http2ErrorCode::HTTP2_ERROR_CANCEL) {
     Metrics::Counter::increment(http2_rsb.stream_errors_count);
     ++stream_error_count;
   }
@@ -3043,10 +3074,22 @@ Http2ConnectionState::_get_outstanding_settings_frame_limit() const
 }
 
 void
+Http2ConnectionState::drain_outbound_session(const char *reason)
+{
+  SCOPED_MUTEX_LOCK(lock, this->mutex, this_ethread());
+  if (!this->session->is_outbound() || this->session->get_half_close_local_flag()) {
+    return;
+  }
+  Http2ConDebug(session, "Draining the origin session because %s", reason);
+  this->_outbound_drain = true;
+  this->session->set_half_close_local_flag(true);
+}
+
+void
 Http2ConnectionState::_close_connection(Http2ErrorCode error_code)
 {
-  // A session draining the origin's GOAWAY is half-closed without having sent one.
-  if (!this->session->get_half_close_local_flag() || this->_peer_goaway_drain) {
+  // A draining origin session is half-closed without having sent GOAWAY.
+  if (!this->session->get_half_close_local_flag() || this->_outbound_drain) {
     this->send_goaway_frame(this->latest_streamid_in, error_code);
     this->session->set_half_close_local_flag(true);
   }

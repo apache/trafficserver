@@ -938,6 +938,17 @@ Thread Variables
    should improve the situation. Note that this setting should only be used by expert
    system tuners, and will not be beneficial with random fiddling.
 
+.. ts:cv:: CONFIG proxy.config.stats.deferred_counters INT 1
+
+   When enabled, each event thread sums its counter increments locally and applies them to the
+   shared counter metrics once per event loop turn. Every transaction updates dozens of counters,
+   and when every thread does that directly they contend for the same cache lines. As a result, a
+   counter read through :program:`traffic_ctl` or a stats plugin can lag the true value by one
+   event loop turn of the thread that incremented it, and code that increments a counter and
+   reads it back on the same thread may not see its own increment until the turn ends. Gauges,
+   such as current connection counts, are always updated immediately. Set to ``0`` to update
+   counters directly.
+
 Network
 =======
 
@@ -985,7 +996,8 @@ Network
    connections drops below this configured value, |TS| will begin accepting new
    connections from that IP while the number of concurrent connections remains
    below this limit. A value of 0 disables the per client concurrent connection
-   limit.
+   limit. A limit raised from 0 at runtime only counts connections accepted after
+   the change.
 
    See :ts:cv:`proxy.config.http.per_client.connection.exempt_list` for a way to
    allow (not count) certain client IP addresses when applying this limit.
@@ -1485,7 +1497,10 @@ uds-group
    This setting is not a destination host or address policy. Use outbound rules in
    :file:`ip_allow.yaml` to control which destination IP addresses may be used for ``CONNECT``
    tunnels. The default :file:`ip_allow.yaml` denies ``CONNECT`` tunnels to unspecified,
-   loopback, private, link-local, and IPv4-mapped IPv6 destination ranges.
+   loopback, private, link-local, and IPv4-mapped IPv6 destination ranges. It also denies
+   inbound ``CONNECT`` requests from clients other than ``127.0.0.1`` and ``::1``; see
+   :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>` to accept
+   ``CONNECT`` from a client network.
 
 
 .. ts:cv:: CONFIG proxy.config.http.forward_connect_method INT 0
@@ -2657,7 +2672,7 @@ Origin Server Connect Attempts
 
 .. ts:cv:: CONFIG proxy.config.http.post.check.content_length.enabled INT 1
 
-    Enables (``1``) or disables (``0``) checking the Content-Length: Header for a POST request.
+    Enables (``1``) or disables (``0``) checking the Content-Length: Header for a POST, PUT, PUSH, or QUERY request.
 
 .. ts:cv:: CONFIG proxy.config.http.reject_head_with_content INT 1
    :reloadable:
@@ -4620,34 +4635,6 @@ Logging Configuration
    summary log message for that interval until the message is emitted again
    outside of the throttled interval.
 
-.. ts:cv:: CONFIG proxy.config.http.slow.log.threshold INT 0
-   :reloadable:
-   :units: milliseconds
-
-   If set to a non-zero value :arg:`N` then any connection that takes longer than :arg:`N` milliseconds from accept to
-   completion will cause its timing stats to be written to the :ts:cv:`debugging log file
-   <proxy.config.output.logfile.name>`. This is identifying data about the transaction and all of the :cpp:type:`transaction milestones <TSMilestonesType>`.
-
-.. ts:cv:: CONFIG proxy.config.http2.connection.slow.log.threshold INT 0
-   :reloadable:
-   :units: milliseconds
-
-   If set to a non-zero value :arg:`N` then any HTTP/2 connection
-   that takes longer than :arg:`N` milliseconds from open to close will cause
-   its timing stats to be written to the :ts:cv:`debugging log file
-   <proxy.config.output.logfile.name>`. This is identifying data about the
-   transaction and all of the :cpp:type:`transaction milestones <TSMilestonesType>`.
-
-.. ts:cv:: CONFIG proxy.config.http2.stream.slow.log.threshold INT 0
-   :reloadable:
-   :units: milliseconds
-
-   If set to a non-zero value :arg:`N` then any HTTP/2 stream
-   that takes longer than :arg:`N` milliseconds from open to close will cause
-   its timing stats to be written to the :ts:cv:`debugging log file
-   <proxy.config.output.logfile.name>`. This is identifying data about the
-   transaction and all of the :cpp:type:`transaction milestones <TSMilestonesType>`.
-
 .. ts:cv:: CONFIG proxy.config.log.config.filename STRING logging.yaml
    :reloadable:
    :deprecated:
@@ -4840,7 +4827,7 @@ Diagnostic Logging Configuration
 
    Specifies how often the diagnostics log is rolled, in seconds. The timer starts on |TS| startup.
 
-.. ts:cv:: CONFIG proxy.config.diags.logfile.rolling_size_mb INT 100
+.. ts:cv:: CONFIG proxy.config.diags.logfile.rolling_size_mb INT 10
    :reloadable:
    :units: megabytes
 
@@ -5249,6 +5236,33 @@ SSL Termination
    The filename of the certificate authority that client certificates
    will be verified against.
 
+.. ts:cv:: CONFIG proxy.config.ssl.CA.rpk.filename STRING NULL
+
+   The PEM file containing the raw public key(s) (RFC 7250) that a client is trusted to present,
+   unless a :file:`sni.yaml` ``verify_client_ca_certs`` or ``verify_client_rpk_ca`` replaces this
+   setting for the connection's host. It is the raw public key counterpart of
+   :ts:cv:`proxy.config.ssl.CA.cert.filename`, and a relative path is resolved against
+   :ts:cv:`proxy.config.ssl.CA.cert.path`. The file may contain more than one key concatenated
+   together, which allows an "old" and a "new" key to be trusted at the same time during a planned
+   key rotation.
+
+   This only has an effect where a client credential is requested, which means either a non-zero
+   :ts:cv:`proxy.config.ssl.client.certification_level` or a :file:`sni.yaml` ``verify_client``
+   action covering the connection. The key of a client that authenticates with a raw public key is
+   then checked against this set in place of the certificate checks, and a key outside the set is
+   fatal to the connection. Replacing the contents of the file and running :option:`traffic_ctl
+   config reload` takes effect for new handshakes, and a TLS session a client authenticated under
+   the old set cannot be resumed under the new one.
+   If the file cannot be loaded, the failure is reported, a reload is marked failed, and no raw
+   public key is trusted through this setting until the file loads.
+
+   On HTTP/3, which :file:`sni.yaml` ``verify_client`` actions do not reach, this set applies to every
+   connection when |TS| is built with quiche. With OpenSSL's QUIC, no client raw public key is
+   accepted on HTTP/3.
+
+   Only available in builds linked against a TLS library with RFC 7250 support. If this is set on a
+   build without that support, |TS| logs a warning and ignores it.
+
 .. ts:cv:: CONFIG proxy.config.ssl.server.ticket_key.filename STRING NULL
 
    The filename of the default and global ticket key for SSL sessions. The location is relative to the
@@ -5558,6 +5572,40 @@ Client-Related Configuration
    Specifies the location of the certificate authority file against
    which the origin server will be verified.
 
+.. ts:cv:: CONFIG proxy.config.ssl.client.CA.rpk.filename STRING NULL
+   :reloadable:
+   :overridable:
+
+   The PEM file containing the raw public key(s) (RFC 7250) that an origin server is trusted to
+   present. It is the raw public key counterpart of
+   :ts:cv:`proxy.config.ssl.client.CA.cert.filename`, and a relative path is resolved against
+   :ts:cv:`proxy.config.ssl.client.CA.cert.path`. The file may contain more than one key
+   concatenated together, which allows an "old" and a "new" key to be trusted at the same time
+   during a planned key rotation.
+
+   Like the other outbound settings, a per-transaction override of this variable, for example with
+   :ref:`admin-plugins-conf-remap`, takes precedence over ``verify_server_rpk_ca`` in the origin's
+   :file:`sni.yaml` entry, which takes precedence over the global value. A relative path in an
+   override is resolved against the transaction's :ts:cv:`proxy.config.ssl.client.CA.cert.path`.
+   The file an override names is read the first time a transaction names it, and is read again
+   only after something else causes the TLS configuration to reload; replacing the file alone does
+   not. If it cannot be loaded, an error is logged and no raw public key is trusted through it.
+
+   When a set applies, |TS| accepts a raw public key from an origin in place of a certificate and
+   checks the key against that set. :ts:cv:`proxy.config.ssl.client.verify.server.policy` governs a
+   key outside the set as it does a failed certificate check. A raw public key carries no name, so
+   the ``NAME`` check of :ts:cv:`proxy.config.ssl.client.verify.server.properties` has nothing to
+   act on: any key in the global set authenticates every origin that has neither an override nor a
+   ``verify_server_rpk_ca`` of its own. Pin keys per origin in :file:`sni.yaml`, or per transaction,
+   where that is too broad. See ``verify_server_rpk_ca`` in :file:`sni.yaml` for how the set applies
+   to connections taken from the session pool.
+   If the global file cannot be loaded, the failure is reported, a reload is marked failed, and no
+   raw public key is trusted through the global value until the file loads.
+
+   Only available in builds linked against a TLS library with RFC 7250 support. If the global value
+   is set on a build without that support, |TS| logs a warning and ignores it; a per-transaction
+   override is ignored there without a warning.
+
 .. ts:cv:: CONFIG proxy.config.ssl.client.sni_policy STRING NULL
    :overridable:
 
@@ -5761,7 +5809,8 @@ TLS v1.3 0-RTT Configuration
 
 .. ts:cv:: CONFIG proxy.config.ssl.server.allow_early_data_params INT 0
 
-   Set to ``1`` to allow HTTP parameters on early data requests.
+   Set to ``1`` to allow HTTP parameters on early data requests. The parameters
+   are the query string of the URL and the content of a ``QUERY`` request.
 
 SNI Routing
 -----------
@@ -6275,6 +6324,30 @@ removed in the future without prior notice.
 
    Enables Stateless Retry.
 
+.. ts:cv:: CONFIG proxy.config.quic.server.listen_per_thread INT 1
+
+   With OpenSSL's QUIC, a connection is served on the net thread whose listener
+   accepted it. When this is ``1``, on Linux and FreeBSD, each QUIC port gets
+   one UDP socket and QUIC listener per net thread, all bound to the port with
+   ``SO_REUSEPORT``, and the kernel spreads incoming datagrams over the sockets
+   by a hash of the client and server addresses and ports. When it is ``0``, on
+   other platforms, or when the first socket cannot share the port, one socket
+   and one net thread serve every QUIC connection on the port. A port given an
+   inherited ``fd`` always has one socket. quiche ignores this setting.
+
+   OpenSSL's QUIC does not support connection migration: it asks clients not to
+   migrate and keeps sending to the address a connection started from. A client
+   whose address or port changes during a connection, for example after a NAT
+   rebinding, loses the connection with either setting. With per-thread listeners
+   its datagrams usually reach a listener that does not know the connection and
+   are dropped.
+
+   With either setting, another process that also sets ``SO_REUSEADDR`` can bind
+   the port. With per-thread listeners, a process of the same user that sets
+   ``SO_REUSEPORT`` also joins the group of sockets on the port and changes how
+   datagrams are spread over them, so established connections can land on
+   sockets that do not know them.
+
 .. ts:cv:: CONFIG proxy.config.quic.server.token_key.filename STRING NULL
    :reloadable:
 
@@ -6461,6 +6534,50 @@ removed in the future without prior notice.
 .. ts:cv:: CONFIG proxy.config.quic.max_send_udp_payload_size_out INT 65527
 
    Specified the maximum outgoing UDP payload size.
+
+.. ts:cv:: CONFIG proxy.config.quic.max_stream_send_buffer INT 262144
+   :units: bytes
+
+   The most stream data, in bytes, that |TS| hands the OpenSSL QUIC stack for one
+   stream at a time. The count covers data not yet sent and data sent but not yet
+   acknowledged by the client. It applies to the OpenSSL QUIC backend only.
+
+   This trades throughput against memory. A stream cannot have more than this much
+   data in flight, so it caps one stream's rate at about this value divided by the
+   round trip time: the default allows about 210 Mbps per stream at a 10 ms round
+   trip and about 40 Mbps at 50 ms. OpenSSL grows a stream's send buffer to fit
+   what it is given, up to its own limit of 6 MB, and does not shrink it again
+   until the stream ends, so each busy stream can keep up to this much memory for
+   its lifetime. Set to 8192, the size OpenSSL gives each new stream's send
+   buffer, no buffer grows, but one stream is capped at about 1.3 Mbps at a 50 ms
+   round trip. See also
+   :ts:cv:`proxy.config.quic.max_connection_send_buffer`.
+
+.. ts:cv:: CONFIG proxy.config.quic.max_connection_send_buffer INT 1048576
+   :units: bytes
+
+   The most stream data, in bytes, that |TS| hands the OpenSSL QUIC stack for all
+   the streams of one connection together, counted the same way as
+   :ts:cv:`proxy.config.quic.max_stream_send_buffer`. It applies to the OpenSSL QUIC
+   backend only.
+
+   This bounds how much data, not yet sent or not yet acknowledged, one connection
+   holds at once, which would otherwise grow with the number of streams the client
+   opens. It does not bound the memory allocated for the connection's send buffers,
+   which can be larger: |TS| counts what OpenSSL reports as used in each stream's
+   send buffer, not the size OpenSSL has allocated for it (see
+   `SSL_get_stream_write_buf_used and SSL_get_stream_write_buf_size
+   <https://docs.openssl.org/3.5/man3/SSL_get_value_uint/>`_). A buffer OpenSSL has
+   grown keeps its size after the client acknowledges the data, until its stream
+   ends, so a connection whose busy streams stay open can keep up to about
+   :ts:cv:`proxy.config.quic.max_stream_send_buffer` of buffer for each of them. A
+   lower value saves memory; a value below the per-stream limit times the number of
+   busy streams on a connection lowers their combined rate. Each stream that has data
+   to send may hold at most an equal share of this limit, but not below 16 KB (or
+   the per-stream limit, if that is smaller), so one stream cannot take the room
+   another needs. With more streams than this limit
+   divided by 16 KB, the shares add up to more than the limit, and the limit alone
+   decides how much each stream gets, in the order |TS| visits them.
 
 .. ts:cv:: CONFIG proxy.config.quic.disable_http_0_9 INT 1
 
@@ -6788,7 +6905,7 @@ Sockets
 
    .. seealso:: :ref:`admin-traffic-shaping`
 
-.. ts:cv:: CONFIG proxy.config.net.sock_notsent_lowat INT 16384
+.. ts:cv:: CONFIG proxy.config.net.sock_notsent_lowat INT 32768
    :overridable:
 
    Set socket option TCP_NOTSENT_LOWAT to specified value for a connection
@@ -6920,6 +7037,17 @@ Sockets
    on your configured RAM cache size.  On a running system, you can send SIGUSR1 to the ATS process to have it
    log the allocator statistics and see how many of each buffer size have been allocated.
 
+.. ts:cv:: CONFIG proxy.config.allocator.iobuf_thread_cache_size INT 524288
+
+   The maximum number of bytes of free IO buffer blocks each thread keeps for reuse, per buffer
+   size, for the ``4k``, ``8k``, ``16k`` and ``32k`` sizes. Freeing and reallocating these blocks
+   on the same thread then avoids the allocator's shared freelist, which all threads contend on.
+   A thread holds at most 512 blocks of any one size; a size that fits fewer than two blocks in
+   the budget is not cached. When a thread exceeds the limit, it returns blocks to the shared
+   freelist until a quarter of the limit remains. Set to ``0`` to disable these caches.
+
+   With the default, each thread can hold up to 2MB of free IO buffer blocks.
+
 .. ts:cv:: CONFIG proxy.config.ssl.misc.io.max_buffer_index INT 8
 
    Configures the max IOBuffer Block index used for various SSL Operations
@@ -7000,7 +7128,7 @@ Sockets
 IO_URING
 ========
 
-.. ts:cv:: CONFIG proxy.config.io_uring.entries INT 32
+.. ts:cv:: CONFIG proxy.config.io_uring.entries INT 1024
 
    Specify the number of entries in each io_uring.  There will be on io_uring instance per thread that uses io_uring
    for IO.  This parameter is passed to io_uring_queue_init.

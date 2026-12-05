@@ -53,6 +53,7 @@
 #include <openssl/ssl.h>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #if TS_HAS_QUICHE
 #include <quiche.h>
@@ -84,6 +85,16 @@ public:
   void                    init(SSL *ssl, QUICPacketHandler *packet_handler);
   void                    set_quic_endpoints(IpEndpoint const &local, IpEndpoint const &remote);
   QUICConnectionErrorUPtr create_openssl_stream(uint64_t flags, QUICStreamId &new_stream_id);
+
+  /** Run the TS_SSL_CLIENT_HELLO_HOOK hooks from the TLS ClientHello callback.
+   *
+   * Plugins read the ClientHello, which OpenSSL exposes only during that callback, so a hook that
+   * reenables the connection later has the remaining hooks run when OpenSSL calls back again.
+   *
+   * @param[in] ssl The SSL object of the ClientHello callback.
+   * @return The SSL_CLIENT_HELLO_* result for the ClientHello callback to return.
+   */
+  int run_client_hello_hooks(SSL *ssl);
 #elif TS_HAS_QUICHE
   void init(QUICVersion version, QUICConnectionId peer_cid, QUICConnectionId original_cid, UDPConnection *, QUICPacketHandler *);
   void init(QUICVersion version, QUICConnectionId peer_cid, QUICConnectionId original_cid, QUICConnectionId first_cid,
@@ -215,8 +226,7 @@ protected:
   }
 
 private:
-  SSL                      *_ssl;
-  QUICConfig::scoped_config _quic_config;
+  SSL *_ssl;
 
   QUICConnectionId _peer_quic_connection_id     = QUICConnectionId::ZERO(); // dst cid in local
   QUICConnectionId _peer_old_quic_connection_id = QUICConnectionId::ZERO(); // dst previous cid in local
@@ -233,8 +243,26 @@ private:
 
 #if TS_HAS_OPENSSL_QUIC
   std::unordered_map<QUICStreamId, SSL *> _openssl_streams;
-  std::string                             _cid_text;
-  std::string                             _negotiated_alpn;
+  // Streams the application has deleted whose SSL objects stay in _openssl_streams until
+  // OpenSSL holds nothing more for them.
+  std::unordered_set<QUICStreamId> _openssl_draining_streams;
+  // Streams whose sending side was reset, or whose connection closed: ATS offers them no
+  // more data, though the application may still have some.
+  std::unordered_set<QUICStreamId> _openssl_write_closed_streams;
+  std::string                      _cid_text;
+  std::string                      _negotiated_alpn;
+
+  // The most data OpenSSL may hold for one stream and for the whole connection, counting
+  // data not yet sent and data sent but not yet acknowledged.
+  uint64_t _max_stream_send_buffer     = 0;
+  uint64_t _max_connection_send_buffer = 0;
+  // What OpenSSL holds for all of this connection's streams, draining ones included: measured
+  // at the start of each pass over the streams and raised by every write during the pass.
+  uint64_t _openssl_send_buffered = 0;
+  // How many streams that OpenSSL can still write to had data to send at the start of the
+  // pass, leaving out streams whose sending side was reset or whose connection closed. They
+  // split the connection limit between them. Valid only during a pass.
+  size_t _openssl_streams_with_data = 0;
 #elif TS_HAS_QUICHE
   UDPConnection *_udp_con    = nullptr;
   quiche_conn   *_quiche_con = nullptr;
@@ -262,12 +290,16 @@ private:
   void _handle_interval();
 
 #if TS_HAS_OPENSSL_QUIC
-  void _handle_openssl_events();
-  void _accept_openssl_streams();
-  void _process_openssl_streams();
-  void _schedule_openssl_event(bool delay = true);
-  void _unschedule_openssl_event();
-  bool _openssl_connection_closed() const;
+  void     _handle_openssl_events();
+  void     _accept_openssl_streams();
+  void     _process_openssl_streams();
+  uint64_t _openssl_stream_held(QUICStreamId stream_id, SSL *stream_ssl);
+  bool     _openssl_stream_write_closed(QUICStreamId stream_id, SSL *stream_ssl);
+  void     _schedule_openssl_event(bool delay = true);
+  void     _unschedule_openssl_event();
+  bool     _openssl_connection_closed() const;
+
+  bool _client_hello_rejected = false;
 #endif
 
   void _propagate_event(int event);

@@ -2308,6 +2308,7 @@ main(int /* argc ATS_UNUSED */, const char **argv)
   }
 
   thread_max_heartbeat_mseconds = RecGetRecordInt("proxy.config.thread.max_heartbeat_mseconds").value_or(0);
+  thread_deferred_counters      = RecGetRecordInt("proxy.config.stats.deferred_counters").value_or(0) != 0;
 
 #if TS_USE_LINUX_IO_URING
   configure_io_uring();
@@ -2507,8 +2508,10 @@ main(int /* argc ATS_UNUSED */, const char **argv)
 
     udpNet.register_event_type();
     if (num_of_udp_threads) {
-      udpNet.start(num_of_udp_threads, stacksize);
+      // The last ET_UDP thread to start runs the callback, so it must be in
+      // place before the threads are spawned or main() waits for them forever.
       eventProcessor.thread_group[ET_UDP]._afterStartCallback = init_HttpProxyServer;
+      udpNet.start(num_of_udp_threads, stacksize);
     }
 
     // Initialize Response Body Factory

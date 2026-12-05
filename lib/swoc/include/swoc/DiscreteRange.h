@@ -1274,11 +1274,12 @@ template <typename METRIC, typename PAYLOAD>
 void
 DiscreteSpace<METRIC, PAYLOAD>::remove(DiscreteSpace::Node *node, bool update_tree) {
   _list.erase(node);
-  _fa.destroy(node);
-  if (!update_tree) {
-    return;
+  // Take @a node out of the tree while it is still alive: destroy() ends its lifetime and
+  // overwrites its vtable pointer with the free list link.
+  if (update_tree) {
+    _root = static_cast<Node *>(node->remove());
   }
-  _root = static_cast<Node *>(node->remove());
+  _fa.destroy(node);
 }
 
 template <typename METRIC, typename PAYLOAD>
@@ -1329,6 +1330,9 @@ template <typename METRIC, typename PAYLOAD>
 DiscreteSpace<METRIC, PAYLOAD> &
 DiscreteSpace<METRIC, PAYLOAD>::erase(DiscreteSpace::range_type const &range) {
   Node *n = this->lower_node(range.min()); // current node.
+  if (nullptr == n) { // @a range starts before every range, so start at the first one.
+    n = this->head();
+  }
   while (n) {
     auto nn = next(n);            // cache in case @a n disappears.
     if (n->min() > range.max()) { // cleared the target range, done.

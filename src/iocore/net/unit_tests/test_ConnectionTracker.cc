@@ -22,7 +22,6 @@
  */
 
 #include "iocore/net/ConnectionTracker.h"
-#include "iocore/net/Net.h"
 #include "tscore/ink_inet.h"
 #include "tsutil/Metrics.h"
 
@@ -123,7 +122,6 @@ test_config()
   static bool                            initialized = false;
 
   if (!initialized) {
-    ink_net_init(NET_SYSTEM_MODULE_PUBLIC_VERSION);
     ConnectionTracker::config_init(&global, &txn, [](const char *, RecDataT, RecData, void *) -> int { return REC_ERR_OKAY; });
     initialized = true;
   }
@@ -295,4 +293,70 @@ TEST_CASE("ConnectionTracker aggregate metric publication", "[libinknet][Connect
       CHECK(is_published("proxy.process.http.per_server.current_connection.10.9.8.6:80"));
     }
   }
+}
+
+TEST_CASE("Connection tracker client exempt list", "[libinknet][ConnectionTracker]")
+{
+  test_config();
+
+  IpEndpoint addr_in;
+  IpEndpoint addr_out;
+  REQUIRE(ats_ip_pton("192.168.1.100", &addr_in) == 0);
+  REQUIRE(ats_ip_pton("10.0.0.1", &addr_out) == 0);
+
+  ConnectionTracker::clear_client_exempt_list();
+  CHECK_FALSE(ConnectionTracker::is_client_exempt(addr_in));
+  CHECK_FALSE(ConnectionTracker::is_client_exempt(addr_out));
+
+  swoc::IPRange range;
+  REQUIRE(range.load("192.168.1.0/24"));
+  ConnectionTracker::add_client_exempt_range(range);
+
+  CHECK(ConnectionTracker::is_client_exempt(addr_in));
+  CHECK_FALSE(ConnectionTracker::is_client_exempt(addr_out));
+
+  ConnectionTracker::remove_client_exempt_range(range);
+  CHECK_FALSE(ConnectionTracker::is_client_exempt(addr_in));
+
+  swoc::IPRangeSet range_set;
+  range_set.mark(range);
+  ConnectionTracker::set_client_exempt_list(range_set);
+  CHECK(ConnectionTracker::is_client_exempt(addr_in));
+
+  ConnectionTracker::clear_client_exempt_list();
+  CHECK_FALSE(ConnectionTracker::is_client_exempt(addr_in));
+}
+
+TEST_CASE("Connection tracker client exempt list remove covering range", "[libinknet][ConnectionTracker]")
+{
+#if defined(TS_TEST_EXTERNAL_LIBSWOC)
+  // The erase fix is in lib/swoc/include/swoc/DiscreteRange.h, which this build does not use.
+  SKIP("built against an external libswoc, which may not have the DiscreteSpace::erase fix");
+#endif
+  test_config();
+
+  IpEndpoint covered;
+  IpEndpoint above;
+  REQUIRE(ats_ip_pton("192.168.1.100", &covered) == 0);
+  REQUIRE(ats_ip_pton("192.168.2.1", &above) == 0);
+
+  ConnectionTracker::clear_client_exempt_list();
+  swoc::IPRange host;
+  REQUIRE(host.load("192.168.1.100"));
+  CHECK(ConnectionTracker::add_client_exempt_range(host));
+  swoc::IPRange other;
+  REQUIRE(other.load("192.168.2.1"));
+  CHECK(ConnectionTracker::add_client_exempt_range(other));
+  REQUIRE(ConnectionTracker::is_client_exempt(covered));
+  REQUIRE(ConnectionTracker::is_client_exempt(above));
+
+  // Removing a network that starts below every entry un-exempts the entry it covers and
+  // leaves the entry above it.
+  swoc::IPRange net;
+  REQUIRE(net.load("192.168.1.0/24"));
+  CHECK(ConnectionTracker::remove_client_exempt_range(net));
+  CHECK_FALSE(ConnectionTracker::is_client_exempt(covered));
+  CHECK(ConnectionTracker::is_client_exempt(above));
+
+  ConnectionTracker::clear_client_exempt_list();
 }

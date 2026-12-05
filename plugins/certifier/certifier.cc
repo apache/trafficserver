@@ -194,39 +194,38 @@ public:
   void
   prepend(SslData *data)
   {
+    TSAssert(data != nullptr);
     TSMutexLock(list_mutex);
     std::unique_ptr<SslData> local = nullptr;
-    if (data != nullptr) {
-      // If data is the most recent node in the list,
-      // we leave it unchanged.
-      if (head != data) {
-        // Remove data from the list (does size decrement)
-        remove_from_list(data);
+    // If data is the most recent node in the list,
+    // we leave it unchanged.
+    if (head != data) {
+      // Remove data from the list (does size decrement)
+      remove_from_list(data);
 
-        // Prepend to head
-        data->prev = nullptr;
-        data->next = head;
-        if (data->next != nullptr) {
-          data->next->prev = data;
-        }
-        head = data;
-        if (tail == nullptr) {
-          tail = data;
-        }
+      // Prepend to head
+      data->prev = nullptr;
+      data->next = head;
+      if (data->next != nullptr) {
+        data->next->prev = data;
+      }
+      head = data;
+      if (tail == nullptr) {
+        tail = data;
+      }
 
-        // Remove oldest node if size exceeds limit
-        if (++size > limit) {
-          Dbg(dbg_ctl, "%s: removing '%s'", __func__, tail->commonName.c_str());
-          auto iter = cnDataMap.find(tail->commonName);
-          if (iter != cnDataMap.end()) {
-            local = std::move(iter->second); // copy ownership
-            cnDataMap.erase(iter);
-          }
-          if ((tail = tail->prev) != nullptr) {
-            tail->next = nullptr;
-          }
-          size -= 1;
+      // Remove oldest node if size exceeds limit
+      if (++size > limit) {
+        Dbg(dbg_ctl, "%s: removing '%s'", __func__, tail->commonName.c_str());
+        auto iter = cnDataMap.find(tail->commonName);
+        if (iter != cnDataMap.end()) {
+          local = std::move(iter->second); // copy ownership
+          cnDataMap.erase(iter);
         }
+        if ((tail = tail->prev) != nullptr) {
+          tail->next = nullptr;
+        }
+        size -= 1;
       }
     }
     Dbg(dbg_ctl, "%s: prepending '%s' to LRU ... list size: %d, map size: %d", __func__, data->commonName.c_str(), size,
@@ -456,7 +455,10 @@ shadow_cert_generator(TSCont contp, TSEvent /* event ATS_UNUSED */, void * /* ed
   FILE       *fp = nullptr;
   /// If directory doesn't exist, create one
   if (stat(path.c_str(), &st) == -1) {
-    mkdir(path.c_str(), 0755);
+    // Without the directory a newly signed certificate is still served, but it cannot be saved.
+    if (mkdir(path.c_str(), 0755) == -1 && errno != EEXIST) {
+      Dbg(dbg_ctl, "%s: error creating directory %s: %s", __func__, path.c_str(), strerror(errno));
+    }
   } else {
     /// Try open the file if directory exists
     fp = fopen(cert_filename.c_str(), "rt");

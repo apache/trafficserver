@@ -127,11 +127,22 @@ TEST_CASE("XPACK_String", "[xpack]")
     {(char *)"\xff\xff\xff\xff",        4,
      (uint8_t *)"\x04"
                 "\xff\xff\xff\xff",                                                                     5 },
+    {(char *)"XZ",                      2,
+     (uint8_t *)"\x02"
+                "XZ",                                                                                   3 },
+    {(char *)"a",                       1,
+     (uint8_t *)"\x01"
+                "a",                                                                                    2 },
+    {(char *)"aaa",                     3,
+     (uint8_t *)"\x82"
+                "\x18\xc7",                                                                             3 },
+    {(char *)"BCDEFGHIX",               9,
+     (uint8_t *)"\x88"
+                "\xbb\x7a\xfe\x0c\x38\xb1\xe4\xfc",                                                     9 },
   };
 
   SECTION("Encoding")
   {
-    // FIXME Current encoder support only huffman coding.
     for (unsigned int i = 2; i < sizeof(string_test_case) / sizeof(string_test_case[0]); i++) {
       uint8_t buf[BUFSIZE_FOR_REGRESSION_TEST] = {0};
       int64_t len = xpack_encode_string(buf, buf + BUFSIZE_FOR_REGRESSION_TEST, string_test_case[i].raw_string,
@@ -590,6 +601,31 @@ TEST_CASE("XPACK_String", "[xpack]")
 
       dt.insert_entry(name, value);
     }
+  }
+
+  SECTION("Dynamic Table whose size does not divide 2^32")
+  {
+    // The entry slots form a ring of as many slots as the table has bytes. Older entries are found by stepping back from the
+    // newest, and that step has to wrap within the ring for any size, not only for powers of two.
+    XpackDynamicTable dt(220);
+    const char       *name      = nullptr;
+    size_t            name_len  = 0;
+    const char       *value     = nullptr;
+    size_t            value_len = 0;
+
+    REQUIRE(dt.insert_entry("name0", "value0").index == 0);
+    REQUIRE(dt.insert_entry("name1", "value1").index == 1);
+    REQUIRE(dt.entries_inserted() == 2);
+
+    XpackLookupResult result = dt.lookup(0, &name, &name_len, &value, &value_len);
+
+    REQUIRE(result.match_type == XpackLookupResult::MatchType::EXACT);
+    REQUIRE(std::string_view(name, name_len) == "name0");
+    REQUIRE(std::string_view(value, value_len) == "value0");
+
+    result = dt.lookup_relative(1, &name, &name_len, &value, &value_len);
+    REQUIRE(result.match_type == XpackLookupResult::MatchType::EXACT);
+    REQUIRE(std::string_view(name, name_len) == "name0");
   }
 }
 

@@ -220,6 +220,14 @@ TEST_CASE("MAKE_ACTION_RESULT encodes a small integer with the low bit set so ca
   REQUIRE(reinterpret_cast<uintptr_t>(s) == ((7u << 1) + 1u));
 }
 
+TEST_CASE("MAKE_ACTION_RESULT encodes the value of its entire argument expression", "[inkevent][action]")
+{
+  bool const select_first = GENERATE(true, false);
+
+  REQUIRE(reinterpret_cast<uintptr_t>(MAKE_ACTION_RESULT(select_first ? 3u : 4u)) == (select_first ? 7u : 9u));
+  REQUIRE(reinterpret_cast<uintptr_t>(MAKE_ACTION_RESULT(4u | 2u)) == 13u);
+}
+
 TEST_CASE("ACTION_RESULT_DONE and ACTION_IO_ERROR are distinct sentinels with the low bit set", "[inkevent][action]")
 {
   REQUIRE((reinterpret_cast<uintptr_t>(ACTION_RESULT_DONE) & 1u) == 1u);

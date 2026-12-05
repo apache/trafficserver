@@ -266,6 +266,9 @@ free_CacheEvacuateDocVC(CacheEvacuateDocVC *cont)
 inline int
 CacheVC::calluser(int event)
 {
+  if (stripe) {
+    Mutex_release_unadopted(stripe->mutex.get(), this_ethread());
+  }
   recursive++;
   ink_assert(!stripe || this_ethread() != stripe->mutex->thread_holding);
   vio.cont->handleEvent(event, &vio);
@@ -280,6 +283,9 @@ CacheVC::calluser(int event)
 inline int
 CacheVC::callcont(int event)
 {
+  if (stripe) {
+    Mutex_release_unadopted(stripe->mutex.get(), this_ethread());
+  }
   recursive++;
   ink_assert(!stripe || this_ethread() != stripe->mutex->thread_holding);
   _action.continuation->handleEvent(event, this);
@@ -355,7 +361,7 @@ CacheVC::handleWriteLock(int /* event ATS_UNUSED */, Event *e)
     CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
     if (!lock.is_locked()) {
       ts::Metrics::Counter::increment(cache_rsb.stripe_lock_contention);
-      if (stripe && stripe->cache_vol) {
+      if (stripe->cache_vol) {
         ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.stripe_lock_contention);
       }
       set_agg_write_in_progress();

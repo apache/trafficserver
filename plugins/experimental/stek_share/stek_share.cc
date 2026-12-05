@@ -24,7 +24,6 @@
 
 #include <iostream>
 #include <fstream>
-#include <thread>
 #include <utility>
 
 #include <openssl/ssl.h>
@@ -93,9 +92,11 @@ static int
 shutdown_handler(TSCont /* contp ATS_UNUSED */, TSEvent event, void * /* edata ATS_UNUSED */)
 {
   if (event == TS_EVENT_LIFECYCLE_SHUTDOWN) {
+    // Stop the updater before tearing raft down: it calls into the raft server
+    // and dereferences the state machine, which shutdown() stops and reset() frees.
+    plugin_threads.terminate();
     stek_share_server.raft_launcher.shutdown();
     stek_share_server.reset();
-    plugin_threads.terminate();
   }
   return 0;
 }
@@ -376,7 +377,7 @@ append_log(const void *data, int data_len)
 
   // Do append.
   std::shared_lock         lock(stek_share_server.raft_mutex);
-  nuraft::ptr<raft_result> ret = stek_share_server.raft_instance->append_entries({new_log});
+  nuraft::ptr<raft_result> ret = stek_share_server.raft_instance->append_entries({std::move(new_log)});
 
   if (!ret->get_accepted()) {
     // Log append rejected, usually because this node is not a leader.
@@ -419,10 +420,6 @@ print_status()
 static void *
 stek_updater(void * /* arg ATS_UNUSED */)
 {
-  plugin_threads.store(::pthread_self());
-  ::pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, nullptr);
-  ::pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, nullptr);
-
   Dbg(dbg_ctl, "Starting STEK updater thread");
 
   while (!plugin_threads.is_shut_down()) {
@@ -455,12 +452,16 @@ stek_updater(void * /* arg ATS_UNUSED */)
       std::shared_lock init_lock(stek_share_server.raft_mutex);
       if (!stek_share_server.raft_instance || !stek_share_server.raft_instance->is_initialized()) {
         init_lock.unlock();
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        plugin_threads.sleep_for(std::chrono::milliseconds(250));
         continue;
       }
       init_lock.unlock();
 
+      // reset() can clear raft_instance between the two locks.
       std::shared_lock leader_lock(stek_share_server.raft_mutex);
+      if (!stek_share_server.raft_instance) {
+        continue;
+      }
       if (stek_share_server.raft_instance->is_leader()) {
         // We only need to generate new STEK if this server is the leader.
         // Otherwise we wake up every 10 seconds to see whether a new STEK has been received.
@@ -506,9 +507,10 @@ stek_updater(void * /* arg ATS_UNUSED */)
         std::shared_lock sm_lock(stek_share_server.sm_mutex);
         auto             sm = dynamic_cast<STEKShareSM *>(stek_share_server.sm_instance.get());
 
-        // Check whether we received a new key.
+        // Check whether we received a new key. reset() clears the state machine before it waits for raft_mutex, so a reload
+        // or shutdown can leave it null here even while leader_lock holds raft_mutex.
         // TODO: retry updating STEK when failed
-        if (sm->received_stek(&curr_stek)) {
+        if (sm != nullptr && sm->received_stek(&curr_stek)) {
           Dbg(dbg_ctl, "Received new STEK: %s",
               hex_str(std::string(reinterpret_cast<char *>(&curr_stek), SSL_TICKET_KEY_SIZE)).c_str());
 
@@ -533,7 +535,7 @@ stek_updater(void * /* arg ATS_UNUSED */)
       // that server might receive multiple keys (the ones it missed) when it reconnects. Since we only need the
       // most recent one, and to save time, we check back every 10 seconds in hope that the barrage of incoming
       // keys has finished, and if not the second time around it'll definitely has.
-      std::this_thread::sleep_for(std::chrono::seconds(10));
+      plugin_threads.sleep_for(std::chrono::seconds(10));
     }
 
     stek_share_server.config_reloading = false;
@@ -571,7 +573,11 @@ TSPluginInit(int argc, const char *argv[])
       if (init_raft(nuraft::cs_new<STEKShareSM>(), config) == 0) {
         backup_config(config);
         Dbg(dbg_ctl, "Server ID: %d, Endpoint: %s", config->server_id, config->endpoint.c_str());
-        TSThreadCreate(stek_updater, nullptr);
+        if (TSThread updater = TSThreadCreate(stek_updater, nullptr); updater != nullptr) {
+          plugin_threads.store(updater);
+        } else {
+          TSError("[%s] Failed to create the STEK updater thread.", PLUGIN_NAME);
+        }
       } else {
         TSError("[%s] Raft initialization failed.", PLUGIN_NAME);
       }

@@ -284,8 +284,13 @@ HttpSM::~HttpSM()
 {
   http_parser_clear(&http_parser);
 
-  // coverity[exn_spec_violation] - release() only does ref counting and delete on POD types
-  HttpConfig::release(t_state.http_config_param);
+  if (_http_config_lease) {
+    _http_config_lease.reset();
+  } else {
+    // Callers that set http_config_param themselves, such as unit tests, hand over an acquired reference.
+    // coverity[exn_spec_violation] - release() only does ref counting and delete on POD types
+    HttpConfig::release(t_state.http_config_param);
+  }
 
   // coverity[exn_spec_violation] - cancel_pending_action() cancels pending cache work and clears tracked pointers
   cache_sm.cancel_pending_action();
@@ -327,9 +332,10 @@ HttpSM::init(bool from_early_data)
   ATS_PROBE1(milestone_sm_start, sm_id);
   t_state.state_machine = this;
 
-  t_state.http_config_param = HttpConfig::acquire();
-  // Acquire a lease on the global remap / rewrite table (stupid global name ...)
-  m_remap = rewrite_table.load(std::memory_order_acquire);
+  _http_config_lease        = configProcessor.get_leased(HttpConfig::config_id());
+  t_state.http_config_param = static_cast<HttpConfigParams *>(_http_config_lease.get());
+  // Acquire a lease on the global remap / rewrite table
+  m_remap = RewriteTable::load_leased();
 
   // Simply point to the global config for the time being, no need to copy this
   // entire struct if nothing is going to change it.
@@ -765,18 +771,24 @@ HttpSM::state_read_client_request_header(int event, void *data)
     }
 
     if (_from_early_data) {
-      // Only allow early data for safe methods defined in RFC7231 Section 4.2.1.
-      // https://tools.ietf.org/html/rfc7231#section-4.2.1
-      SMDbg(dbg_ctl_ssl_early_data, "%d", t_state.hdr_info.client_request.method_get_wksidx());
-      if (!HttpTransactHeaders::is_method_safe(t_state.hdr_info.client_request.method_get_wksidx())) {
+      // Only allow early data for safe methods (RFC 9110, section 9.2.1, and QUERY).
+      HTTPHdr const &request = t_state.hdr_info.client_request;
+
+      SMDbg(dbg_ctl_ssl_early_data, "%d", request.method_get_wksidx());
+      if (!HttpTransactHeaders::is_method_safe(request.method_get_wksidx())) {
         SMDbg(dbg_ctl_http, "client request was from early data but is NOT safe");
         call_transact_and_set_next_state(HttpTransact::TooEarly);
         return 0;
-      } else if (!SSLConfigParams::server_allow_early_data_params &&
-                 t_state.hdr_info.client_request.m_http->u.req.m_url_impl->m_len_query > 0) {
-        SMDbg(dbg_ctl_http, "client request was from early data but HAS parameters");
-        call_transact_and_set_next_state(HttpTransact::TooEarly);
-        return 0;
+      } else if (!SSLConfigParams::server_allow_early_data_params) {
+        bool const has_query_content =
+          request.method_get_wksidx() == HTTP_WKSIDX_QUERY &&
+          _ua.get_txn()->has_request_body(request.get_content_length(), request.presence(MIME_PRESENCE_TRANSFER_ENCODING) != 0);
+
+        if (request.m_http->u.req.m_url_impl->m_len_query > 0 || has_query_content) {
+          SMDbg(dbg_ctl_http, "client request was from early data but HAS parameters");
+          call_transact_and_set_next_state(HttpTransact::TooEarly);
+          return 0;
+        }
       }
       t_state.hdr_info.client_request.mark_early_data();
     }
@@ -1460,6 +1472,11 @@ HttpSM::state_common_wait_for_transform_read(HttpTransformInfo *t_info, HttpSMHa
       c = tunnel.get_consumer(t_info->vc);
       ink_assert(c != nullptr);
     }
+    // The tunnel can complete while the cache write for the transformed copy
+    // is still open (see state_cache_open_write). On this error path the
+    // transformed copy is not stored, so cancel that open write. Otherwise its
+    // callback arrives after the error response has started.
+    pending_action = nullptr;
     vc_table.cleanup_entry(t_info->entry);
     t_info->entry = nullptr;
     // In Case 1: error due to transform write, and when the tunnel
@@ -2017,6 +2034,8 @@ HttpSM::state_http_server_open(int event, void *data)
 
     if (this->plugin_tunnel_type == HttpPluginTunnel_t::NONE) {
       SMDbg(dbg_ctl_http_connect, "setting handler for connection handshake timeout %" PRId64, this->get_server_connect_timeout());
+      // kqueue reports the origin's TLS handshake reply only as a read event.
+      _netvc->do_io_read(this, 0, _netvc_read_buffer);
       // Just want to get a write-ready event so we know that the connection handshake is complete.
       // The buffer we create will be handed over to the eventually created server session
       _netvc->do_io_write(this, 1, _netvc_reader);
@@ -2104,6 +2123,9 @@ HttpSM::state_http_server_open(int event, void *data)
       _netvc->do_io_write(nullptr, 0, nullptr);
       _netvc->do_io_close();
       _netvc = nullptr;
+      free_MIOBuffer(_netvc_read_buffer);
+      _netvc_read_buffer = nullptr;
+      _netvc_reader      = nullptr;
     }
     if (t_state.cause_of_death_errno == -UNKNOWN_INTERNAL_ERROR) {
       // We set this to 0 because otherwise
@@ -2172,7 +2194,6 @@ HttpSM::state_read_server_response_header(int event, void *data)
 
   switch (event) {
   case VC_EVENT_EOS:
-    log_server_close_with_origin(t_state, "Server closed connection while reading response header.");
     server_entry->eos = true;
     // If we have received any bytes for this transaction do not retry
     if (server_response_hdr_bytes > 0) {
@@ -2217,6 +2238,17 @@ HttpSM::state_read_server_response_header(int event, void *data)
     t_state.hdr_info.server_response.parse_resp(&http_parser, server_txn->get_remote_reader(), &bytes_used, server_entry->eos);
 
   server_response_hdr_bytes += bytes_used;
+
+  // EOS alone does not mean the origin cut the header short: an HTTP/2 origin
+  // stream reports EOS when a bodyless response's HEADERS frame carries
+  // END_STREAM, with the complete header arriving on that same EOS. Log when
+  // the header failed to parse, or when this EOS brought no header bytes. At
+  // EOF the parser reports DONE for an empty input, both for an empty
+  // response and for an HTTP/1.1 header cut off at a line boundary, whose
+  // earlier bytes arrived on a prior read.
+  if (server_entry->eos && (state != ParseResult::DONE || bytes_used == 0)) {
+    log_server_close_with_origin(t_state, "Server closed connection while reading response header.");
+  }
 
   // Don't allow HTTP 0.9 (unparsable headers) on resued connections.
   // And don't allow empty headers from closed connections
@@ -2692,6 +2724,17 @@ HttpSM::state_cache_open_write(int event, void *data)
 {
   STATE_ENTER(state_cache_open_write, event);
 
+  // The tunnel that feeds the response transform can complete while the cache
+  // write for the transformed copy is still open. This event does not come from
+  // the cache, so the open write is still pending. Do not touch pending_action
+  // here: an assignment cancels the pending open write, its callback is then
+  // dropped, and the transaction stalls until the client times out.
+  if (event == HTTP_TUNNEL_EVENT_DONE) {
+    ink_release_assert(t_state.next_action == HttpTransact::StateMachineAction_t::CACHE_ISSUE_WRITE_TRANSFORM);
+    state_common_wait_for_transform_read(&transform_info, &HttpSM::tunnel_handler, event, data);
+    return 0;
+  }
+
   // The cache action has already delivered this callback, so drop it before any
   // thread adjustment below can assign over it. Assigning to pending_action
   // cancels whatever it holds, and canceling the cache SM's reusable captive
@@ -2777,19 +2820,6 @@ HttpSM::state_cache_open_write(int event, void *data)
     t_state.cache_info.write_lock_state  = HttpTransact::CacheWriteLock_t::READ_RETRY;
     break;
 
-  case HTTP_TUNNEL_EVENT_DONE:
-    // In the case where we have issued a cache write for the
-    //  transformed copy, the tunnel from the origin server to
-    //  the transform may complete while we are waiting for
-    //  the cache write.  If this is the case, forward the event
-    //  to the transform read state as it will know how to
-    //  handle it
-    if (t_state.next_action == HttpTransact::StateMachineAction_t::CACHE_ISSUE_WRITE_TRANSFORM) {
-      state_common_wait_for_transform_read(&transform_info, &HttpSM::tunnel_handler, event, data);
-
-      return 0;
-    }
-  // Fallthrough
   default:
     ink_release_assert(0);
   }
@@ -3392,7 +3422,7 @@ HttpSM::tunnel_handler(int event, void * /* data ATS_UNUSED */)
 
   // If we had already received EOS, just go away. We would sometimes see
   // a WRITE event appear after receiving EOS from the server connection
-  if ((event == VC_EVENT_WRITE_READY || event == VC_EVENT_WRITE_COMPLETE) && server_entry->eos) {
+  if ((event == VC_EVENT_WRITE_READY || event == VC_EVENT_WRITE_COMPLETE) && server_entry != nullptr && server_entry->eos) {
     return 0;
   }
 
@@ -4890,7 +4920,7 @@ HttpSM::do_remap_request(bool run_inline)
   if (!ret && virtualhost_remap) {
     SMDbg(dbg_ctl_url_rewrite, "No virtualhost remap rules found: using global remap table");
     // May be null once shutdown has cleared the table; setup_for_remap() handles that.
-    m_remap = rewrite_table.load(std::memory_order_acquire);
+    m_remap = RewriteTable::load_leased();
     ret     = remapProcessor.setup_for_remap(&t_state, m_remap.get());
   }
 
@@ -6279,6 +6309,7 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
   opt.ssl_client_private_key_name = t_state.txn_conf->ssl_client_private_key_filename;
   opt.ssl_client_ca_cert_name     = t_state.txn_conf->ssl_client_ca_cert_filename;
   opt.ssl_client_ca_cert_path     = t_state.txn_conf->ssl_client_ca_cert_path;
+  opt.ssl_client_ca_rpk_name      = t_state.txn_conf->ssl_client_ca_rpk_filename;
   if (is_private()) {
     // If the connection to origin is private, don't try to negotiate the higher overhead H2
     opt.alpn_protocols_array_size = -1;
@@ -8397,106 +8428,6 @@ HttpSM::update_stats()
           print_all_http_handler_times();
       }
   */
-
-  // print slow requests if the threshold is set (> 0) and if we are over the time threshold
-  if (t_state.txn_conf->slow_log_threshold != 0 && ink_hrtime_from_msec(t_state.txn_conf->slow_log_threshold) < total_time) {
-    // Use the unmapped (pre-remap) URL so the slow log shows the incoming client URL.
-    // unmapped_url may not be valid if the transaction ended before reaching the remap
-    // stage (e.g. client timeout during header read, malformed request). In that case
-    // fall back to client_request URL which hasn't been remapped yet either.
-    char url_string[256] = "";
-    int  url_length      = 0;
-    if (t_state.unmapped_url.valid()) {
-      t_state.unmapped_url.string_get_buf(url_string, sizeof(url_string) - 1, &url_length);
-    } else {
-      int offset = 0;
-      int skip   = 0;
-      t_state.hdr_info.client_request.url_print(url_string, sizeof(url_string) - 1, &offset, &skip);
-      url_length = offset;
-    }
-    url_string[url_length] = 0; // NULL terminate the string
-
-    // unique id
-    char unique_id_string[128] = "";
-    if (auto field{t_state.hdr_info.client_request.value_get(static_cast<std::string_view>(MIME_FIELD_X_ID))}; !field.empty()) {
-      auto length{std::min(field.length(), sizeof(unique_id_string) - 1)};
-      memcpy(unique_id_string, field.data(), length);
-      unique_id_string[length] = 0; // NULL terminate the string
-    }
-
-    // set the fd for the request
-    int             fd = 0;
-    NetVConnection *vc = nullptr;
-    if (_ua.get_txn() != nullptr) {
-      vc = _ua.get_txn()->get_netvc();
-      if (vc != nullptr) {
-        fd = vc->get_socket();
-      } else {
-        fd = -1;
-      }
-    }
-    int  status = static_cast<int>(status_code);
-    char client_ip[INET6_ADDRSTRLEN];
-    // Log the operator-visible client IP (matches %<chi>) so the slow-request
-    // line is consistent with squid logs when :pp-clnt is in effect.
-    ats_ip_ntop(&t_state.effective_client_addr, client_ip, sizeof(client_ip));
-    Error("[%" PRId64 "] Slow Request: "
-          "client_ip: %s:%u "
-          "protocol: %s "
-          "url: %s "
-          "status: %d "
-          "unique id: %s "
-          "redirection_tries: %d "
-          "bytes: %" PRId64 " "
-          "fd: %d "
-          "client state: %d "
-          "server state: %d "
-          "ua_tls_handshake: %.3f "
-          "ua_begin: %.3f "
-          "ua_first_read: %.3f "
-          "ua_read_header_done: %.3f "
-          "cache_open_read_begin: %.3f "
-          "cache_open_read_end: %.3f "
-          "cache_open_write_begin: %.3f "
-          "cache_open_write_end: %.3f "
-          "dns_lookup_begin: %.3f "
-          "dns_lookup_end: %.3f "
-          "server_connect: %.3f "
-          "server_connect_end: %.3f "
-          "server_tls_handshake: %.3f "
-          "server_first_read: %.3f "
-          "server_read_header_done: %.3f "
-          "server_close: %.3f "
-          "ua_write: %.3f "
-          "ua_close: %.3f "
-          "sm_finish: %.3f "
-          "plugin_active: %.3f "
-          "plugin_total: %.3f",
-          sm_id, client_ip, t_state.effective_client_addr.host_order_port(),
-          _ua.get_txn() ? _ua.get_txn()->get_protocol_string() : "-1", url_string, status, unique_id_string, redirection_tries,
-          client_response_body_bytes, fd, t_state.client_info.state, t_state.server_info.state,
-          milestones.difference_sec(TS_MILESTONE_TLS_HANDSHAKE_START, TS_MILESTONE_TLS_HANDSHAKE_END),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_BEGIN),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_FIRST_READ),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_READ_HEADER_DONE),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_READ_BEGIN),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_READ_END),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_WRITE_BEGIN),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_WRITE_END),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_DNS_LOOKUP_BEGIN),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_DNS_LOOKUP_END),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_CONNECT),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_CONNECT_END),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_TLS_HANDSHAKE_END),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_FIRST_READ),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_READ_HEADER_DONE),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_CLOSE),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_BEGIN_WRITE),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_CLOSE),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SM_FINISH),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_PLUGIN_ACTIVE),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_PLUGIN_TOTAL));
-  }
 }
 
 //

@@ -5295,8 +5295,11 @@ HttpTransact::handle_transform_cache_write(State *s)
 
   switch (s->cache_info.write_lock_state) {
   case CacheWriteLock_t::SUCCESS:
-    // We were able to get the lock for the URL vector in the cache
-    s->cache_info.transform_action = CacheAction_t::WRITE;
+    // We were able to get the lock for the URL vector in the cache. The source of
+    // the transform can fail while the open write is pending, and the state
+    // machine then clears cache_transformed. Do not store the transform of a
+    // truncated document.
+    s->cache_info.transform_action = s->api_info.cache_transformed ? CacheAction_t::WRITE : CacheAction_t::NO_ACTION;
     break;
   case CacheWriteLock_t::FAIL:
     // No write lock, ignore the cache
@@ -7095,12 +7098,9 @@ HttpTransact::is_request_retryable(State *s)
     return false;
   }
 
-  // Safe methods (RFC 9110, section 9.2.1) can be retried irrespective of bytes sent or connection state. QUERY
-  // (draft-ietf-httpbis-safe-method-w-body) is safe too, but its content is not kept for replay on this path, so once
-  // any part of its request has been sent it is treated like an unsafe method, whether or not the content itself went
-  // out. A buffered QUERY can still be retried when the origin reports it was not processed, see
-  // HttpSM::prepare_for_origin_retry.
-  // Otherwise, if there was no error establishing the connection (and we sent bytes)-- we cannot retry
+  // Safe methods (RFC 9110, section 9.2.1) can be retried irrespective of bytes sent or connection state. An unsafe
+  // method cannot be retried after its request header is queued, unless the connection failed. QUERY is safe, but its
+  // content is not kept for replay: it cannot be retried after a byte of its request header is written.
   bool const retry_only_before_sending = !HttpTransactHeaders::is_method_safe(s->method) || s->method == HTTP_WKSIDX_QUERY;
   bool const request_bytes_sent        = s->method == HTTP_WKSIDX_QUERY ? s->state_machine->server_request_hdr_bytes_written > 0 :
                                                                           s->state_machine->server_request_hdr_bytes > 0;
@@ -9320,10 +9320,6 @@ HttpTransact::client_result_stat(State *s, ink_hrtime total_time, ink_hrtime req
   case ClientTransactionResult_t::ERROR_ABORT:
     Metrics::Counter::increment(http_rsb.ua_counts_errors_aborts);
     Metrics::Counter::increment(http_rsb.ua_msecs_errors_aborts, total_msec);
-    break;
-  case ClientTransactionResult_t::ERROR_POSSIBLE_ABORT:
-    Metrics::Counter::increment(http_rsb.ua_counts_errors_possible_aborts);
-    Metrics::Counter::increment(http_rsb.ua_msecs_errors_possible_aborts, total_msec);
     break;
   case ClientTransactionResult_t::ERROR_CONNECT_FAIL:
     Metrics::Counter::increment(http_rsb.ua_counts_errors_connect_failed);

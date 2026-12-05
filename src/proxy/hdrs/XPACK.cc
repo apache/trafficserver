@@ -130,6 +130,9 @@ xpack_decode_string(Arena &arena, char **str, uint64_t &str_length, const uint8_
   }
 
   if (isHuffman) {
+    if (encoded_string_len > UINT32_MAX / 2) {
+      return XPACK_ERROR_COMPRESSION_ERROR;
+    }
     // Allocate temporary area twice the size of before decoded data
     uint32_t const str_len = encoded_string_len * 2;
     char          *decoded = arena.str_alloc(str_len);
@@ -196,21 +199,16 @@ xpack_encode_string(uint8_t *buf_start, const uint8_t *buf_end, const char *valu
 {
   uint8_t *p = buf_start;
 
-  uint32_t const                 max_expected_size = value_len * 4;
-  ts::LocalBuffer<uint8_t, 4096> local_buffer(max_expected_size);
+  ts::LocalBuffer<uint8_t, 4096> local_buffer(value_len);
   uint8_t                       *data     = local_buffer.data();
   int64_t                        data_len = 0;
 
   if (value_len) {
-    data_len = huffman_encode(data, max_expected_size, reinterpret_cast<const uint8_t *>(value), value_len);
+    // One byte short of the raw length, so the encode fails exactly when Huffman would not be shorter.
+    data_len = huffman_encode(data, value_len - 1, reinterpret_cast<const uint8_t *>(value), value_len);
   }
 
-  if (data_len < 0) {
-    return -1;
-  }
-
-  // Only use Huffman if the encoded representation is smaller than the raw string.
-  const bool    use_huffman = (value_len == 0 || static_cast<uint64_t>(data_len) < value_len);
+  const bool    use_huffman = (value_len == 0 || data_len >= 0);
   const int64_t payload_len = use_huffman ? data_len : static_cast<int64_t>(value_len);
 
   // Length
@@ -278,7 +276,7 @@ XpackDynamicTable::lookup(uint32_t index, const char **name, size_t *name_len, c
     return {0, XpackLookupResult::MatchType::NONE};
   }
 
-  uint32_t pos = this->_calc_index(this->_entries_head, index - this->_entries[this->_entries_head].index);
+  uint32_t pos = this->_calc_index(this->_entries_head, static_cast<int64_t>(index) - this->_entries[this->_entries_head].index);
   *name_len    = this->_entries[pos].name_len;
   *value_len   = this->_entries[pos].value_len;
   this->_storage.read(this->_entries[pos].offset, name, *name_len, value, *value_len);
@@ -401,7 +399,7 @@ XpackDynamicTable::insert_entry(const char *name, size_t name_len, const char *v
 
   XPACKDbg("Insert Entry: entry=%u, index=%u, size=%zu", this->_entries_head, this->_entries_inserted - 1, name_len + value_len);
   XPACKDbg("Available size: %u", this->_available);
-  return {this->_entries_inserted, value_len ? XpackLookupResult::MatchType::EXACT : XpackLookupResult::MatchType::NAME};
+  return {this->_entries_inserted - 1, value_len ? XpackLookupResult::MatchType::EXACT : XpackLookupResult::MatchType::NAME};
 }
 
 const XpackLookupResult
@@ -481,14 +479,14 @@ XpackDynamicTable::maximum_size() const
 void
 XpackDynamicTable::ref_entry(uint32_t index)
 {
-  uint32_t pos = this->_calc_index(this->_entries_head, (index - this->_entries[this->_entries_head].index));
+  uint32_t pos = this->_calc_index(this->_entries_head, static_cast<int64_t>(index) - this->_entries[this->_entries_head].index);
   ++this->_entries[pos].ref_count;
 }
 
 void
 XpackDynamicTable::unref_entry(uint32_t index)
 {
-  uint32_t pos = this->_calc_index(this->_entries_head, (index - this->_entries[this->_entries_head].index));
+  uint32_t pos = this->_calc_index(this->_entries_head, static_cast<int64_t>(index) - this->_entries[this->_entries_head].index);
   --this->_entries[pos].ref_count;
 }
 
@@ -516,6 +514,12 @@ XpackDynamicTable::count() const
   } else {
     return (this->_max_entries - this->_entries_tail - 1) + (this->_entries_head + 1);
   }
+}
+
+uint32_t
+XpackDynamicTable::entries_inserted() const
+{
+  return this->_entries_inserted;
 }
 
 void
@@ -567,9 +571,12 @@ XpackDynamicTable::_calc_index(uint32_t base, int64_t offset) const
 {
   if (unlikely(this->_max_entries == 0)) {
     return base + offset;
-  } else {
-    return (base + offset) % this->_max_entries;
   }
+
+  // Older entries sit at negative offsets from the head, which have to wrap back from the end of the buffer.
+  int64_t const index = (static_cast<int64_t>(base) + offset) % static_cast<int64_t>(this->_max_entries);
+
+  return static_cast<uint32_t>(index < 0 ? index + this->_max_entries : index);
 }
 
 //
