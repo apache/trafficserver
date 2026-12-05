@@ -23,6 +23,8 @@ import pytest
 from h2.errors import ErrorCodes
 from tools.uranium.services import ATSFactory, ServiceFactory
 
+from .window_client import redrive_mismatches
+
 BODY_LENGTH = 200000  # More than the connection window, which the scenarios exhaust before SETTINGS.
 OVERFLOW_ERROR = (
     rf"HTTP/2 connection error code=0x{int(ErrorCodes.FLOW_CONTROL_ERROR):02x} .* "
@@ -59,6 +61,8 @@ def test_h2_initial_window_overflow(ats_factory: ATSFactory, services: ServiceFa
         {
             "proxy.config.http.server_ports": f"{ats.http_port}:proto=http2",
             "proxy.config.http2.stream_priority_enabled": priority,
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "http2_con",
         }
     )
     ats.remap_config.add_line(f"map / http://127.0.0.1:{origin.port}/")
@@ -68,7 +72,15 @@ def test_h2_initial_window_overflow(ats_factory: ATSFactory, services: ServiceFa
     origin.start()
     ats.start()
     result = services.process(
-        "client", [sys.executable, Path(__file__).with_name("window_client.py"), str(ats.http_port), scenario, str(BODY_LENGTH)]
+        "client",
+        [
+            sys.executable,
+            Path(__file__).with_name("window_client.py"),
+            str(ats.http_port),
+            scenario,
+            str(BODY_LENGTH),
+            str(ats.traffic_out),
+        ],
     ).run(timeout=30)
     assert result.returncode == 0, result.output
     assert f"verified scenario={scenario}" in result.stdout
@@ -76,3 +88,6 @@ def test_h2_initial_window_overflow(ats_factory: ATSFactory, services: ServiceFa
     diags = ats.diags_log.read_text(errors="replace")
     errors = re.findall(OVERFLOW_ERROR, diags)
     assert len(errors) == int(overflow), f"{len(errors)} overflow errors, expected {int(overflow)}:\n{diags}"
+    # The client does not count a rejected SETTINGS, so it must not re-drive.
+    mismatches = redrive_mismatches(ats.traffic_out.read_text(errors="replace"), result.stdout)
+    assert not mismatches, "\n".join(mismatches)
