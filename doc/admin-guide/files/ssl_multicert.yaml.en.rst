@@ -154,6 +154,22 @@ action: tunnel (optional)
   If set to ``tunnel``, Traffic Server will not participate in the
   TLS handshake and will blind tunnel the connection instead.
 
+TLS certificate algorithm support
+==================================
+
+An ML-DSA X.509 certificate and private key use the same ``ssl_cert_name``
+and ``ssl_key_name`` fields as other certificates. No ML-DSA-specific key is
+required in :file:`ssl_multicert.yaml` or :file:`sni.yaml`. ML-DSA
+authentication is available only when the TLS library supports the ML-DSA
+TLS 1.3 signature schemes. Upstream OpenSSL provides this support starting
+with version 3.5.0; the minimum OpenSSL version accepted by Traffic Server is
+lower, so an accepted TLS library version does not by itself guarantee ML-DSA
+support. For other TLS libraries, verify support for their specific build.
+
+Merkle Tree Certificates (MTC) are not enabled by these fields. MTC requires
+protocol-specific TLS negotiation and certificate-proof validation that
+Traffic Server does not currently implement.
+
 Certificate Selection
 =====================
 
