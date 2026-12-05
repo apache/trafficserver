@@ -1144,31 +1144,33 @@ HostDBContinuation::set_check_pending_dns()
 void
 HostDBContinuation::remove_and_trigger_pending_dns()
 {
-  Queue<HostDBContinuation> qq;
-  HostDBContinuation       *c           = nullptr;
-  ts::shared_mutex         &bucket_lock = hostDB.refcountcache->lock_for_key(hash.hash.fold());
+  // Not a Queue, because remove_from_pending_dns_for_hash() thinks that a waiter with links is still pending. The
+  // timeout of that waiter then frees it.
+  std::vector<HostDBContinuation *> waiters;
+  ts::shared_mutex                 &bucket_lock = hostDB.refcountcache->lock_for_key(hash.hash.fold());
   {
     ts::write_guard            lock{bucket_lock};
     Queue<HostDBContinuation> &q = hostDB.pending_dns_for_hash(hash.hash);
     q.remove(this);
-    c = q.head;
+    HostDBContinuation *c = q.head;
     while (c) {
       HostDBContinuation *n = static_cast<HostDBContinuation *>(c->link.next);
       if (hash.hash == c->hash.hash) {
         Dbg(dbg_ctl_hostdb, "dequeuing additional request");
         q.remove(c);
-        qq.enqueue(c);
+        waiters.push_back(c);
       }
       c = n;
     }
   }
   EThread *thread = this_ethread();
-  while ((c = qq.dequeue())) {
+  for (HostDBContinuation *c : waiters) {
     if (c->mutex == nullptr) {
       continue;
     }
 
-    // A cancelled waiter must also run, because it frees itself in probeEvent().
+    // A cancelled waiter must also run. Its timeout no longer frees it, so it frees itself in probeEvent().
+
     // resume all queued HostDBCont in the thread associated with the netvc to avoid nethandler locking issues.
     EThread *affinity_thread = c->getThreadAffinity();
     SCOPED_MUTEX_LOCK(lock, c->mutex, this_ethread());
