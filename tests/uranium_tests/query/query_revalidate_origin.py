@@ -1,8 +1,3 @@
-'''
-An origin that closes the first connection after reading the request, without
-responding, and answers every later request with a 200.
-'''
-
 #  Licensed to the Apache Software Foundation (ASF) under one
 #  or more contributor license agreements.  See the NOTICE file
 #  distributed with this work for additional information
@@ -15,6 +10,9 @@ responding, and answers every later request with a 200.
 #
 #  Unless required by applicable law or agreed to in writing, software
 #  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
 """Origin for the QUERY revalidation test.
 
 The first response to a request has an ETag and a short lifetime. A request
@@ -52,7 +50,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         if self.path != '/noetag':
             self.send_header('ETag', ETAG)
-        self.send_header('Cache-Control', 'max-age=2' if self.path == '/minimal' else 'max-age=1')
+        self.send_header('Cache-Control', 'max-age=4' if self.path == '/minimal' else 'max-age=1')
         self.send_header('Content-Length', str(len(BODY)))
         self.end_headers()
         self.wfile.write(BODY)

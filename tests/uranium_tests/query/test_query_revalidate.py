@@ -1,8 +1,3 @@
-'''
-An origin that closes the first connection after reading the request, without
-responding, and answers every later request with a 200.
-'''
-
 #  Licensed to the Apache Software Foundation (ASF) under one
 #  or more contributor license agreements.  See the NOTICE file
 #  distributed with this work for additional information
@@ -15,6 +10,9 @@ responding, and answers every later request with a 200.
 #
 #  Unless required by applicable law or agreed to in writing, software
 #  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
 """Verify that ATS revalidates a stale QUERY response with a conditional QUERY.
 
 A replay cannot make this check, because Proxy Verifier accepts a 304 response
@@ -88,9 +86,9 @@ def test_query_revalidate(ats_factory: ATSFactory, services: ServiceFactory, cur
     assert re.search(r'^answer\n200$', query(), re.MULTILINE)
 
     # A 304 response without freshness information must also give the cached
-    # entry a new lifetime. The lifetime of this entry is two seconds.
+    # entry a new lifetime. The lifetime of this entry is four seconds.
     assert re.search(r'^answer\n200$', query('/minimal'), re.MULTILINE)
-    time.sleep(4)
+    time.sleep(6)
     assert re.search(r'^answer\n200$', query('/minimal'), re.MULTILINE)
     assert re.search(r'^answer\n200$', query('/minimal'), re.MULTILINE)
 
@@ -98,7 +96,7 @@ def test_query_revalidate(ats_factory: ATSFactory, services: ServiceFactory, cur
     # not go to the origin. A 304 response for it does not validate the entry.
     assert re.search(r'^answer\n200$', query('/noetag'), re.MULTILINE)
     time.sleep(3)
-    query('/noetag', "--header 'If-None-Match: \"client\"'")
+    assert re.search(r'^answer\n200$', query('/noetag', "--header 'If-None-Match: \"client\"'"), re.MULTILINE)
 
     origin.close()
     assert origin.stdout_text.count('path=/search') == 2, origin.stdout_text
