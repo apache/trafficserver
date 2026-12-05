@@ -897,14 +897,14 @@ OpenReadStartHeadTest::add_cases()
 
   // 9. A hit on the RAM cache, through Cache::open_read. open_read hands its stripe hold to openReadStartHead, which adopts
   // it and lets it go before the callback; once the read is done no hold may be left, nor a hand-off left pending. The
-  // object 6c wrote is still in the aggregation buffer, so a filler write first sends it to disk. The case then reads it
-  // until a read is served from the RAM cache, since the first comes from disk.
+  // object 6c wrote is still in the aggregation buffer, so a filler write first sends it to disk. That write is
+  // asynchronous and a read served from the buffer finishes at once, so the case waits until the object's entry has left
+  // the buffer. It then reads the object until a read is served from the RAM cache, since the first comes from disk.
   {
-    auto reader   = std::make_shared<Reader *>(nullptr);
-    auto key      = std::make_shared<HttpCacheKey>();
-    auto hits     = std::make_shared<int64_t>(0);
-    auto ram_hit  = std::make_shared<bool>(false);
-    auto attempts = std::make_shared<int>(0);
+    auto reader  = std::make_shared<Reader *>(nullptr);
+    auto key     = std::make_shared<HttpCacheKey>();
+    auto hits    = std::make_shared<int64_t>(0);
+    auto ram_hit = std::make_shared<bool>(false);
     begin("9 RAM hit hand-off");
     then([=, this] {
       *key    = generate_key(_request);
@@ -923,6 +923,18 @@ OpenReadStartHeadTest::add_cases()
       EXPECT(caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&filler_key.hash, filler_key.hostname) ==
              caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key->hash, key->hostname));
     });
+    // The buffer's write to disk is done once the stripe's write position has moved past the object's entry.
+    wait_for(
+      [=, this] {
+        StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key->hash, key->hostname);
+        SCOPED_MUTEX_LOCK(lock, stripe->mutex, this_ethread());
+        Dir  dir;
+        Dir *last_collision = nullptr;
+        dir_clear(&dir);
+        return stripe->directory.probe(&key->hash, stripe, &dir, &last_collision) && !stripe->dir_agg_buf_valid(&dir);
+      },
+      "the object to leave the aggregation buffer");
+    // No read can come from the buffer now, so read until one comes from the RAM cache, bounded by the wait's own limit.
     wait_for(
       [=, this] {
         if (*reader != nullptr) {
@@ -931,11 +943,10 @@ OpenReadStartHeadTest::add_cases()
           }
           *ram_hit = (*reader)->event == CACHE_EVENT_OPEN_READ && (*reader)->from_memory == 1 &&
                      ts::Metrics::Counter::load(cache_rsb.ram_cache_hits) > *hits;
-          if (*ram_hit || *attempts == 20) {
+          if (*ram_hit) {
             return true;
           }
         }
-        ++*attempts;
         StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key->hash, key->hostname);
         *hits            = ts::Metrics::Counter::load(cache_rsb.ram_cache_hits);
         *reader          = new_reader(stripe, -1);

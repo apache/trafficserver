@@ -1066,9 +1066,11 @@ CacheVC::openReadStartHead(int event, Event *e)
   intptr_t err            = ECACHE_NO_DOC;
   Doc     *doc            = nullptr;
   bool     in_evac_window = false;
+#ifdef DEBUG
   // For the cache_hit_evac debug line, which is logged after the lock is released.
-  [[maybe_unused]] off_t evac_write_pos = 0;
-  [[maybe_unused]] int   evac_phase     = 0;
+  off_t evac_write_pos = 0;
+  int   evac_phase     = 0;
+#endif
   cancel_trigger();
   set_io_not_in_progress();
   if (_action.cancelled) {
@@ -1124,12 +1126,14 @@ CacheVC::openReadStartHead(int event, Event *e)
     // The first fragment is found. Leaving this block releases the stripe lock. The document buffer may be shared
     // with the RAM cache and other readers, but its header was unmarshalled under the stripe lock before the buffer
     // was published, and nothing below writes it. The evacuation window reads the directory header, so read it now,
-    // along with the header fields the cache_hit_evac debug line logs.
+    // along with the header fields the cache_hit_evac debug line logs in a debug build.
     in_evac_window = stripe->within_hit_evacuate_window(&dir);
+#ifdef DEBUG
     if (in_evac_window) {
       evac_write_pos = stripe->offset_to_vol_offset(stripe->directory.header->write_pos);
       evac_phase     = stripe->directory.header->phase;
     }
+#endif
     goto Lunlocked;
 
   Lread:
