@@ -166,9 +166,26 @@ with version 3.5.0; the minimum OpenSSL version accepted by Traffic Server is
 lower, so an accepted TLS library version does not by itself guarantee ML-DSA
 support. For other TLS libraries, verify support for their specific build.
 
-Merkle Tree Certificates (MTC) are not enabled by these fields. MTC requires
-protocol-specific TLS negotiation and certificate-proof validation that
-Traffic Server does not currently implement.
+An ML-DSA certificate can be configured alongside a classic certificate for
+the same host. As with other certificate algorithms, the files must have
+matching subject names and subject alternative names, and the key files must
+be listed in the same order as the certificate files:
+
+.. code-block:: yaml
+
+    ssl_multicert:
+      - dest_ip: "*"
+        ssl_cert_name: mldsa.pem,rsa.pem
+        ssl_key_name: mldsa.key,rsa.key
+
+The TLS library must support the selected certificate's signature scheme,
+and the client must offer a compatible scheme during the handshake.
+
+Merkle Tree Certificates (MTC) are a separate certificate format. The current
+`MTC Internet-Draft <https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs/>`_
+describes additional certificate validation and TLS certificate-selection
+signaling. The fields documented here configure X.509 certificates and do not
+implement MTC proof validation or MTC-aware certificate selection.
 
 Certificate Selection
 =====================
