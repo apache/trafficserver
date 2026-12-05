@@ -115,9 +115,9 @@ strForResult(TSCacheLookupResult const result)
   }
 }
 
-// Rule times are epoch seconds, which pass INT_MAX in 2038, so they are parsed at
-// the full width of time_t. A value that does not fit is reported as an error
-// rather than wrapped into a time in the past.
+// Parses decimal epoch seconds at the full width of time_t, since rule times pass
+// INT_MAX in 2038. Returns false unless all of text is a decimal integer that fits
+// in time_t, so the caller can skip the line.
 static bool
 parse_time(std::string_view text, time_t &value)
 {
@@ -329,7 +329,8 @@ load_state(plugin_state_t *pstate, invalidate_t **ilist)
       Dbg(dbg_ctl, "regex_text: %s", inv->regex_text);
 
       if (!parse_time(matches[2], inv->epoch) || !parse_time(matches[3], inv->expiry)) {
-        Dbg(dbg_ctl, "state: invalid time on line %d, skipping '%s'", ln, inv->regex_text);
+        Dbg(dbg_ctl, "state: invalid time '%.*s %.*s' on line %d, skipping '%s'", (int)matches[2].length(), matches[2].data(),
+            (int)matches[3].length(), matches[3].data(), ln, inv->regex_text);
         free_invalidate_t(inv);
         continue;
       }
