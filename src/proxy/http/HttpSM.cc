@@ -948,10 +948,11 @@ HttpSM::compute_request_body_digest()
   SMDbg(dbg_ctl_http_cache_write, "request body digest is ready for the cache key");
 }
 
-// Mixes the request body digest, when compute_request_body_digest() made one,
-// into a cache key that was built from the URL. The method check keeps the
-// digest out of the key after a plugin changes the request to a different
-// method.
+// Mixes the method and the request body digest, when compute_request_body_digest()
+// made one, into a cache key that was built from the URL. With the method, the
+// key of a QUERY is never the key of a GET (RFC 9111, section 2). The method
+// check keeps the digest out of the key after a plugin changes the request to a
+// different method.
 void
 HttpSM::fold_request_body_digest(HttpCacheKey *key)
 {
@@ -959,6 +960,7 @@ HttpSM::fold_request_body_digest(HttpCacheKey *key)
     CryptoContext ctx;
 
     ctx.update(key->hash.u8, sizeof(key->hash.u8));
+    ctx.update(HTTP_METHOD_QUERY.c_str(), static_cast<int>(HTTP_METHOD_QUERY.length()));
     ctx.update(t_state.cache_info.request_body_digest.u8, sizeof(t_state.cache_info.request_body_digest.u8));
     ctx.finalize(key->hash);
   }
