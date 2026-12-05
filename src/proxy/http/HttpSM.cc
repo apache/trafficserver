@@ -5646,12 +5646,25 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
     URL *c_url = t_state.hdr_info.client_request.url_get();
     s_url->copy(c_url);
   }
+  // A deferred miss takes the lock only once the response arrives, after a plugin may have
+  // rewritten the request URL in place, so it writes under the URL saved where the lock would
+  // have been issued.
+  if (t_state.uncacheable_memo_late_lock) {
+    ink_release_assert(t_state.uncacheable_memo_write_url.valid() && t_state.uncacheable_memo_write_hash);
+    SMDbg(dbg_ctl_http_cache_write, "late write lock: the saved write URL replaces %s", s_url->string_get(&t_state.arena));
+    s_url = &t_state.uncacheable_memo_write_url;
+  }
 
   ink_assert(s_url != nullptr && s_url->valid());
   SMDbg(dbg_ctl_http_cache_write, "writing to cache with URL %s", s_url->string_get(&t_state.arena));
 
   HttpCacheKey key;
   generate_cache_key(&key, s_url);
+  // The hash also depends on the transaction's ignore_query and generation settings, which a
+  // plugin may have changed since the URL was saved, so a late lock uses the hash saved with it.
+  if (t_state.uncacheable_memo_late_lock) {
+    key.hash = *t_state.uncacheable_memo_write_hash;
+  }
 
   // A compatibility read returns an object stored under the legacy key. Passing
   // that object to a write using the canonical key turns the write into an
@@ -8992,7 +9005,11 @@ HttpSM::redirect_request(const char *arg_redirect_url, const int arg_redirect_le
     valid_origHost = false;
   }
 
+  HttpTransact::start_uncacheable_memo_leg(&t_state);
   t_state.redirect_info.redirect_in_process = true;
+  // The redirect leg looks up the target and keeps the first leg's write lock or decides afresh.
+  // A deferral left over from the first leg would make it skip that decision.
+  t_state.cache_open_write_deferred = false;
 
   // set the passed in location url and parse it
   URL redirectUrl;
@@ -9255,6 +9272,7 @@ HttpSM::is_redirect_required()
   if (redirect_required == true) {
     HTTPStatus status = t_state.hdr_info.client_response.status_get();
     // check to see if the response from the origin was a 301, 302, or 303
+    // origin_response_may_redirect() in HttpTransact.cc keeps a copy of this list.
     switch (status) {
     case HTTPStatus::MULTIPLE_CHOICES:   // 300
     case HTTPStatus::MOVED_PERMANENTLY:  // 301

@@ -1,0 +1,204 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# A remembered miss goes to the origin without the write lock, and takes it
+# under the URL and key the lock would have used had it been issued as the
+# request went to the origin, which is after the origin DNS hook. Two no-store
+# answers remember /memo/d. The third request carries X-Rewrite-At-Dns, so the
+# Lua script rewrites its path to /memo/d-rw at the origin DNS hook, after the
+# lookup of /memo/d deferred its lock. A lock that did not defer would store the
+# cacheable third answer under /memo/d-rw, and so must the late lock. The
+# fourth request, for /memo/d, must go to the origin, and the fifth, for
+# /memo/d-rw, must be served the third answer from the cache.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'A late write lock uses the URL an origin DNS hook rewrote'
+  requires: {plugins: [tslua.so]}
+
+  server:
+    name: 'server'
+    process_config:
+      other_args: '--format "{url}{field.uuid}"'
+
+  client:
+    name: 'client'
+    process_config:
+      other_args: '--format "{url}{field.uuid}"'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache|http_cache_write|ts_lua'
+      proxy.config.http.cache.remember_uncacheable: 60
+    copy_to_config_dir: ["remember_uncacheable_late_dns_rewrite.lua"]
+    remap_config:
+      - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/remember_uncacheable_late_dns_rewrite.lua"
+
+    # The third request defers its write lock. These counts do not depend on the key the late
+    # lock uses; only the X-Which checks on the fourth and fifth requests do.
+    metric_checks:
+      - metric: proxy.process.http.cache.remember_uncacheable.hits
+        value: 1
+      - metric: proxy.process.http.cache.remember_uncacheable.admits
+        value: 1
+        delay: 0
+      - metric: proxy.process.http.cache_hit_fresh
+        value: 1
+        delay: 0
+    log_validation:
+      traffic_out:
+        contains:
+          - expression: 'late write lock: the saved write URL replaces'
+            description: 'The third answer issued its late write lock'
+          - expression: 'origin DNS hook rewrote the request path to /memo/d-rw'
+            description: 'The Lua script rewrote the third request at the origin DNS hook'
+          - expression: 'saved the late write URL .*/memo/d-rw'
+            description: 'The late write URL was saved after the origin DNS hook rewrote it'
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /memo/d
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, -d1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, d1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: d1, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/d
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, -d2]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, d2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: d2, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/d
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, -d3]
+        - [X-Rewrite-At-Dns, /memo/d-rw]
+    proxy-request:
+      url: /memo/d-rw
+      headers:
+        fields:
+        - [uuid, -d3]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Which, d3]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: d3, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/d
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, -n4]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, n4]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: n4, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/d-rw
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, -r5]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, r5]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: d3, as: equal}]

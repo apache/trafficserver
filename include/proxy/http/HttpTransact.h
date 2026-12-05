@@ -29,6 +29,7 @@
 #include "tsutil/DbgCtl.h"
 #include "tscore/ink_assert.h"
 #include "tscore/ink_platform.h"
+#include "tscore/CryptoHash.h"
 #include "iocore/hostdb/HostDB.h"
 #include "proxy/http/HttpConfig.h"
 #include "proxy/hdrs/HTTP.h"
@@ -51,6 +52,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -698,6 +700,49 @@ public:
     bool is_method_stats_incremented        = false;
     bool skip_ip_allow_yaml                 = false;
 
+    /// True while a miss is at the origin without the cache write lock; cleared once the
+    /// response headers decide whether to take it. If it is still set once the request passes
+    /// how_to_open_connection(), uncacheable_memo_write_url and uncacheable_memo_write_hash are set;
+    /// a save that finds no URL clears it instead.
+    bool cache_open_write_deferred = false;
+
+    /// This leg's memo key, taken when its miss looked the URL up. Its answer is noted under this
+    /// key, and a store forgets this key, rather than one computed when the response arrives: a
+    /// plugin may rewrite the request URL in place by then, and the next miss on the URL looks up
+    /// this key.
+    std::optional<CryptoHash> uncacheable_memo_leg_key;
+
+    /// The first leg's memo key, kept for the legs of a followed redirect, which note or forget
+    /// their answer under it too, since the next miss on the original URL is decided under it.
+    /// Only a redirect leg reads it.
+    std::optional<CryptoHash> uncacheable_memo_first_leg_key;
+
+    /// The URL a deferred miss takes its late write lock under: normally the one its lock would have
+    /// used had the miss not deferred. Saved where that lock would have been issued, as the request
+    /// goes to the origin and so after any origin DNS hook, and kept until a redirect starts a new
+    /// leg; only a write under uncacheable_memo_late_lock uses it. In two cases it can differ from
+    /// the URL a lock that did not defer would use: with a cache open write fail action of 5 or 6,
+    /// the cache lookup complete hook runs before the save but after that lock (see
+    /// save_uncacheable_memo_write_key()); and with a transform that caches its transformed copy
+    /// beside the untransformed one, the transform's second lock is taken later, as described at
+    /// uncacheable_memo_late_lock.
+    URL uncacheable_memo_write_url;
+
+    /// The cache key hash of uncacheable_memo_write_url, computed when it is saved. The hash also
+    /// depends on the transaction's ignore_query and generation settings, which a plugin may change
+    /// before the response arrives, so a late write lock uses this hash rather than one computed
+    /// then. Saved and cleared with uncacheable_memo_write_url.
+    std::optional<CryptoHash> uncacheable_memo_write_hash;
+
+    /// Set when this leg's deferred miss issues its late write lock, whether or not it gets it, and
+    /// kept until a redirect starts a new leg, so that every write HttpSM::do_cache_prepare_action()
+    /// opens in the leg, the transform's included, uses uncacheable_memo_write_url and
+    /// uncacheable_memo_write_hash. When the untransformed copy is cached too, the transform opens a
+    /// second lock, for the transformed copy, once its response headers are ready. In a leg that
+    /// issued the late lock, that lock uses them as well; in a leg that did not defer, it uses the
+    /// URL and key as they are then.
+    bool uncacheable_memo_late_lock = false;
+
     /// True if the response is cacheable because of negative caching configuration.
     ///
     /// This being true implies the following:
@@ -900,6 +945,8 @@ public:
       cache_info.object_store.destroy();
       cache_info.transform_store.destroy();
       redirect_info.original_url.destroy();
+      uncacheable_memo_write_url.destroy();
+      uncacheable_memo_write_hash.reset();
 
       url_map.clear();
       arena.reset();
@@ -1031,6 +1078,21 @@ public:
   static void handle_cache_write_lock(State *s);
   static void handle_cache_write_lock_go_to_origin(State *s);
   static void handle_cache_write_lock_go_to_origin_continue(State *s);
+  static void handle_deferred_cache_write_complete(State *s);
+  /// Whether remember_uncacheable is on for this transaction. Every call into the memo functions
+  /// below is behind this test, so a transaction with it off computes no memo key and never
+  /// builds, reads or writes the memo.
+  static bool
+  is_remember_uncacheable_on(State const *s)
+  {
+    return s->txn_conf->cache_remember_uncacheable > 0;
+  }
+  static bool uncacheable_memo_key(State *s, CryptoHash &hash);
+  static void start_uncacheable_memo_leg(State *s);
+  static bool should_defer_cache_write(State *s);
+  static bool can_remember_uncacheable(State *s);
+  static void remember_uncacheable_response(State *s);
+  static void forget_uncacheable_key(State *s);
   static void HandleResponse(State *s);
   static void HandleUpdateCachedObject(State *s);
   static void HandleUpdateCachedObjectContinue(State *s);

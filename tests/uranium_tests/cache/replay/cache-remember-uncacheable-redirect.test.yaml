@@ -1,0 +1,239 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Every /memo/start answers 302 to /memo/target. A redirect leg that holds the
+# first leg's write lock keeps it; one without it decides on its own lock under
+# the target's key. Either way the redirected answer counts for both URLs. The
+# first two requests get no-store from the target, which remembers both URLs;
+# the 302 itself is not an answer and is not counted. The third skips the write
+# lock on both legs, gets a cacheable answer, stores it under /memo/target and
+# forgets both URLs. The fourth takes the write lock for /memo/start again and
+# is served /memo/target from the cache.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'Both legs of a followed redirect remember and forget their own keys'
+
+  server:
+    name: 'server'
+    process_config:
+      other_args: '--format "{url}{field.uuid}"'
+
+  dns: {name: 'dns', process_config: {default: 127.0.0.1}}
+
+  client:
+    name: 'client'
+    process_config:
+      keys: "/memo/start-r1 /memo/start-r2 /memo/start-r3 /memo/start-r4"
+      other_args: '--format "{url}{field.uuid}"'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache|http_redirect'
+      proxy.config.http.cache.remember_uncacheable: 60
+      proxy.config.http.redirect.actions: self:follow
+      proxy.config.http.number_of_redirections: 1
+    remap_config:
+      - from: "http://oof.com/"
+        to: "http://oof.backend.com:{SERVER_HTTP_PORT}/"
+
+    # Only the third request's two legs skip the write lock. The second request
+    # remembers both URLs, and the fourth is served /memo/target from the cache.
+    metric_checks:
+      - metric: proxy.process.http.cache.remember_uncacheable.hits
+        value: 2
+      - metric: proxy.process.http.cache.remember_uncacheable.admits
+        value: 2
+      - metric: proxy.process.http.cache_hit_fresh
+        value: 1
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /memo/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /memo/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r1, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /memo/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r2, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r3]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /memo/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r3, as: equal}]
+  # The delay gives the third request's cache write time to close.
+  - client-request:
+      delay: 300ms
+      method: GET
+      url: /memo/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r4]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /memo/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r3, as: equal}]
+
+- transactions:
+  - client-request:
+      method: GET
+      url: /memo/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, target-r1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+  - client-request:
+      method: GET
+      url: /memo/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, target-r2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+  - client-request:
+      method: GET
+      url: /memo/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r3]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Response, target-r3]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+  # Must not reach the origin: the third request stored /memo/target.
+  - client-request:
+      method: GET
+      url: /memo/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r4]
+    server-response:
+      status: 400
+      reason: Bad Request
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, target-r4]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
