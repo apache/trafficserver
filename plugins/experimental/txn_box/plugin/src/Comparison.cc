@@ -847,16 +847,18 @@ Cmp_Rxp::expr_visitor::operator()(Expr::Composite &comp)
 Rv<Comparison::Handle>
 Cmp_Rxp::expr_visitor::operator()(Expr::List &l)
 {
-  auto                      rxm = new Cmp_RxpList{_rxp_opt};
+  auto                      rxm = std::make_unique<Cmp_RxpList>(_rxp_opt);
   Cmp_RxpList::expr_visitor ev{_rxp_opt, rxm->_rxp};
   for (Expr &elt : l._exprs) {
     if (!elt.result_type().can_satisfy(STRING)) {
-      delete rxm;
       return Errata(S_ERROR, R"("{}" literal must be a string.)", KEY);
     }
-    std::visit(ev, elt._raw);
+    if (auto errata = std::visit(ev, elt._raw); !errata.is_ok()) {
+      errata.note(R"(While parsing list element for "{}" comparison.)", KEY);
+      return errata;
+    }
   }
-  return Handle{rxm};
+  return Handle{std::move(rxm)};
 }
 
 Rv<Comparison::Handle>
