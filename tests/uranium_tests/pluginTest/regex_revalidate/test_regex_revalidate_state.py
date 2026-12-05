@@ -110,3 +110,24 @@ def test_regex_revalidate_state(ats_factory: ATSFactory, services: ServiceFactor
     _origin.start()
     _ats.start()
     check_merged_state(_path0_expiry=_path0_expiry, _path1_epoch=_path1_epoch, _path1_expiry=_path1_expiry, _state_path=_state_path)
+
+
+def test_regex_revalidate_state_past_2038(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Rules and persisted state that expire past INT_MAX seconds still load.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+    _origin = configure_origin(services)
+    # 2100-01-01 and 2100-01-02 UTC, both past 2038-01-19 when a 32-bit int wraps.
+    _path0_expiry = 4102444800
+    _path1_epoch = int(time.time()) - 50
+    _path1_expiry = 4102531200
+    _ats = configure_ats(
+        ats_factory, _origin=_origin, _path0_expiry=_path0_expiry, _path1_epoch=_path1_epoch, _path1_expiry=_path1_expiry
+    )
+    _state_path = _ats.runtime_directory / "reval.state"
+
+    _origin.start()
+    _ats.start()
+    check_merged_state(_path0_expiry=_path0_expiry, _path1_epoch=_path1_epoch, _path1_expiry=_path1_expiry, _state_path=_state_path)
