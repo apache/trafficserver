@@ -327,6 +327,7 @@ def test_regex_remap_bad_config(ats_factory: ATSFactory) -> None:
         ("bad-rule-option", "@pparam=bad_rule_option.conf", r"can't create a new regex remap rule"),
         ("missing-option-val", "@pparam=missing_val.conf", r"can't create a new regex remap rule"),
         ("bad-status-number", "@pparam=bad_status.conf", r"Invalid status value '302oops'"),
+        ("out-of-range-status", "@pparam=out_of_range_status.conf", r"Invalid status value '600'"),
         ("bad-timeout-number", "@pparam=bad_timeout.conf", r"Invalid active_timeout value 'abc'"),
         (
             "out-of-range-number",
@@ -346,6 +347,7 @@ def test_regex_remap_bad_config(ats_factory: ATSFactory) -> None:
         "bad-rule-option": ("bad_rule_option.conf", "^/ http://127.0.0.1/ @bogus=1\n"),
         "missing-option-val": ("missing_val.conf", "^/ http://127.0.0.1/ @status @active_timeout=302\n"),
         "bad-status-number": ("bad_status.conf", "^/ http://127.0.0.1/ @status=302oops\n"),
+        "out-of-range-status": ("out_of_range_status.conf", "^/ http://127.0.0.1/ @status=600\n"),
         "bad-timeout-number": ("bad_timeout.conf", "^/ http://127.0.0.1/ @active_timeout=abc\n"),
         "out-of-range-number": ("out_of_range.conf", "^/ http://127.0.0.1/ @connect_timeout=99999999999999999999\n"),
         "bad-float-override": (

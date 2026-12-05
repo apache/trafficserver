@@ -105,6 +105,13 @@ def test_header_rewrite_bad_set_body(ats_factory: ATSFactory) -> None:
             None,
         ),
         (
+            "duplicate-hook-modifiers",
+            ["cond %{READ_RESPONSE_HDR_HOOK} [AND,AND]", "  set-header X-Test yes"],
+            r"Duplicate modifier",
+            None,
+            None,
+        ),
+        (
             "unclosed-modifiers",
             [hook, "  cond %{CLIENT-HEADER:foo} =bar [AND", "  set-header X-Test yes"],
             r"mods have to be enclosed in \[\]",

@@ -196,10 +196,9 @@ Parser::preprocess(std::vector<std::string> tokens)
 
             if (std::find(_mods.begin(), _mods.end(), t) != _mods.end()) {
               TSError("[%s] Duplicate modifier: %s", PLUGIN_NAME, t.c_str());
-              _has_duplicate_mods = true;
-            } else {
-              _mods.push_back(std::move(t));
+              return false;
             }
+            _mods.push_back(std::move(t));
           }
         } else {
           auto const start = m.find_first_not_of(" \t");
@@ -342,10 +341,6 @@ Parser::cond_is_hook(TSHttpHookID &hook) const
 bool
 Parser::validate_mods() const
 {
-  if (_has_duplicate_mods) {
-    return false;
-  }
-
   if (_mods.empty()) {
     return true;
   }

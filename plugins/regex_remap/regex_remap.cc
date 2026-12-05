@@ -353,7 +353,7 @@ RemapRegex::initialize(const std::string &reg, const std::string &sub, const std
       return false;
     } else if (opt_name == "status") {
       int status = 0;
-      if (!parse_int(opt_val, status) || status < 0) {
+      if (!parse_int(opt_val, status) || status < TS_HTTP_STATUS_NONE || status > TS_HTTP_STATUS_NETWORK_AUTHENTICATION_REQUIRED) {
         TSError("[%s] Invalid status value '%s'", PLUGIN_NAME, opt_val.c_str());
         return false;
       }
