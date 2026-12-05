@@ -18,20 +18,25 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-# Update the PKGDATE with the new version date when making a new clang-format binary package.
-PKGDATE="20240430"
+# Update this version when a new clang-format is desired. Pinning it keeps
+# updates from unexpectedly reformatting the tree. uv fetches it from the
+# clang-format wheels on PyPI, which also serve the CI runners reliably.
+CLANG_FORMAT_VERSION="18.1.2"
+VERSION="clang-format version ${CLANG_FORMAT_VERSION}"
+
+# Prints the path of the pinned clang-format, fetching it into the uv cache
+# if needed. Callers run that binary directly because they invoke it once per
+# file, and going through uv each time would be slow.
+function clang_format_binary() {
+  if ! command -v uv &> /dev/null; then
+    echo "uv is not installed. Please install it: https://docs.astral.sh/uv/getting-started/installation/" >&2
+    return 1
+  fi
+  uv tool run --quiet --from clang-format@${CLANG_FORMAT_VERSION} sh -c 'command -v clang-format'
+}
 
 function main() {
   set -e # exit on error
-
-  # Resolve the common git directory, which is shared by all linked worktrees, so the
-  # downloaded clang-format is cached and found in one place.  --git-common-dir can return a
-  # relative path, so make it absolute without --path-format (which needs git 2.31+); this
-  # matches how CMakeLists.txt resolves GIT_COMMON_DIR.
-  GIT_COMMON_DIR=$(cd "$(git rev-parse --git-common-dir)" && pwd)
-  ROOT=${ROOT:-${GIT_COMMON_DIR}/fmt/${PKGDATE}}
-  # The presence of this file indicates clang-format was successfully installed.
-  INSTALLED_SENTINEL=${ROOT}/.clang-format-installed
 
   # Check for the option to just install clang-format without running it.
   just_install=0
@@ -43,57 +48,16 @@ function main() {
     fi
   fi
   DIR=${@:-$(git rev-parse --show-toplevel)}
-  PACKAGE="clang-format-${PKGDATE}.tar.bz2"
-  VERSION="clang-format version 18.1.2 (https://github.com/llvm/llvm-project.git 26a1d6601d727a96f4301d0d8647b5a42760ae0c)"
 
-  URL=${URL:-https://ci.trafficserver.apache.org/bintray/${PACKAGE}}
-
-  TAR=${TAR:-tar}
-  CURL=${CURL:-curl}
-
-  # Default to sha256sum, but honor the env variable just in case
-  if [ $(which sha256sum) ] ; then
-    SHASUM=${SHASUM:-sha256sum}
-  else
-    SHASUM=${SHASUM:-shasum -a 256}
-  fi
-
-  ARCHIVE=$ROOT/$(basename ${URL})
-
-  case $(uname -s) in
-  Darwin)
-    FORMAT=${FORMAT:-${ROOT}/clang-format/clang-format.macos.$(uname -m)}
-    ;;
-  Linux)
-    FORMAT=${FORMAT:-${ROOT}/clang-format/clang-format.linux.$(uname -m)}
-    ;;
-  *)
-    echo "Leif needs to build a clang-format for $(uname -s)"
-    exit 2
-  esac
-
-  mkdir -p ${ROOT}
-
-  # Note that the two spaces between the hash and ${ARCHIVE) is needed
-  if [ ! -e ${FORMAT} -o ! -e ${ROOT}/${PACKAGE} ] ; then
-    ${CURL} -L --progress-bar -o ${ARCHIVE} ${URL}
-    ${TAR} -x -C ${ROOT} -f ${ARCHIVE}
-    cat > ${ROOT}/sha256 << EOF
-1a42578eab04aa697fa90537decc840c11d36d351249c1c8ded0197c2f9bdd7b  ${ARCHIVE}
-EOF
-    ${SHASUM} -c ${ROOT}/sha256
-    chmod +x ${FORMAT}
-  fi
-
+  FORMAT=${FORMAT:-$(clang_format_binary)}
 
   # Make sure we only run this with our exact version
   ver=$(${FORMAT} --version)
   if [ "$ver" != "$VERSION" ]; then
       echo "Wrong version of clang-format!"
-      echo "Contact the ATS community for help and details about clang-format versions."
+      echo "Expected: \"${VERSION}\", got: \"${ver}\""
       exit 1
   fi
-  touch ${INSTALLED_SENTINEL}
   [ ${just_install} -eq 1 ] && return
 
   # Efficiently retrieving modification timestamps in a platform
@@ -123,6 +87,8 @@ EOF
 if [[ "$(basename -- "$0")" == 'clang-format.sh' ]]; then
   main "$@"
 else
-  GIT_COMMON_DIR=$(cd "$(git rev-parse --git-common-dir)" && pwd)
-  ROOT=${ROOT:-${GIT_COMMON_DIR}/fmt/${PKGDATE}}
+  # The pre-commit hook sources this file for FORMAT. CMake copies the hook
+  # into .git/hooks only at configure time, so copies made from older
+  # checkouts also rely on this.
+  FORMAT=${FORMAT:-$(clang_format_binary)}
 fi
