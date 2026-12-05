@@ -282,6 +282,58 @@ sessions:
         - [ ACME-Cache-Control, { value: "no-store", as: equal } ]
 
   #############################################################################
+  # Test 7: a CDN-Cache-Control that does not parse is ignored.
+  #############################################################################
+  - client-request:
+      method: GET
+      url: /default/test7
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, default.com]
+        - [uuid, default-test7-request1]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Type, text/plain]
+        - [Content-Length, "14"]
+        - [Cache-Control, "no-store"]
+        - [CDN-Cache-Control, 'max-age=30, &&&&&'] # Must be ignored.
+        - [Connection, close]
+
+    proxy-response:
+      status: 200
+
+  #############################################################################
+  # Test 8: a CDN-Cache-Control max-age of the wrong type is ignored.
+  #############################################################################
+  - client-request:
+      method: GET
+      url: /default/test8
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, default.com]
+        - [uuid, default-test8-request1]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Type, text/plain]
+        - [Content-Length, "14"]
+        - [Cache-Control, "no-store"]
+        - [CDN-Cache-Control, 'max-age="30"'] # Must be ignored.
+        - [Connection, close]
+
+    proxy-response:
+      status: 200
+
+  #############################################################################
   # Now verify the correct cache behavior from above.
   #############################################################################
   - client-request:
@@ -459,3 +511,39 @@ sessions:
         - [ CDN-Cache-Control, { as: absent } ]
         - [ ATS-Cache-Control, { as: absent } ]
         - [ ACME-Cache-Control, { as: absent } ]
+
+  # Verify that the invalid CDN-Cache-Control of test 7 fell back to Cache-Control: no-store.
+  - client-request:
+      method: GET
+      url: /default/test7
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, default.com]
+        - [uuid, default-test7-request2]
+
+    server-response:
+      status: 404
+      reason: Not Found
+
+    # Expect the 404 from the origin server, not a cached 200 response.
+    proxy-response:
+      status: 404
+
+  # Verify that the invalid CDN-Cache-Control of test 8 fell back to Cache-Control: no-store.
+  - client-request:
+      method: GET
+      url: /default/test8
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, default.com]
+        - [uuid, default-test8-request2]
+
+    server-response:
+      status: 404
+      reason: Not Found
+
+    # Expect the 404 from the origin server, not a cached 200 response.
+    proxy-response:
+      status: 404
