@@ -1111,6 +1111,9 @@ HTTPHdr::method_set(std::string_view value)
   ink_assert(m_http->m_polarity == HTTPType::REQUEST);
 
   int method_wks_idx = hdrtoken_tokenize(value.data(), static_cast<int>(value.length()));
+  if (method_wks_idx >= 0 && hdrtoken_index_to_token_type(method_wks_idx) != HdrTokenType::METHOD) {
+    method_wks_idx = -1;
+  }
   http_hdr_method_set(m_heap, m_http, value, method_wks_idx, true);
 }
 

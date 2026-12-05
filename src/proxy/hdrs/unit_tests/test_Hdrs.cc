@@ -3322,6 +3322,43 @@ TEST_CASE("HTTPHdrImpl::recompute_wks_indices rebuilds from the stored strings",
   req.destroy();
 }
 
+TEST_CASE("A well-known string that is not a method is an unknown method", "[proxy][hdrtest]")
+{
+  struct MethodTestCase {
+    std::string_view method;
+    int              expected_wksidx;
+  };
+
+  // clang-format off
+  static const std::vector<MethodTestCase> method_test_cases = {
+    {"GET"sv,      HTTP_WKSIDX_GET   },
+    {"PURGE"sv,    HTTP_WKSIDX_PURGE },
+    {"PATCH"sv,    -1                },
+    {"TE"sv,       -1                },
+    {"Host"sv,     -1                },
+    {"https"sv,    -1                },
+    {"no-cache"sv, -1                },
+  };
+  // clang-format on
+
+  auto test = GENERATE(from_range(method_test_cases));
+  CAPTURE(test.method);
+
+  CHECK(hdrtoken_method_tokenize(test.method.data(), static_cast<int>(test.method.size())) == test.expected_wksidx);
+
+  std::string message  = std::string{test.method};
+  message             += " /a HTTP/1.1\r\nHost: example.com\r\n\r\n";
+
+  HTTPHdr req;
+  parse_request(req, message);
+  CHECK(req.method_get_wksidx() == test.expected_wksidx);
+  CHECK(req.method_get() == test.method);
+
+  req.method_set(test.method);
+  CHECK(req.method_get_wksidx() == test.expected_wksidx);
+  req.destroy();
+}
+
 TEST_CASE("A response status with more than three digits is not read as its first three", "[proxy][hdrtest]")
 {
   HTTPHdr resp;
