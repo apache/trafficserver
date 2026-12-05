@@ -145,13 +145,7 @@ def test_tls13_mldsa_server_certificate(
     origin = services.origin("server")
     for path in _TEST_PATHS:
         origin.add_response(
-            {
-                "headers": (
-                    f"GET /{path} HTTP/1.1\r\n"
-                    f"Host: {_TEST_HOSTNAME}\r\n"
-                    "Connection: close\r\n\r\n"
-                )
-            },
+            {"headers": (f"GET /{path} HTTP/1.1\r\nHost: {_TEST_HOSTNAME}\r\nConnection: close\r\n\r\n")},
             {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"},
         )
     ats.remap_config.add_line(f"map / http://127.0.0.1:{origin.port}")
@@ -165,11 +159,7 @@ def test_tls13_mldsa_server_certificate(
     )
     for path, signature_scheme in cases:
         cert_file = certificates[path][0]
-        request = (
-            f"GET /{path} HTTP/1.1\\r\\n"
-            f"Host: {_TEST_HOSTNAME}\\r\\n"
-            "Connection: close\\r\\n\\r\\n"
-        )
+        request = f"GET /{path} HTTP/1.1\\r\\nHost: {_TEST_HOSTNAME}\\r\\nConnection: close\\r\\n\\r\\n"
         result = ats.run_shell(
             f"printf '%b' {shlex.quote(request)} | {shlex.quote(openssl)} s_client -quiet "
             f"-connect 127.0.0.1:{ats.https_port} -servername {_TEST_HOSTNAME} "
