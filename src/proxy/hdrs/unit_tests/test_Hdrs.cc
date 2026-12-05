@@ -3587,16 +3587,20 @@ TEST_CASE("MIMEHdr::get_age ignores a value that is not delta-seconds", "[proxy]
 
   // clang-format off
   static const std::vector<AgeTestCase> age_test_cases = {
-    {"no Age",                   ""sv,                                   0        },
-    {"an integer",               "Age: 7200\r\n"sv,                      7200     },
-    {"a list uses the first",    "Age: 7200, 0\r\n"sv,                   7200     },
-    {"parameters are ignored",   "Age: 7200;foo=bar\r\n"sv,              7200     },
-    {"two lines use the first",  "Age: 7200\r\nAge: 0\r\n"sv,            7200     },
-    {"a large value is clamped", "Age: 99999999999\r\n"sv,               INT32_MAX},
-    {"a decimal is ignored",     "Age: 7200.0\r\n"sv,                    0        },
-    {"a suffix is ignored",      "Age: 7200abc\r\n"sv,                   0        },
-    {"a negative is ignored",    "Age: -7200\r\n"sv,                     0        },
-    {"a word is ignored",        "Age: abc\r\n"sv,                       0        },
+    {"no Age",                      ""sv,                        0        },
+    {"an integer",                  "Age: 7200\r\n"sv,           7200     },
+    {"a list uses the first",       "Age: 7200, 0\r\n"sv,        7200     },
+    {"parameters are ignored",      "Age: 7200;foo=bar\r\n"sv,   7200     },
+    {"two lines use the first",     "Age: 7200\r\nAge: 0\r\n"sv, 7200     },
+    {"a large value is clamped",    "Age: 99999999999\r\n"sv,    INT32_MAX},
+    {"a decimal is ignored",        "Age: 7200.0\r\n"sv,         0        },
+    {"a suffix is ignored",         "Age: 7200abc\r\n"sv,        0        },
+    {"a spaced suffix is ignored",  "Age: 7200 abc\r\n"sv,       0        },
+    {"a spaced decimal is ignored", "Age: 7200 .0\r\n"sv,        0        },
+    {"spaces around the value",     "Age:  7200 \r\n"sv,         7200     },
+    {"an empty value is ignored",   "Age: \r\n"sv,               0        },
+    {"a negative is ignored",       "Age: -7200\r\n"sv,          0        },
+    {"a word is ignored",           "Age: abc\r\n"sv,            0        },
   };
   // clang-format on
 

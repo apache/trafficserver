@@ -1539,24 +1539,24 @@ inline time_t
 MIMEHdr::get_age() const
 {
   // RFC 9111 Section 5.1: the value is delta-seconds, and a cache ignores a
-  // value that is not valid. Ignore a value such as "7200.0", where other
-  // characters come directly after the digits.
+  // value that is not valid. Ignore a value such as "7200.0" or "7200 abc",
+  // where other characters come after the digits.
   swoc::TextView value{value_get(static_cast<std::string_view>(MIME_FIELD_AGE))};
-  value.ltrim_if(&ParseRules::is_ws).ltrim_if(&ParseRules::is_digit);
-  if (!value.empty() && value.front() != ',' && value.front() != ';' && !ParseRules::is_ws(value.front())) {
-    return 0;
-  }
-
-  int64_t age = value_get_int64(static_cast<std::string_view>(MIME_FIELD_AGE));
-
-  if (age < 0) {
+  value.ltrim_if(&ParseRules::is_ws);
+  swoc::TextView digits{value.clip_prefix_of(&ParseRules::is_digit)};
+  value.ltrim_if(&ParseRules::is_ws);
+  if (digits.empty() || (!value.empty() && value.front() != ',' && value.front() != ';')) {
     return 0;
   }
 
   // RFC 9111 §1.2.2: "the greatest positive integer it can conveniently
   // represent" — any Age >= ~68 years is effectively infinity for caching.
-  if (age >= INT32_MAX) {
-    return INT32_MAX;
+  int64_t age = 0;
+  for (char c : digits) {
+    age = age * 10 + (c - '0');
+    if (age >= INT32_MAX) {
+      return INT32_MAX;
+    }
   }
 
   return age;
