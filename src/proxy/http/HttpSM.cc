@@ -906,14 +906,17 @@ HttpSM::wait_for_full_body()
 // has to take part in the cache key. wait_for_full_body() holds the full body
 // at this point. The digest also covers Content-Type and Content-Encoding,
 // because the same bytes are a different query under a different media type.
-// A chunked body gets no digest: its bytes here include the chunk framing.
+// A chunked body gets no digest: its bytes here include the chunk framing. A
+// QUERY without Content-Type is not valid (RFC 10008, section 2.1), so it also
+// gets no digest.
 void
 HttpSM::compute_request_body_digest()
 {
   t_state.cache_info.request_body_digest_valid = false;
 
   if (t_state.method != HTTP_WKSIDX_QUERY || t_state.txn_conf->cache_query_method != 1 || !this->_postbuf.is_valid() ||
-      t_state.client_info.transfer_encoding == HttpTransact::TransferEncoding_t::CHUNKED) {
+      t_state.client_info.transfer_encoding == HttpTransact::TransferEncoding_t::CHUNKED ||
+      !t_state.hdr_info.client_request.presence(MIME_PRESENCE_CONTENT_TYPE)) {
     return;
   }
 

@@ -15,8 +15,8 @@
 #  limitations under the License.
 """Verify that a QUERY without a cache key does not use the cache.
 
-A QUERY without content has no digest for its cache key. It must not use the
-cache, also when ATS follows a redirect for it.
+A QUERY without content, or without Content-Type, has no digest for its cache
+key. It must not use the cache, also when ATS follows a redirect for it.
 """
 
 import re
@@ -71,9 +71,13 @@ def test_query_without_cache_key(ats_factory: ATSFactory, services: ServiceFacto
     for _ in range(2):
         assert re.search(r'^QUERY answer\n200$', request('QUERY', '/search', empty_query), re.MULTILINE)
 
+    no_content_type = "--header 'Content-Type:' --data-binary 'select-a'"
+    for _ in range(2):
+        assert re.search(r'^QUERY answer\n200$', request('QUERY', '/target', no_content_type), re.MULTILINE)
+
     # The QUERY responses are not in the cache, so the GET must get its own response.
     assert re.search(r'^GET answer\n200$', request('GET', '/search'), re.MULTILINE)
 
     origin.close()
-    assert origin.stdout_text.count('request method=QUERY path=/target') == 2, origin.stdout_text
+    assert origin.stdout_text.count('request method=QUERY path=/target') == 4, origin.stdout_text
     assert origin.stdout_text.count('request method=GET path=/target') == 1, origin.stdout_text
