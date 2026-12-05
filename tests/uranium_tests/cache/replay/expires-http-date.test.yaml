@@ -79,6 +79,12 @@ sessions:
               - [uuid, utc-reuse]
               - [Host, example.com]
 
+        # The stored response is stale, so the request goes to the origin.
+        proxy-request:
+          headers:
+            fields:
+              - [uuid, {value: utc-reuse, as: equal}]
+
         server-response:
           status: 404
           reason: "Not Found"
@@ -121,6 +127,12 @@ sessions:
               - [uuid, two-digit-year-reuse]
               - [Host, example.com]
 
+        # The stored response is stale, so the request goes to the origin.
+        proxy-request:
+          headers:
+            fields:
+              - [uuid, {value: two-digit-year-reuse, as: equal}]
+
         server-response:
           status: 404
           reason: "Not Found"
@@ -162,6 +174,12 @@ sessions:
             fields:
               - [uuid, one-digit-hour-reuse]
               - [Host, example.com]
+
+        # The stored response is stale, so the request goes to the origin.
+        proxy-request:
+          headers:
+            fields:
+              - [uuid, {value: one-digit-hour-reuse, as: equal}]
 
         server-response:
           status: 404

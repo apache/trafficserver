@@ -3338,7 +3338,8 @@ read_month(swoc::TextView &s, int &month)
   return true;
 }
 
-// time-of-day = hour ":" minute ":" second. A second of 60 is a leap second.
+// time-of-day = hour ":" minute ":" second. RFC 9110 permits a second of 60
+// for a leap second. A time_t cannot hold a leap second, so the caller uses 59.
 bool
 read_time_of_day(swoc::TextView &s, int &hour, int &min, int &sec)
 {
@@ -3354,6 +3355,15 @@ read_gmt(swoc::TextView &s)
   }
   s.remove_prefix(3);
   return true;
+}
+
+// The number of days in a month of the Gregorian calendar. The month is 1 to 12.
+int
+days_in_month(int64_t year, int month)
+{
+  static constexpr int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  const bool           leap   = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+  return month == 2 && leap ? 29 : days[month - 1];
 }
 
 // The number of days from 1970-01-01 to a date in the proleptic Gregorian
@@ -3448,7 +3458,7 @@ mime_parse_date(const char *buf, const char *end)
     }
   }
 
-  if (!s.empty() || mday < 1 || mday > 31) {
+  if (!s.empty()) {
     return 0;
   }
 
@@ -3465,6 +3475,11 @@ mime_parse_date(const char *buf, const char *end)
       year -= 100;
     }
   }
+
+  if (mday < 1 || mday > days_in_month(year, month + 1)) {
+    return 0;
+  }
+  sec = std::min(sec, 59);
 
   int64_t t = ((days_from_civil(year, month + 1, mday) * 24 + hour) * 60 + min) * 60 + sec;
   return t < 0 ? 0 : static_cast<time_t>(t);
