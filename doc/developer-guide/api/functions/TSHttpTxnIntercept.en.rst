@@ -50,4 +50,8 @@ response sent by the plugin should be cached, use
 :func:`TSHttpTxnIntercept` primary use is allow plugins to serve
 data about their functioning directly.
 
-:func:`TSHttpTxnIntercept` must only be called once per transaction.
+Only one intercept takes effect on a transaction. If a plugin calls
+:func:`TSHttpTxnIntercept` or :func:`TSHttpTxnServerIntercept` again on the
+same transaction, the last call takes effect. If the earlier call used a
+different continuation, that continuation gets a
+:enumerator:`TS_EVENT_NET_ACCEPT_FAILED` event after the last call returns.

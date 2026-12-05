@@ -59,8 +59,13 @@ to other protocols or to allow one to plugin to its own transport for the next h
 to the server. :func:`TSHttpTxnServerIntercept` overrides parent cache
 configuration.
 
-:func:`TSHttpTxnServerIntercept` must only be called once per transaction. The
-continuation :arg:`contp` must have been created with a valid :type:`TSMutex`.
+Only one intercept takes effect on a transaction. If a plugin calls
+:func:`TSHttpTxnIntercept` or :func:`TSHttpTxnServerIntercept` again on the
+same transaction, the last call takes effect. If the earlier call used a
+different continuation, that continuation gets a
+:enumerator:`TS_EVENT_NET_ACCEPT_FAILED` event after the last call returns.
+
+The continuation :arg:`contp` must have been created with a valid :type:`TSMutex`.
 
 See Also
 ========
