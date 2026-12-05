@@ -893,9 +893,9 @@ Cmp_RxpSingle::operator()(Context &ctx, feature_type_for<STRING> const &active) 
 }
 
 bool
-Cmp_RxpList::operator()(Context &ctx, feature_type_for<STRING> const &) const
+Cmp_RxpList::operator()(Context &ctx, feature_type_for<STRING> const &active) const
 {
-  return std::any_of(_rxp.begin(), _rxp.end(), [&](Item const &item) { return std::visit(rxp_visitor{ctx, _opt, {}}, item); });
+  return std::any_of(_rxp.begin(), _rxp.end(), [&](Item const &item) { return std::visit(rxp_visitor{ctx, _opt, active}, item); });
 }
 
 /* ------------------------------------------------------------------------------------ */

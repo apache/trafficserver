@@ -15,10 +15,11 @@
 #  limitations under the License.
 """Verify txn_box loads a list of regular expressions for the ``rxp`` comparison.
 
-A list holding an extractor is kept as a list of expressions rather than
-folded into a literal tuple, so its literal elements are compiled while the
-configuration loads. A literal that does not compile is a configuration error,
-so the plugin must report it instead of loading the list without that pattern.
+A list with an element that is not a literal, such as an extractor, is kept
+as a list of expressions. Its literal elements are compiled while the
+configuration loads and its other elements are compiled per transaction. The
+comparison matches when any element matches the active feature. A literal that
+does not compile is a configuration error that stops the configuration load.
 """
 
 import pytest
@@ -47,10 +48,11 @@ def configure_origin(services: ServiceFactory) -> OriginServer:
     """
 
     origin = services.origin("origin")
-    origin.add_response(
-        {"headers": "GET /ok HTTP/1.1\r\nHost: base.ex\r\n\r\n"},
-        {"headers": "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"},
-    )
+    for path in ("/ok", "/nope"):
+        origin.add_response(
+            {"headers": f"GET {path} HTTP/1.1\r\nHost: base.ex\r\n\r\n"},
+            {"headers": "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"},
+        )
     return origin
 
 
@@ -71,8 +73,23 @@ def configure_ats(ats_factory: ATSFactory, origin: OriginServer, patterns: str) 
     return ats
 
 
-def test_txn_box_rxp_list_loads(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
-    """A list whose literals all compile loads and serves traffic.
+def request(ats: ATS, curl: Curl, path: str, pattern: str) -> str:
+    """Send one request and return curl's verbose output.
+
+    :param ats: Traffic Server receiving the request.
+    :param curl: Transport-aware curl command runner.
+    :param path: Request path.
+    :param pattern: Value of the X-Pattern field, the list's extractor element.
+    """
+
+    result = curl.get(ats, path, headers={"Host": "base.ex", "X-Pattern": pattern}, options="-v")
+    assert result.returncode == 0, result.output
+    assert "HTTP/1.1 200 OK" in result.output, result.output
+    return result.output
+
+
+def test_txn_box_rxp_list_matches(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    """The path matches when any element of the list matches it.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
@@ -80,14 +97,19 @@ def test_txn_box_rxp_list_loads(ats_factory: ATSFactory, services: ServiceFactor
     """
 
     origin = configure_origin(services)
-    ats = configure_ats(ats_factory, origin, '"^nope$", "^ok$"')
+    ats = configure_ats(ats_factory, origin, '"^first$", "^ok$"')
 
     origin.start()
     ats.start()
-    result = curl.get(ats, "/ok", headers={"Host": "base.ex"}, options="-v")
-    assert result.returncode == 0, result.output
-    assert "HTTP/1.1 200 OK" in result.output, result.output
-    assert "initialization failure" not in ats.diags_log.read_text(errors="replace")
+    # A literal element matches.
+    output = request(ats, curl, "/ok", "^zzz$")
+    assert "X-Rxp-Match: yes" in output, output
+    # No element matches.
+    output = request(ats, curl, "/nope", "^zzz$")
+    assert "X-Rxp-Match" not in output, output
+    # The extractor element supplies the matching pattern.
+    output = request(ats, curl, "/nope", "^nope$")
+    assert "X-Rxp-Match: yes" in output, output
 
 
 def test_txn_box_rxp_list_invalid_pattern(ats_factory: ATSFactory, services: ServiceFactory) -> None:
