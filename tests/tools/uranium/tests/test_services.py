@@ -15,6 +15,8 @@
 #  limitations under the License.
 """Unit tests for procedural Uranium service objects."""
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 import dataclasses
@@ -31,6 +33,7 @@ import pytest
 from tools.uranium import services as service_api
 from tools.uranium.runtime import TestRuntime as UraniumRuntime
 from tools.uranium.runtime import RuntimeConfigError
+from tools.uranium.services.dns import MICRODNS_SOCKET_TYPES
 from tools.uranium.config import ReplaySpec
 from tools.uranium.process import ManagedProcess
 from tools.uranium.services import (
@@ -231,7 +234,7 @@ def test_sandbox_rejects_overlong_filesystem_component(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("content", [None, "", "garbage", "9999", "30000"])
 def test_port_counter_rejects_missing_or_corrupt_state(tmp_path: Path, content: str | None) -> None:
-    """Never recycle reservations when the session counter is damaged.
+    """Refuse to allocate when the session counter is missing, unparsable, or out of range.
 
     :param tmp_path: Isolated session root.
     :param content: Counter contents, or None to leave the file absent.
@@ -279,8 +282,9 @@ def test_port_counter_never_reuses_held_ports(tmp_path: Path, monkeypatch: pytes
     (tmp_path / ".port-reservations").write_text("".join(f"{port}\n" for port in range(10001, 29999)))
 
     assert runtime.allocate_port() == 29999
-    with pytest.raises(RuntimeConfigError, match="Exhausted"):
+    with pytest.raises(RuntimeConfigError, match="Exhausted") as exhausted:
         runtime.allocate_port()
+    assert f"19999 are reserved by running tests and failed ones in {tmp_path / '.port-reservations'}" in str(exhausted.value)
     runtime.release_ports()
     assert runtime.allocate_port() == 29999
 
@@ -316,6 +320,232 @@ def test_port_probe_retries_only_occupied_ports(tmp_path: Path, monkeypatch: pyt
         with pytest.raises(RuntimeConfigError, match="127.0.0.1:10001"):
             runtime.allocate_port()
         assert len(attempted) == 1
+
+
+@pytest.mark.parametrize(
+    "busy_type, expected",
+    [
+        (
+            socket.SOCK_STREAM,
+            [
+                (socket.AF_INET, socket.SOCK_DGRAM, 10001),
+                (socket.AF_INET6, socket.SOCK_DGRAM, 10001),
+                (socket.AF_INET, socket.SOCK_STREAM, 10001),
+                (socket.AF_INET, socket.SOCK_DGRAM, 10002),
+                (socket.AF_INET6, socket.SOCK_DGRAM, 10002),
+                (socket.AF_INET, socket.SOCK_STREAM, 10002),
+                (socket.AF_INET6, socket.SOCK_STREAM, 10002),
+            ],
+        ),
+        (
+            socket.SOCK_DGRAM,
+            [
+                (socket.AF_INET, socket.SOCK_DGRAM, 10001),
+                (socket.AF_INET, socket.SOCK_DGRAM, 10002),
+                (socket.AF_INET6, socket.SOCK_DGRAM, 10002),
+                (socket.AF_INET, socket.SOCK_STREAM, 10002),
+                (socket.AF_INET6, socket.SOCK_STREAM, 10002),
+            ],
+        ),
+    ],
+    ids=["tcp-busy", "udp-busy"],
+)
+def test_port_counter_probes_every_requested_socket_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy_type: int, expected: list[tuple[int, int, int]]
+) -> None:
+    """Hand out a port only when it is free for every socket type the caller will bind.
+
+    Each type is probed on IPv4 and then IPv6. A port busy on the first type
+    gets no probe on the second.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Replace socket binding so 10001 reads as occupied on one type.
+    :param busy_type: Socket type on which 10001 is occupied.
+    :param expected: Probes in the order they must happen.
+    """
+
+    runtime = make_runtime(tmp_path)
+    attempted = []
+
+    def bind(probe: socket.socket, address: tuple[str, int]) -> None:
+        """Report 10001 as already in use on the busy type.
+
+        :param probe: Unbound socket under test.
+        :param address: Requested loopback address and port.
+        """
+
+        attempted.append((probe.family, probe.type, address[1]))
+        if probe.type == busy_type and address[1] == 10001:
+            raise OSError(errno.EADDRINUSE, os.strerror(errno.EADDRINUSE))
+
+    monkeypatch.setattr(socket.socket, "bind", bind)
+    assert runtime.allocate_port(socket.SOCK_DGRAM, socket.SOCK_STREAM) == 10002
+    assert attempted == expected
+
+
+def test_port_probe_reports_an_error_on_the_second_socket_type(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Raise a TCP probe error after a good UDP probe instead of treating the port as busy.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Replace socket binding so UDP binds succeed and TCP binds are refused.
+    """
+
+    runtime = make_runtime(tmp_path)
+    attempted = []
+
+    def bind(probe: socket.socket, address: tuple[str, int]) -> None:
+        """Refuse every TCP bind with an error that does not mean the port is in use.
+
+        :param probe: Unbound socket under test.
+        :param address: Requested loopback address and port.
+        """
+
+        attempted.append((probe.family, probe.type, address[1]))
+        if probe.type == socket.SOCK_STREAM:
+            raise OSError(errno.EACCES, os.strerror(errno.EACCES))
+
+    monkeypatch.setattr(socket.socket, "bind", bind)
+    with pytest.raises(RuntimeConfigError, match="TCP port probe for 127.0.0.1:10001 failed"):
+        runtime.allocate_port(socket.SOCK_DGRAM, socket.SOCK_STREAM)
+    assert attempted == [
+        (socket.AF_INET, socket.SOCK_DGRAM, 10001),
+        (socket.AF_INET6, socket.SOCK_DGRAM, 10001),
+        (socket.AF_INET, socket.SOCK_STREAM, 10001),
+    ]
+
+
+def test_port_counter_probes_tcp_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Probe TCP only when the caller names no socket type.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Record every bind.
+    """
+
+    runtime = make_runtime(tmp_path)
+    attempted = []
+    monkeypatch.setattr(socket.socket, "bind", lambda probe, address: attempted.append((probe.family, probe.type, address[1])))
+    assert runtime.allocate_port() == 10001
+    assert attempted == [(socket.AF_INET, socket.SOCK_STREAM, 10001), (socket.AF_INET6, socket.SOCK_STREAM, 10001)]
+
+
+def refuse_ipv6_binds(error_number: int) -> Callable[[socket.socket, tuple[str, int]], None]:
+    """Return a bind replacement that binds nothing and fails every IPv6 bind with @a error_number.
+
+    :param error_number: Operating-system error raised by each IPv6 bind.
+    """
+
+    def bind(probe: socket.socket, address: tuple[str, int]) -> None:
+        """Bind nothing, and refuse IPv6.
+
+        :param probe: Unbound socket under test.
+        :param address: Requested loopback address and port.
+        """
+
+        if probe.family == socket.AF_INET6:
+            raise OSError(error_number, os.strerror(error_number))
+
+    return bind
+
+
+@pytest.mark.parametrize("error_number", [errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT], ids=["EADDRNOTAVAIL", "EAFNOSUPPORT"])
+def test_port_probe_treats_a_host_without_ipv6_loopback_as_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_number: int
+) -> None:
+    """Allocate on a host whose ::1 bind fails the way it does when the host has no IPv6.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Fail every IPv6 bind the way a host without IPv6 does.
+    :param error_number: Operating-system error raised by the IPv6 bind.
+    """
+
+    runtime = make_runtime(tmp_path)
+    monkeypatch.setattr(socket.socket, "bind", refuse_ipv6_binds(error_number))
+    assert runtime.allocate_port(*MICRODNS_SOCKET_TYPES) == 10001
+
+
+def test_port_probe_treats_a_host_that_cannot_create_ipv6_sockets_as_free(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Allocate on a host booted without IPv6, where socket(AF_INET6) itself fails.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Refuse to create IPv6 sockets and bind nothing on IPv4.
+    """
+
+    runtime = make_runtime(tmp_path)
+    real_socket = socket.socket
+
+    def create(family: int = socket.AF_INET, socket_type: int = socket.SOCK_STREAM, *args: Any) -> socket.socket:
+        """Fail IPv6 sockets with EAFNOSUPPORT, as a kernel without IPv6 does.
+
+        :param family: Address family.
+        :param socket_type: Socket kind.
+        """
+
+        if family == socket.AF_INET6:
+            raise OSError(errno.EAFNOSUPPORT, os.strerror(errno.EAFNOSUPPORT))
+        return real_socket(family, socket_type, *args)
+
+    monkeypatch.setattr(real_socket, "bind", lambda *_args: None)
+    monkeypatch.setattr(socket, "socket", create)
+    assert runtime.allocate_port(*MICRODNS_SOCKET_TYPES) == 10001
+
+
+def test_port_probe_reports_other_ipv6_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Raise an IPv6 probe error that does not mean the host lacks IPv6, as the IPv4 probe does.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Refuse every IPv6 bind with EACCES.
+    """
+
+    runtime = make_runtime(tmp_path)
+    monkeypatch.setattr(socket.socket, "bind", refuse_ipv6_binds(errno.EACCES))
+    with pytest.raises(RuntimeConfigError, match=r"UDP port probe for \[::1\]:10001 failed"):
+        runtime.allocate_port(*MICRODNS_SOCKET_TYPES)
+
+
+@pytest.mark.parametrize("socket_type", [socket.SOCK_STREAM, socket.SOCK_DGRAM], ids=["tcp", "udp"])
+def test_port_counter_skips_a_port_held_only_on_ipv6(tmp_path: Path, socket_type: int) -> None:
+    """Skip a port that an IPv6 socket holds, which an IPv4 bind does not see.
+
+    :param tmp_path: Isolated session root.
+    :param socket_type: Socket kind of the IPv6 holder and of the allocation.
+    """
+
+    runtime = make_runtime(tmp_path)
+    with held_only_on_ipv6(socket_type) as held:
+        (tmp_path / ".port-counter").write_text(str(held - 1))
+        assert runtime.allocate_port(socket_type) != held
+
+
+@contextmanager
+def held_only_on_ipv6(socket_type: int) -> Iterator[int]:
+    """Hold an IPv6 loopback port in the test range that is free on IPv4.
+
+    :param socket_type: Socket kind to hold and to check on IPv4.
+    :return: The held port, kept until the context exits.
+    """
+
+    for port in range(20001, 20101):
+        try:
+            holder = socket.socket(socket.AF_INET6, socket_type)
+        except OSError as error:
+            pytest.skip(f"No IPv6 sockets: {error}")
+        with holder:
+            try:
+                holder.bind(("::1", port))
+            except OSError as error:
+                if error.errno == errno.EADDRINUSE:
+                    continue
+                pytest.skip(f"No IPv6 loopback: {error}")
+            with socket.socket(socket.AF_INET, socket_type) as ipv4:
+                try:
+                    ipv4.bind(("127.0.0.1", port))
+                except OSError:
+                    continue
+            if socket_type == socket.SOCK_STREAM:
+                holder.listen()
+            yield port
+            return
+    pytest.fail("No port in 20001..20100 is free on both IPv4 and IPv6 loopback")
 
 
 def test_long_names_allow_both_unix_sockets(tmp_path: Path) -> None:
@@ -998,3 +1228,97 @@ def test_replay_and_factory_write_the_same_dns_zone(tmp_path: Path, monkeypatch:
     assert zone == json.loads((from_factory.run_directory / "dns_file.json").read_text())
     assert zone == {"mappings": [{"origin.test.": ["127.0.0.1"]}, {"root.test.": ["::1"]}], "otherwise": ["127.0.0.1"]}
     assert "otherwise" not in json.loads((factory.dns("refusing").run_directory / "dns_file.json").read_text())
+
+
+def busy_on(socket_type: int, port: int) -> Any:
+    """Return a bind replacement that reports one port as in use for one socket type only.
+
+    :param socket_type: Socket type the replacement refuses the port for.
+    :param port: Port the replacement refuses.
+    :return: A replacement for socket.socket.bind.
+    """
+
+    def bind(probe: socket.socket, address: tuple[str, int]) -> None:
+        """Refuse the given port for the given socket type without binding anything.
+
+        :param probe: Unbound socket under test.
+        :param address: Requested loopback address and port.
+        """
+
+        if probe.type == socket_type and address[1] == port:
+            raise OSError(errno.EADDRINUSE, os.strerror(errno.EADDRINUSE))
+
+    return bind
+
+
+parametrize_busy_type = pytest.mark.parametrize("busy_type", [socket.SOCK_STREAM, socket.SOCK_DGRAM], ids=["tcp-busy", "udp-busy"])
+
+
+@parametrize_busy_type
+def test_replay_dns_skips_a_port_that_is_busy_on_either_protocol(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy_type: int
+) -> None:
+    """Give a manifest's microDNS a port free on both UDP and TCP, since it listens on both.
+
+    :param tmp_path: Runtime roots, manifest, and sandbox.
+    :param monkeypatch: Make the next port busy and keep microDNS from launching.
+    :param busy_type: Socket type the next port is busy for.
+    """
+
+    monkeypatch.setattr(DNSServer, "start", lambda _service: None)
+    replay = make_replay(tmp_path, {"dns": {}, "server": {}, "client": {}, "ats": {}})
+    # The replay reserves its own ports when it is built, so start from wherever that left the counter.
+    busy = int((tmp_path / ".port-counter").read_text()) + 1
+    monkeypatch.setattr(socket.socket, "bind", busy_on(busy_type, busy))
+    dns = replay._start_dns()
+    assert dns is not None
+    assert replay.dns_port == dns.port == busy + 1
+
+
+@parametrize_busy_type
+def test_factory_dns_skips_a_port_that_is_busy_on_either_protocol(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy_type: int
+) -> None:
+    """Give a procedural test's microDNS a port free on both UDP and TCP.
+
+    :param tmp_path: Runtime roots and sandboxes.
+    :param monkeypatch: Make 10001 busy.
+    :param busy_type: Socket type 10001 is busy for.
+    """
+
+    runtime = make_runtime(tmp_path)
+    test_path = tmp_path / "test_example.py"
+    test_path.touch()
+    factory = ServiceFactory(ProceduralContext.create(runtime, "native", test_path))
+    monkeypatch.setattr(socket.socket, "bind", busy_on(busy_type, 10001))
+    assert factory.dns("dns").port == 10002
+    assert (tmp_path / ".port-counter").read_text() == "10002"
+
+
+def test_factory_allocate_port_passes_the_socket_types_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pass the caller's socket types through to the runtime's port probe.
+
+    :param tmp_path: Runtime roots and sandboxes.
+    :param monkeypatch: Make 10001 busy on UDP only.
+    """
+
+    runtime = make_runtime(tmp_path)
+    test_path = tmp_path / "test_example.py"
+    test_path.touch()
+    factory = ServiceFactory(ProceduralContext.create(runtime, "native", test_path))
+    monkeypatch.setattr(socket.socket, "bind", busy_on(socket.SOCK_DGRAM, 10001))
+    assert factory.allocate_port(socket.SOCK_STREAM, socket.SOCK_DGRAM) == 10002
+
+
+def test_factory_dns_keeps_an_explicit_port_without_allocating(tmp_path: Path) -> None:
+    """Use the caller's port as is and leave the session counter alone.
+
+    :param tmp_path: Runtime roots and sandboxes.
+    """
+
+    runtime = make_runtime(tmp_path)
+    test_path = tmp_path / "test_example.py"
+    test_path.touch()
+    factory = ServiceFactory(ProceduralContext.create(runtime, "native", test_path))
+    assert factory.dns("dns", port=12345).port == 12345
+    assert (tmp_path / ".port-counter").read_text() == "10000"
