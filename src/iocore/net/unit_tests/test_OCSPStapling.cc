@@ -36,6 +36,7 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
+#include <initializer_list>
 #include <memory>
 #include <string>
 
@@ -67,9 +68,18 @@ struct X509Deleter {
   }
 };
 
-using BioPtr    = std::unique_ptr<BIO, BioDeleter>;
-using SslCtxPtr = std::unique_ptr<SSL_CTX, SslCtxDeleter>;
-using X509Ptr   = std::unique_ptr<X509, X509Deleter>;
+struct X509StackDeleter {
+  void
+  operator()(STACK_OF(X509) * chain) const
+  {
+    sk_X509_pop_free(chain, X509_free);
+  }
+};
+
+using BioPtr       = std::unique_ptr<BIO, BioDeleter>;
+using SslCtxPtr    = std::unique_ptr<SSL_CTX, SslCtxDeleter>;
+using X509Ptr      = std::unique_ptr<X509, X509Deleter>;
+using X509StackPtr = std::unique_ptr<STACK_OF(X509), X509StackDeleter>;
 
 X509Ptr
 load_cert(std::string const &path)
@@ -82,30 +92,105 @@ load_cert(std::string const &path)
   return cert;
 }
 
-} // end anonymous namespace
+X509Ptr
+load_test_cert(char const *name)
+{
+  return load_cert(std::string{OCSP_TEST_SSL_DIR} + "/" + name);
+}
 
-TEST_CASE("OCSP stapling keeps SSL_CTX certificate map after later init failure", "[ssl][ocsp]")
+// Returns a chain holding a reference to each of the certificates.
+X509StackPtr
+make_chain(std::initializer_list<X509 *> certs)
+{
+  X509StackPtr chain{sk_X509_new_null()};
+  REQUIRE(chain != nullptr);
+  for (X509 *cert : certs) {
+    REQUIRE(X509_up_ref(cert) == 1);
+    if (sk_X509_push(chain.get(), cert) == 0) {
+      X509_free(cert);
+      FAIL("sk_X509_push failed");
+    }
+  }
+  return chain;
+}
+
+// Returns a server context serving the certificate, with nothing else configured.
+SslCtxPtr
+make_ctx(X509 *cert)
 {
   ssl_stapling_ex_init();
 
   SslCtxPtr ctx{SSL_CTX_new(TLS_method())};
   REQUIRE(ctx != nullptr);
+  REQUIRE(SSL_CTX_use_certificate(ctx.get(), cert) == 1);
+  return ctx;
+}
 
-  auto issuer = load_cert(std::string{OCSP_TEST_SSL_DIR} + "/ca.ocsp.pem");
-  auto good   = load_cert(std::string{OCSP_TEST_SSL_DIR} + "/server.ocsp.pem");
-  auto bad    = load_cert(std::string{OCSP_TEST_SSL_DIR} + "/signed-foo.pem");
+} // end anonymous namespace
 
-  REQUIRE(SSL_CTX_use_certificate(ctx.get(), good.get()) == 1);
+TEST_CASE("OCSP stapling keeps SSL_CTX certificate map after later init failure", "[ssl][ocsp]")
+{
+  auto issuer = load_test_cert("ca.ocsp.pem");
+  auto good   = load_test_cert("server.ocsp.pem");
+  auto bad    = load_test_cert("signed-foo.pem");
+  auto ctx    = make_ctx(good.get());
+  auto chain  = make_chain({issuer.get()});
 
-  // SSL_CTX_add_extra_chain_cert() takes ownership of the certificate only when it succeeds, so
-  // hand the raw pointer over and give it back to the unique_ptr if the call fails.
-  X509 *issuer_raw = issuer.release();
+  REQUIRE(ssl_stapling_init_cert(ctx.get(), good.get(), chain.get(), "server.ocsp.pem", nullptr));
+  CHECK_FALSE(ssl_stapling_init_cert(ctx.get(), bad.get(), chain.get(), "signed-foo.pem", nullptr));
+}
 
-  if (SSL_CTX_add_extra_chain_cert(ctx.get(), issuer_raw) != 1) {
-    issuer.reset(issuer_raw);
-    FAIL("SSL_CTX_add_extra_chain_cert failed");
-  }
+TEST_CASE("OCSP stapling finds the issuer in the chain it is given", "[ssl][ocsp]")
+{
+  auto issuer = load_test_cert("ca.ocsp.pem");
+  auto cert   = load_test_cert("server.ocsp.pem");
+  auto ctx    = make_ctx(cert.get());
+  auto chain  = make_chain({issuer.get()});
 
-  REQUIRE(ssl_stapling_init_cert(ctx.get(), good.get(), "server.ocsp.pem", nullptr));
-  CHECK_FALSE(ssl_stapling_init_cert(ctx.get(), bad.get(), "signed-foo.pem", nullptr));
+  CHECK(ssl_stapling_init_cert(ctx.get(), cert.get(), chain.get(), "server.ocsp.pem", nullptr));
+}
+
+TEST_CASE("OCSP stapling does not look for the issuer in the context's chain", "[ssl][ocsp]")
+{
+  auto issuer = load_test_cert("ca.ocsp.pem");
+  auto cert   = load_test_cert("server.ocsp.pem");
+  auto ctx    = make_ctx(cert.get());
+  auto chain  = make_chain({});
+
+  // The context sends the issuer, but the certificate's chain, as given, does not hold it.
+  REQUIRE(SSL_CTX_add1_chain_cert(ctx.get(), issuer.get()) == 1);
+  CHECK_FALSE(ssl_stapling_init_cert(ctx.get(), cert.get(), chain.get(), "server.ocsp.pem", nullptr));
+}
+
+TEST_CASE("OCSP stapling looks in the certificate store when the chain does not hold the issuer", "[ssl][ocsp]")
+{
+  auto issuer    = load_test_cert("ca.ocsp.pem");
+  auto cert      = load_test_cert("server.ocsp.pem");
+  auto unrelated = load_test_cert("signed-foo.pem");
+  auto ctx       = make_ctx(cert.get());
+  auto chain     = make_chain({unrelated.get()});
+
+  REQUIRE(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx.get()), issuer.get()) == 1);
+  CHECK(ssl_stapling_init_cert(ctx.get(), cert.get(), chain.get(), "server.ocsp.pem", nullptr));
+}
+
+TEST_CASE("OCSP stapling looks in the certificate store when the chain is empty", "[ssl][ocsp]")
+{
+  auto issuer = load_test_cert("ca.ocsp.pem");
+  auto cert   = load_test_cert("server.ocsp.pem");
+  auto ctx    = make_ctx(cert.get());
+  auto chain  = make_chain({});
+
+  REQUIRE(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx.get()), issuer.get()) == 1);
+  CHECK(ssl_stapling_init_cert(ctx.get(), cert.get(), chain.get(), "server.ocsp.pem", nullptr));
+}
+
+TEST_CASE("OCSP stapling looks in the certificate store when there is no chain", "[ssl][ocsp]")
+{
+  auto issuer = load_test_cert("ca.ocsp.pem");
+  auto cert   = load_test_cert("server.ocsp.pem");
+  auto ctx    = make_ctx(cert.get());
+
+  REQUIRE(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx.get()), issuer.get()) == 1);
+  CHECK(ssl_stapling_init_cert(ctx.get(), cert.get(), nullptr, "server.ocsp.pem", nullptr));
 }

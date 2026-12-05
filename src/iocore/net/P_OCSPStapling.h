@@ -24,7 +24,10 @@
 #include <openssl/ssl.h>
 
 void ssl_stapling_ex_init();
-bool ssl_stapling_init_cert(SSL_CTX *ctx, X509 *cert, const char *certname, const char *rsp_file);
+// Sets up stapling for a certificate the context serves. The chain, which may be null when there is none, holds the
+// certificates loaded with it; its issuer is looked up there before the context's certificate store. The response file, if
+// not null, holds a prefetched response.
+bool ssl_stapling_init_cert(SSL_CTX *ctx, X509 *cert, STACK_OF(X509) * chain, const char *certname, const char *rsp_file);
 // Stops stapling for the certificates of @a ctx that a certificate just loaded onto it replaced; on a context that serves
 // one certificate, that is all of them. Handshakes and the OCSP refresh read stapling state without a lock, so @a ctx must
 // not be in use yet.
