@@ -224,3 +224,34 @@ TEST_CASE("a record written after a roll lands in the new file", "[logging][roll
   CHECK(slurp(rolled[0]) == "before the roll\n");
   CHECK(slurp(log) == "after the roll\n");
 }
+
+TEST_CASE("fast-buffered log reload replaces object on retention change and flushes safely", "[logging][rolling]")
+{
+  RollingFixture fx("fast_reload");
+  auto           old_cfg = std::make_unique<LogConfig>();
+  auto           new_cfg = std::make_unique<LogConfig>();
+  LogFormat      fmt("rolltest", "%<cqu>");
+  REQUIRE(fmt.valid());
+
+  auto *old_obj = new LogObject(old_cfg.get(), &fmt, fx.dir.c_str(), "fast_retention", LOG_FILE_ASCII, nullptr,
+                                Log::ROLL_ON_TIME_ONLY, 1, ONE_DAY, /* rolling_offset_hr */ 0, /* rolling_size_mb */ 0,
+                                /* auto_created */ false, /* rolling_max_count */ 0, /* rolling_min_count */ 1,
+                                /* reopen_after_rolling */ true, /* pipe_buffer_size */ 0, /* fast */ true);
+  auto *new_obj = new LogObject(new_cfg.get(), &fmt, fx.dir.c_str(), "fast_retention", LOG_FILE_ASCII, nullptr,
+                                Log::ROLL_ON_TIME_ONLY, 1, ONE_DAY, /* rolling_offset_hr */ 0, /* rolling_size_mb */ 0,
+                                /* auto_created */ false, /* rolling_max_count */ 0, /* rolling_min_count */ 3,
+                                /* reopen_after_rolling */ true, /* pipe_buffer_size */ 0, /* fast */ true);
+
+  REQUIRE(old_cfg->log_object_manager.manage_object(old_obj) == LogObjectManager::NO_FILENAME_CONFLICTS);
+  REQUIRE(new_cfg->log_object_manager.manage_object(new_obj) == LogObjectManager::NO_FILENAME_CONFLICTS);
+
+  // Retention changed (min_count 1 -> 3), so transfer_objects() must keep new_obj instead of old_obj.
+  new_cfg->log_object_manager.transfer_objects(old_cfg->log_object_manager);
+  CHECK(new_cfg->log_object_manager.get_object_with_signature(new_obj->get_signature()) == new_obj);
+  CHECK(new_cfg->log_object_manager.get_object_with_signature(new_obj->get_signature()) != old_obj);
+
+  // Log::change_configuration() flushes the old manager's objects after transfer_objects().
+  // Fast-buffered objects have no shared m_log_buffer, so this must be a safe no-op rather than crashing.
+  old_cfg->log_object_manager.flush_all_objects();
+  old_obj->check_buffer_expiration(at(2, 0, 0, 1));
+}

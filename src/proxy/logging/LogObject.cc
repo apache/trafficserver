@@ -145,6 +145,8 @@ LogObject::LogObject(LogConfig *cfg, const LogFormat *format, const char *log_di
     LogBuffer *b = new LogBuffer(cfg, this, cfg->log_buffer_size);
     ink_assert(b);
     SET_FREELIST_POINTER_VERSION(m_log_buffer, b, 0);
+  } else {
+    SET_FREELIST_POINTER_VERSION(m_log_buffer, nullptr, 0);
   }
   _setup_rolling(cfg, rolling_enabled, rolling_interval_sec, rolling_offset_hr, rolling_size_mb);
 
@@ -847,6 +849,9 @@ LogObject::_roll_files(long last_roll_time, long time_now)
 void
 LogObject::check_buffer_expiration(long time_now)
 {
+  if (m_fast) {
+    return;
+  }
   LogBuffer *b = static_cast<LogBuffer *>(FREELIST_POINTER(m_log_buffer));
   if (b && time_now > b->expiration_time()) {
     force_new_buffer();
