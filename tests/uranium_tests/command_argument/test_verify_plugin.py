@@ -16,6 +16,9 @@
 
 from pathlib import Path
 import re
+import textwrap
+
+import pytest
 
 from tools.uranium.services import ATS, ATSFactory, CommandResult
 
@@ -94,3 +97,77 @@ def test_verify_remap_plugin(ats_factory: ATSFactory) -> None:
     )
     verify("ssl_hook_test.so", return_code=1, diagnostic=r"missing required function TSRemapInit", _ats=_ats, _command=command)
     verify("conf_remap_stripped.so", return_code=0, diagnostic=r"verifying plugin .* Success", _ats=_ats, _command=command)
+
+
+# Each plugin.yaml cannot be loaded, with the error each one logs.
+VERIFY_BAD_PLUGIN_YAML = {
+    "scalar_entry": ("plugins:\n  - libfoo.so\n", r"plugin entry #1"),
+    # The first value is the empty list, so the check would load nothing and pass.
+    "repeated_plugins_key": ("plugins: []\nplugins:\n  - path: xdebug.so\n", r"'plugins' key repeated at line 2"),
+}
+
+
+@pytest.mark.parametrize("content,error", VERIFY_BAD_PLUGIN_YAML.values(), ids=VERIFY_BAD_PLUGIN_YAML.keys())
+def test_verify_config_reports_bad_plugin_yaml(ats_factory: ATSFactory, content: str, error: str) -> None:
+    """verify_config reports a plugin.yaml that cannot be loaded, then goes on to check the rest.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param content: The plugin.yaml document under test.
+    :param error: Pattern for the error logged after "plugin.yaml: ".
+    """
+
+    _ats = ats_factory.create("ts")
+    _ats.allow_errors(r"plugin\.yaml: " + error)
+    _ats.start()
+    # Written after start, which this plugin.yaml would stop.
+    (_ats.config_directory / "plugin.yaml").write_text(content)
+    result = _ats.run("traffic_server", "-C", "verify_config")
+    # Under ASAN, LeakSanitizer replaces the exit status, so check the status the command prints.
+    assert "ERROR: Failed to load plugins, exitStatus 4" in result.stderr, result.output
+    assert re.search(r"loaded remap\.config", result.stderr), result.output
+    diags = _ats.diags_log.read_text(errors="replace")
+    assert re.search(r"ERROR: plugin\.yaml: " + error, diags), diags
+    assert "EMERGENCY" not in result.output + diags, result.output + diags
+
+
+def test_verify_config_leaves_running_inline_config(ats_factory: ATSFactory) -> None:
+    """verify_config writes inline config files to its own directory, not to the config directory.
+
+    The running server's plugins were started with the files in the config
+    directory, and a plugin that rereads its file on a reload would otherwise
+    pick up text that was only meant to be checked.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    """
+
+    running = "cond %{SEND_RESPONSE_HDR_HOOK}\n  set-header X-Running yes\n"
+    # header_rewrite logs an error naming the file it read for an unknown condition.
+    checked = "cond %{NO_SUCH_CONDITION}\n  set-header X-Checked yes\n"
+    _ats = ats_factory.create("ts")
+    _ats.allow_errors(r"\[header_rewrite\]")
+    _ats.write_config_file(
+        "plugin.yaml", "plugins:\n  - path: header_rewrite.so\n    config: |\n" + textwrap.indent(running, "      ")
+    )
+    _ats.start()
+    live = _ats.config_directory / ".header_rewrite_inline_1.conf"
+    assert live.read_text() == running
+
+    (_ats.config_directory / "plugin.yaml").write_text(
+        "plugins:\n  - path: header_rewrite.so\n    config: |\n" + textwrap.indent(checked, "      ")
+    )
+    # When the tests run as root, the check drops to the user traffic_server
+    # runs as before it loads plugins, so that user must own the directory.
+    check_tmp = _ats.run_directory / "verify-tmp"
+    check_tmp.mkdir()
+    _ats.chown_for_ats(check_tmp)
+    result = _ats.run("env", f"TMPDIR={check_tmp}", "traffic_server", "-C", "verify_config")
+
+    # The check gave header_rewrite the new text, from a file in its own directory.
+    diags = _ats.diags_log.read_text(errors="replace")
+    match = re.search(r"ERROR: \[header_rewrite\] .*?(/[^\s',]*/\.header_rewrite_inline_1\.conf)", diags)
+    assert match, result.output + diags
+    assert Path(match.group(1)).parent.parent == check_tmp, match.group(0)
+    # It left the running server's file alone and removed its own directory.
+    assert live.read_text() == running
+    assert sorted(p.name for p in _ats.config_directory.glob(".*_inline_*")) == [live.name]
+    assert list(check_tmp.iterdir()) == []
