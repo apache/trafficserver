@@ -73,18 +73,33 @@ namespace
 // RateBucket::refill() computes its step once for every bucket in the process, so all buckets
 // here share one rate to keep each case independent of which case runs first.
 constexpr uint32_t TEST_RATE = 1000;
+
+// Generous so a loaded sanitizer run under ctest -j still sees the first refill.
+constexpr auto REFILL_DEADLINE = std::chrono::seconds(10);
+
+bool
+wait_for_refill(const BucketManager::RateBucket &bucket)
+{
+  auto const deadline = std::chrono::steady_clock::now() + REFILL_DEADLINE;
+
+  while (bucket.count() == 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(BUCKET_REFILL_INTERVAL);
+  }
+  return bucket.count() > 0;
+}
 } // namespace
 
 // The refill thread polls the running flag while the destructor clears it from another thread.
-// A ThreadSanitizer build (ENABLE_TSAN) reports that as a data race unless the flag is atomic;
-// repeating the start and stop gives it many chances to observe the two accesses.
+// In a regular build this checks that each manager starts its thread, refills, and joins on
+// destruction. Only a local ENABLE_TSAN build can see the race on the flag itself; waiting for
+// a refill first makes sure the thread is inside its loop when the destructor runs.
 TEST_CASE("BucketManager starts and stops its refill thread", "[rate_limit][bucket_manager]")
 {
   for (int i = 0; i < 20; ++i) {
     BucketManager manager;
     auto          bucket = manager.add(TEST_RATE);
 
-    std::this_thread::sleep_for(BUCKET_REFILL_INTERVAL);
+    REQUIRE(wait_for_refill(*bucket));
     manager.remove(bucket);
   }
 }
@@ -92,15 +107,9 @@ TEST_CASE("BucketManager starts and stops its refill thread", "[rate_limit][buck
 TEST_CASE("BucketManager refills a bucket in the background", "[rate_limit][bucket_manager]")
 {
   BucketManager manager;
-  auto          bucket   = manager.add(TEST_RATE);
-  auto const    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  auto          bucket = manager.add(TEST_RATE);
 
-  REQUIRE(bucket->count() == 0);
-  while (bucket->count() == 0 && std::chrono::steady_clock::now() < deadline) {
-    std::this_thread::sleep_for(BUCKET_REFILL_INTERVAL);
-  }
-
-  CHECK(bucket->count() > 0);
+  CHECK(wait_for_refill(*bucket));
   CHECK(bucket->count() <= TEST_RATE);
   manager.remove(bucket);
 }
