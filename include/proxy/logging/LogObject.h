@@ -388,9 +388,12 @@ public:
     return _manage_object(logObject, true, maxConflicts);
   }
 
-  enum class UnmanageResult { RELEASED, NOT_MANAGED, RETIRED };
+  enum class UnmanageResult {
+    RELEASED,    ///< The manager removed the object and scheduled its deletion.
+    NOT_MANAGED, ///< The object is null or the manager does not have it.
+    RETIRED,     ///< The manager is retired and did nothing. The manager of the new LogConfig has the object.
+  };
 
-  // A retired manager does not release the object: the manager of the new LogConfig has it.
   UnmanageResult unmanage_api_object(LogObject *logObject);
 
   // A retired manager accepts no more API objects, because a new LogConfig replaced its LogConfig.
