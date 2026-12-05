@@ -30,6 +30,7 @@
 #include "ts/ats_probe.h"
 
 #include <cstdlib>
+#include <limits>
 
 #ifdef DEBUG
 #include "iocore/eventsystem/EThread.h"
@@ -1065,6 +1066,9 @@ CacheVC::openReadStartHead(int event, Event *e)
   intptr_t err            = ECACHE_NO_DOC;
   Doc     *doc            = nullptr;
   bool     in_evac_window = false;
+  // For the cache_hit_evac debug line, which is logged after the lock is released.
+  [[maybe_unused]] off_t evac_write_pos = 0;
+  [[maybe_unused]] int   evac_phase     = 0;
   cancel_trigger();
   set_io_not_in_progress();
   if (_action.cancelled) {
@@ -1119,11 +1123,12 @@ CacheVC::openReadStartHead(int event, Event *e)
     earliest_dir = dir;
     // The first fragment is found. Leaving this block releases the stripe lock. The document buffer may be shared
     // with the RAM cache and other readers, but its header was unmarshalled under the stripe lock before the buffer
-    // was published, and nothing below writes it. The evacuation window reads the directory header, so read it now.
+    // was published, and nothing below writes it. The evacuation window reads the directory header, so read it now,
+    // along with the header fields the cache_hit_evac debug line logs.
     in_evac_window = stripe->within_hit_evacuate_window(&dir);
     if (in_evac_window) {
-      DDbg(dbg_ctl_cache_hit_evac, "dir: %" PRId64 ", write: %" PRId64 ", phase: %d", dir_offset(&dir),
-           stripe->offset_to_vol_offset(stripe->directory.header->write_pos), stripe->directory.header->phase);
+      evac_write_pos = stripe->offset_to_vol_offset(stripe->directory.header->write_pos);
+      evac_phase     = stripe->directory.header->phase;
     }
     goto Lunlocked;
 
@@ -1166,32 +1171,28 @@ Lunlocked: {
       goto Ldone;
     }
     if ((uml = this->load_http_info(&vector, doc)) != doc->hlen) {
-      if (buf) {
-        HTTPCacheAlt *alt        = reinterpret_cast<HTTPCacheAlt *>(doc->hdr());
-        int32_t       alt_length = 0;
-        // count should be reasonable, as vector is initialized and unlikely to be too corrupted
-        // by bad disk data - count should be the number of successfully unmarshalled alts.
-        for (int32_t i = 0; i < vector.count(); ++i) {
-          CacheHTTPInfo *info = vector.get(i);
-          if (info && info->m_alt) {
-            alt_length += info->m_alt->m_unmarshal_len;
-          }
+      HTTPCacheAlt *alt        = reinterpret_cast<HTTPCacheAlt *>(doc->hdr());
+      int32_t       alt_length = 0;
+      // count should be reasonable, as vector is initialized and unlikely to be too corrupted
+      // by bad disk data - count should be the number of successfully unmarshalled alts.
+      for (int32_t i = 0; i < vector.count(); ++i) {
+        CacheHTTPInfo *info = vector.get(i);
+        if (info && info->m_alt) {
+          alt_length += info->m_alt->m_unmarshal_len;
         }
-        Note("OpenReadHead failed for cachekey %X : vector inconsistency - "
-             "unmarshalled %d expecting %d in %d (base=%zu, ver=%d:%d) "
-             "- vector n=%d size=%d"
-             "first alt=%d[%s]",
-             key.slice32(0), uml, doc->hlen, doc->len, sizeof(Doc), doc->v_major, doc->v_minor, vector.count(), alt_length,
-             static_cast<int>(alt->m_magic),
-             (CacheAltMagic::ALIVE == alt->m_magic     ? "alive" :
-              CacheAltMagic::MARSHALED == alt->m_magic ? "serial" :
-              CacheAltMagic::DEAD == alt->m_magic      ? "dead" :
-                                                         "bogus"));
-        err = ECACHE_BAD_META_DATA;
-        goto Lremove;
       }
+      Note("OpenReadHead failed for cachekey %X : vector inconsistency - "
+           "unmarshalled %d expecting %d in %d (base=%zu, ver=%d:%d) "
+           "- vector n=%d size=%d"
+           "first alt=%d[%s]",
+           key.slice32(0), uml, doc->hlen, doc->len, sizeof(Doc), doc->v_major, doc->v_minor, vector.count(), alt_length,
+           static_cast<int>(alt->m_magic),
+           (CacheAltMagic::ALIVE == alt->m_magic     ? "alive" :
+            CacheAltMagic::MARSHALED == alt->m_magic ? "serial" :
+            CacheAltMagic::DEAD == alt->m_magic      ? "dead" :
+                                                       "bogus"));
       err = ECACHE_BAD_META_DATA;
-      goto Ldone;
+      goto Lremove;
     }
     if (cache_config_select_alternate) {
       alternate_index = HttpTransactCache::SelectFromAlternates(&vector, &request, params);
@@ -1204,11 +1205,8 @@ Lunlocked: {
     }
     alternate_tmp = vector.get(alternate_index);
     if (!alternate_tmp->valid()) {
-      if (buf) {
-        Note("OpenReadHead failed for cachekey %X : alternate inconsistency", key.slice32(0));
-        goto Lremove;
-      }
-      goto Ldone;
+      Note("OpenReadHead failed for cachekey %X : alternate inconsistency", key.slice32(0));
+      goto Lremove;
     }
 
     alternate.copy_shallow(alternate_tmp);
@@ -1263,20 +1261,23 @@ Lunlocked: {
 
   if (in_evac_window &&
       (!cache_config_hit_evacuate_size_limit || doc_len <= static_cast<uint64_t>(cache_config_hit_evacuate_size_limit))) {
+    DDbg(dbg_ctl_cache_hit_evac, "dir: %" PRId64 ", write: %" PRId64 ", phase: %d", dir_offset(&dir), evac_write_pos, evac_phase);
     f.hit_evacuate = 1;
   }
 
   first_buf = buf;
-  // begin_read() only preserves the earliest fragment of a multi-fragment document. Those went to
-  // openReadStartEarliest above, which calls it under the lock.
+  // begin_read() only preserves the earliest fragment of a multi-fragment document. Those took goto Learliest above,
+  // and openReadStartEarliest calls it under the lock.
 
   goto Lsuccess;
 }
 Lremove:
-  // A bad entry found after the lock was released. Remove it before failing the read, as the locked path does: the
-  // client will fetch and store a new copy, and the bad entry, earlier in the bucket chain, would hide it. key and
-  // dir still name the bad entry here, since key changes only once an alternate is chosen.
-  head_remove_err = err;
+  // A bad entry found after the lock was released. Remove it before failing the read, as the DOC_MAGIC check above
+  // does: the client will fetch and store a new copy, and the bad entry, earlier in the bucket chain, would hide it.
+  // key and dir still name the bad entry here, since key changes only once an alternate is chosen.
+  // head_remove_err is a short so that it fills padding in CacheVC; every ECACHE error fits.
+  ink_assert(err > 0 && err <= std::numeric_limits<decltype(head_remove_err)>::max());
+  head_remove_err = static_cast<decltype(head_remove_err)>(err);
   SET_HANDLER(&CacheVC::openReadHeadRemove);
   return openReadHeadRemove(EVENT_IMMEDIATE, nullptr);
 Ldone:
@@ -1323,7 +1324,9 @@ CacheVC::openReadHeadRemove(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED 
     if (!lock.is_locked()) {
       VC_SCHED_LOCK_RETRY();
     }
-    stripe->directory.remove(&key, stripe, &dir);
+    if (!stripe->directory.remove(&key, stripe, &dir)) {
+      DDbg(dbg_ctl_cache_read, "openReadHeadRemove: the entry for cachekey %X had already moved or gone", key.slice32(0));
+    }
   }
   ink_assert(!f.lookup);
   ts::Metrics::Counter::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].failure);

@@ -52,10 +52,14 @@ constexpr int         READ            = static_cast<int>(CacheOpType::Read);
 constexpr std::size_t DOC_BUFFER_SIZE = 8192;
 constexpr uint32_t    BODY_LEN        = 100;
 constexpr char const *TEST_URL        = "http://www.example.com/open-read-start-head";
+constexpr char const *FILLER_URL      = "http://www.example.com/open-read-start-head-filler";
+// Past the aggregation buffer's high water mark, so writing this much sends what the buffer holds to disk.
+constexpr std::size_t FILLER_SIZE = AGG_HIGH_WATER + 512 * 1024;
 
-// Each wait polls every POLL_MS for at most MAX_POLLS polls, so a callback that never comes fails its case in two seconds.
+// Each wait polls every POLL_MS for at most MAX_POLLS polls, so a callback that never comes fails its case in ten seconds,
+// which leaves an AddressSanitizer build room to spare.
 constexpr int POLL_MS   = 2;
-constexpr int MAX_POLLS = 1000;
+constexpr int MAX_POLLS = 5000;
 
 struct Gauges {
   int64_t cache = 0;
@@ -93,6 +97,13 @@ read_failures()
   return ts::Metrics::Counter::load(cache_rsb.status[READ].failure);
 }
 
+/** Whether no thread holds the mutex and no hold is waiting to be adopted. */
+bool
+mutex_free(ProxyMutex *m)
+{
+  return m->thread_holding == nullptr && m->nthread_holding == 0 && !m->adopt_pending;
+}
+
 /** Records what a CacheVC calls back with. On a hit it closes the VC, as a client would. */
 struct Reader : public Continuation {
   Reader(ProxyMutex *m, StripeSM *s, int error) : Continuation(m), stripe(s), close_error(error) { SET_HANDLER(&Reader::handle); }
@@ -104,12 +115,15 @@ struct Reader : public Continuation {
       return EVENT_DONE;
     }
     ++calls;
-    event  = ev;
-    result = reinterpret_cast<intptr_t>(data);
-    gauges = read_gauges(stripe);
+    event     = ev;
+    result    = reinterpret_cast<intptr_t>(data);
+    gauges    = read_gauges(stripe);
+    held_here = stripe->mutex->thread_holding == this_ethread();
+    adopt     = stripe->mutex->adopt_pending;
     if (ev == CACHE_EVENT_OPEN_READ) {
       CacheVC *vc  = static_cast<CacheVC *>(data);
       hit_evacuate = vc->f.hit_evacuate;
+      from_memory  = vc->f.doc_from_ram_cache;
       vc->do_io_close(close_error);
     }
     return EVENT_DONE;
@@ -121,6 +135,9 @@ struct Reader : public Continuation {
   int       event        = 0;
   intptr_t  result       = 0;
   int       hit_evacuate = -1;
+  int       from_memory  = -1;
+  bool      held_here    = false; ///< this thread held the stripe mutex during the callback
+  bool      adopt        = false; ///< a handed off stripe hold was pending during the callback
   Gauges    gauges;
 };
 
@@ -256,9 +273,10 @@ init_doc(Ptr<IOBufferData> &data, CacheKey const &first_key, CacheKey const &key
   return doc;
 }
 
-/** A single fragment HTTP doc, unmarshalled as handleReadDone leaves it. A negative content_length sends no header. */
+/** A single fragment HTTP doc, unmarshalled as handleReadDone leaves it. A negative content_length sends no header. edit, if
+    set, changes the headers before they are marshalled. */
 Ptr<IOBufferData>
-make_http_doc(CacheKey const &first_key, int64_t content_length = -1)
+make_http_doc(CacheKey const &first_key, int64_t content_length = -1, std::function<void(HTTPInfo &)> const &edit = {})
 {
   CacheKey object_key;
   rand_CacheKey(&object_key);
@@ -270,6 +288,9 @@ make_http_doc(CacheKey const &first_key, int64_t content_length = -1)
   info.object_size_set(BODY_LEN);
   if (content_length >= 0) {
     info.response_get()->value_set_int64(static_cast<std::string_view>(MIME_FIELD_CONTENT_LENGTH), content_length);
+  }
+  if (edit) {
+    edit(info);
   }
 
   int const         hlen = info.marshal_length();
@@ -294,6 +315,22 @@ make_zero_vector_doc(CacheKey const &first_key)
   Ptr<IOBufferData> data = new_doc_buffer();
   init_doc(data, first_key, object_key, sizeof(HTTPCacheAlt));
   return data;
+}
+
+constexpr std::string_view VARIANT_FIELD = "X-Test-Variant";
+
+/** Gives the cached response two Vary field lines, and the cached request a value for the field the second one names. A
+    request without that field matches the first line, since neither request has Accept-Encoding, and misses the second. */
+void
+vary_on_two_lines(HTTPInfo &info)
+{
+  HTTPHdr *response = info.response_get();
+  for (std::string_view name : {std::string_view{"Accept-Encoding"}, VARIANT_FIELD}) {
+    MIMEField *field = response->field_create(static_cast<std::string_view>(MIME_FIELD_VARY));
+    response->field_value_set(field, name);
+    response->field_attach(field);
+  }
+  info.request_get()->value_set(VARIANT_FIELD, "cached");
 }
 
 struct Entry {
@@ -357,9 +394,16 @@ public:
   {
     _request.create();
     build_hdrs(_request, TEST_URL);
+    _variant_request.create();
+    build_hdrs(_variant_request, TEST_URL);
+    _variant_request.request_get()->value_set(VARIANT_FIELD, "cached");
   }
 
-  ~OpenReadStartHeadTest() override { _request.destroy(); }
+  ~OpenReadStartHeadTest() override
+  {
+    _request.destroy();
+    _variant_request.destroy();
+  }
 
   int
   cache_init_success_callback(int /* event ATS_UNUSED */, void * /* e ATS_UNUSED */) override
@@ -431,7 +475,7 @@ private:
   /** A CacheVC in the state Cache::open_read leaves for a hit whose first fragment has just been read: the entry from the
       probe, the read buffer, a completed AIO, and the Read gauges counted. */
   CacheVC *
-  new_read_vc(Reader *reader, CacheKey const &key, Entry const &entry, Ptr<IOBufferData> const &data)
+  new_read_vc(Reader *reader, CacheKey const &key, Entry const &entry, Ptr<IOBufferData> const &data, HTTPHdr *request = nullptr)
   {
     CacheVC *vc   = new_CacheVC(reader);
     vc->first_key = vc->key = vc->earliest_key = key;
@@ -439,7 +483,7 @@ private:
     vc->vio.op                                 = VIO::READ;
     vc->op_type                                = READ;
     vc->frag_type                              = CACHE_FRAG_TYPE_HTTP;
-    vc->request.copy_shallow(_request.request_get());
+    vc->request.copy_shallow(request ? request : _request.request_get());
     vc->params         = &_params;
     vc->dir            = entry.dir;
     vc->first_dir      = entry.dir;
@@ -452,11 +496,11 @@ private:
     return vc;
   }
 
-  /** Deliver the completed read of the first fragment to openReadStartHead. */
+  /** Deliver the completed read of the first fragment to openReadStartHead. request, if set, replaces the test's own. */
   void
-  start_head(Reader *reader, CacheKey const &key, Entry const &entry, Ptr<IOBufferData> const &data)
+  start_head(Reader *reader, CacheKey const &key, Entry const &entry, Ptr<IOBufferData> const &data, HTTPHdr *request = nullptr)
   {
-    CacheVC *vc = new_read_vc(reader, key, entry, data);
+    CacheVC *vc = new_read_vc(reader, key, entry, data, request);
     SET_CONTINUATION_HANDLER(vc, &CacheVC::openReadStartHead);
     vc->handleEvent(AIO_EVENT_DONE, nullptr);
   }
@@ -496,6 +540,7 @@ private:
 
   StripeSM                            *_stripe = nullptr;
   HTTPInfo                             _request;
+  HTTPInfo                             _variant_request; ///< _request with the field vary_on_two_lines adds
   MockHttpConfigAccessor               _params;
   std::vector<Step>                    _steps;
   std::size_t                          _next       = 0;
@@ -506,6 +551,7 @@ private:
   std::set<std::string>                _failed;
   std::vector<std::unique_ptr<Reader>> _readers;
   std::unique_ptr<WriteOnce>           _writer;
+  std::unique_ptr<WriteOnce>           _filler;
 };
 
 void
@@ -562,10 +608,10 @@ OpenReadStartHeadTest::add_cases()
     });
   }
 
-  // 3. The stripe is busy when openReadStartHead comes back for it to remove the bad entry. openReadStartHead goes on to
-  // openReadHeadRemove in the same call, so no other thread can take the stripe in between; the case starts at the handler,
-  // in the state openReadStartHead leaves at Lremove. With moved set the entry is moved, as evacuation would, while the
-  // removal waits, and the moved entry must survive.
+  // 3. The stripe is busy when openReadStartHead comes back for it to remove the bad entry. openReadStartHead calls
+  // openReadHeadRemove directly, so a test cannot make that try-lock fail from outside; the case starts at the handler, in
+  // the state Lremove leaves. With moved set the entry is moved, as evacuation would, while the removal waits, and the
+  // moved entry must survive.
   for (bool moved : {false, true}) {
     auto key        = std::make_shared<CacheKey>();
     auto reader     = std::make_shared<Reader *>();
@@ -596,7 +642,7 @@ OpenReadStartHeadTest::add_cases()
         EXPECT(vc->trigger != nullptr);
       }
 
-      // The retry cannot run before this returns to the event loop, so the entry is checked under the lock in between.
+      // The retry cannot run until this returns to the event loop, so the entry can be checked, or moved, first.
       (*holder)->release();
       EXPECT((*reader)->calls == 0);
       EXPECT(probe_offset(_stripe, *key) == dir_offset(&entry->dir));
@@ -671,13 +717,13 @@ OpenReadStartHeadTest::add_cases()
     });
   }
 
-  // 6. The alternate's Content-Length disagrees with its object size. The read fails as bad metadata and is counted invalid.
+  // 5. The alternate's Content-Length disagrees with its object size. The read fails as bad metadata and is counted invalid.
   {
     auto key     = std::make_shared<CacheKey>();
     auto reader  = std::make_shared<Reader *>();
     auto entry   = std::make_shared<Entry>();
     auto invalid = std::make_shared<std::pair<int64_t, int64_t>>();
-    begin("6 content length mismatch");
+    begin("5 content length mismatch");
     then([=, this] {
       rand_CacheKey(key.get());
       *entry   = insert_entry(_stripe, *key, next_block());
@@ -693,18 +739,18 @@ OpenReadStartHeadTest::add_cases()
       EXPECT((*reader)->result == -ECACHE_BAD_META_DATA);
       EXPECT(ts::Metrics::Counter::load(cache_rsb.read_invalid) == invalid->first + 1);
       EXPECT(ts::Metrics::Counter::load(_stripe->cache_vol->vol_rsb.read_invalid) == invalid->second + 1);
-      // The locked path never removed the entry for this, and the unlocked one must not start.
+      // A Content-Length mismatch fails the read but keeps the entry.
       EXPECT(probe_offset(_stripe, *key) == dir_offset(&entry->dir));
     });
   }
 
-  // 5. The Read active gauges, through Cache::open_read. Each part reads its own baseline.
+  // 6. The Read active gauges, through Cache::open_read. Each part reads its own baseline.
   {
-    // 5a. A miss holds no VC, so the gauges are back at the baseline by the time the caller hears of it.
+    // 6a. A miss holds no VC, so the gauges are back at the baseline by the time the caller hears of it.
     auto reader   = std::make_shared<Reader *>();
     auto baseline = std::make_shared<Gauges>();
     auto attempts = std::make_shared<int>(0);
-    begin("5a gauges, miss");
+    begin("6a gauges, miss");
     wait_for(
       [=, this] {
         HttpCacheKey key;
@@ -713,7 +759,7 @@ OpenReadStartHeadTest::add_cases()
         *baseline        = read_gauges(stripe);
         *reader          = new_reader(stripe);
         cacheProcessor.open_read(*reader, &key, _request.request_get(), &_params);
-        // A busy stripe sends open_read down its retry path, which is part 5c; try again for the try-lock miss.
+        // A busy stripe sends open_read down its retry path, which is part 6b; try again for the try-lock miss.
         return (*reader)->calls == 1 || ++*attempts == 50;
       },
       "a miss that took the stripe lock");
@@ -726,11 +772,11 @@ OpenReadStartHeadTest::add_cases()
     });
   }
   {
-    // 5c. The stripe is busy, so open_read hands the count to a VC that retries. It comes back once that VC is freed.
+    // 6b. The stripe is busy, so open_read hands the count to a VC that retries. It comes back once that VC is freed.
     auto reader   = std::make_shared<Reader *>();
     auto baseline = std::make_shared<Gauges>();
     auto holder   = std::make_shared<std::unique_ptr<StripeLockHolder>>();
-    begin("5c gauges, busy lock retry");
+    begin("6b gauges, busy lock retry");
     then([=, this] {
       HttpCacheKey key;
       rand_CacheKey(&key.hash);
@@ -756,12 +802,11 @@ OpenReadStartHeadTest::add_cases()
     });
   }
   {
-    // 5b. A hit holds one count while the VC is open, and close gives it back.
+    // 6c. A hit holds one count while the VC is open, and close gives it back.
     auto reader   = std::make_shared<Reader *>();
     auto baseline = std::make_shared<Gauges>();
-    auto ticks    = std::make_shared<int>(0);
     auto key      = std::make_shared<HttpCacheKey>();
-    begin("5b gauges, hit then close");
+    begin("6c gauges, hit then close");
     then([=, this] {
       // The object lives at the request's own URL, so the read selects its alternate as a client's would.
       *key    = generate_key(_request);
@@ -769,8 +814,14 @@ OpenReadStartHeadTest::add_cases()
       _writer->start();
     });
     wait_for([=, this] { return _writer->done; }, "the object to be written");
-    // Let the writer close and leave the open directory, so the read is a plain hit rather than a read while writing.
-    wait_for([=, this] { return ++*ticks >= 50; }, "the writer to close");
+    // Wait for the writer to close and leave the open directory, so the read is a plain hit rather than a read while writing.
+    wait_for(
+      [=, this] {
+        StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key->hash, key->hostname);
+        SCOPED_MUTEX_LOCK(lock, stripe->mutex, this_ethread());
+        return stripe->open_read(&key->hash) == nullptr;
+      },
+      "the writer to leave the open directory");
     then([=, this] {
       EXPECT(!_writer->failed);
       StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key->hash, key->hostname);
@@ -785,6 +836,120 @@ OpenReadStartHeadTest::add_cases()
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ);
       EXPECT((*reader)->gauges == plus(*baseline, 1));
       EXPECT(read_gauges((*reader)->stripe) == *baseline);
+    });
+  }
+
+  // 7. The cached response varies on two Vary field lines. A request that matches only the first misses: the read fails
+  // as an alternate miss, which says nothing about the document, so the entry stays. A request that matches both hits.
+  for (bool matches : {false, true}) {
+    auto key     = std::make_shared<CacheKey>();
+    auto reader  = std::make_shared<Reader *>();
+    auto entry   = std::make_shared<Entry>();
+    auto failure = std::make_shared<int64_t>();
+    auto saved   = std::make_shared<int>();
+    begin(matches ? "7b two Vary lines, both match" : "7a two Vary lines, second misses");
+    then([=, this] {
+      rand_CacheKey(key.get());
+      *saved                        = cache_config_select_alternate;
+      cache_config_select_alternate = 1;
+      *entry                        = insert_entry(_stripe, *key, next_block());
+      *reader                       = new_reader(_stripe);
+      *failure                      = read_failures();
+      start_head(*reader, *key, *entry, make_http_doc(*key, -1, vary_on_two_lines),
+                 matches ? _variant_request.request_get() : nullptr);
+    });
+    wait_for([=, this] { return (*reader)->calls > 0; }, matches ? "the read to open" : "the read to fail");
+    then([=, this] {
+      cache_config_select_alternate = *saved;
+      EXPECT((*reader)->calls == 1);
+      if (matches) {
+        EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ);
+        EXPECT(read_failures() == *failure);
+      } else {
+        EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
+        EXPECT((*reader)->result == -ECACHE_ALT_MISS);
+        EXPECT(read_failures() == *failure + 1);
+      }
+      EXPECT(probe_offset(_stripe, *key) == dir_offset(&entry->dir));
+    });
+  }
+
+  // 8. The alternate's Content-Length equals its object size, so the read opens and nothing is counted invalid.
+  {
+    auto key     = std::make_shared<CacheKey>();
+    auto reader  = std::make_shared<Reader *>();
+    auto invalid = std::make_shared<int64_t>();
+    begin("8 content length matches");
+    then([=, this] {
+      rand_CacheKey(key.get());
+      Entry entry = insert_entry(_stripe, *key, next_block());
+      *reader     = new_reader(_stripe);
+      *invalid    = ts::Metrics::Counter::load(cache_rsb.read_invalid);
+      start_head(*reader, *key, entry, make_http_doc(*key, BODY_LEN));
+    });
+    wait_for([=, this] { return (*reader)->calls > 0; }, "the read to open");
+    then([=, this] {
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ);
+      EXPECT(ts::Metrics::Counter::load(cache_rsb.read_invalid) == *invalid);
+    });
+  }
+
+  // 9. A hit on the RAM cache, through Cache::open_read. open_read hands its stripe hold to openReadStartHead, which adopts
+  // it and lets it go before the callback; once the read is done no hold may be left, nor a hand-off left pending. The
+  // object 6c wrote is still in the aggregation buffer, so a filler write first sends it to disk. The case then reads it
+  // until a read is served from the RAM cache, since the first comes from disk.
+  {
+    auto reader   = std::make_shared<Reader *>(nullptr);
+    auto key      = std::make_shared<HttpCacheKey>();
+    auto hits     = std::make_shared<int64_t>(0);
+    auto ram_hit  = std::make_shared<bool>(false);
+    auto attempts = std::make_shared<int>(0);
+    begin("9 RAM hit hand-off");
+    then([=, this] {
+      *key    = generate_key(_request);
+      _filler = std::make_unique<WriteOnce>(FILLER_SIZE, FILLER_URL);
+      _filler->start();
+    });
+    wait_for([=, this] { return _filler->done; }, "the filler to be written");
+    then([=, this] {
+      EXPECT(!_filler->failed);
+      HTTPInfo filler;
+      filler.create();
+      build_hdrs(filler, FILLER_URL);
+      HttpCacheKey const filler_key = generate_key(filler);
+      filler.destroy();
+      // The filler only flushes the buffer the object is in if both map to the same stripe.
+      EXPECT(caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&filler_key.hash, filler_key.hostname) ==
+             caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key->hash, key->hostname));
+    });
+    wait_for(
+      [=, this] {
+        if (*reader != nullptr) {
+          if ((*reader)->calls == 0) {
+            return false;
+          }
+          *ram_hit = (*reader)->event == CACHE_EVENT_OPEN_READ && (*reader)->from_memory == 1 &&
+                     ts::Metrics::Counter::load(cache_rsb.ram_cache_hits) > *hits;
+          if (*ram_hit || *attempts == 20) {
+            return true;
+          }
+        }
+        ++*attempts;
+        StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key->hash, key->hostname);
+        *hits            = ts::Metrics::Counter::load(cache_rsb.ram_cache_hits);
+        *reader          = new_reader(stripe, -1);
+        cacheProcessor.open_read(*reader, key.get(), _request.request_get(), &_params);
+        return false;
+      },
+      "a read served from the RAM cache");
+    // Cache threads take the stripe too, so wait for it to be free rather than expect it free at once.
+    wait_for([=, this] { return mutex_free((*reader)->stripe->mutex.get()); }, "the stripe mutex to be free");
+    then([=, this] {
+      EXPECT(*ram_hit);
+      EXPECT((*reader)->calls == 1);
+      EXPECT(!(*reader)->held_here);
+      EXPECT(!(*reader)->adopt);
     });
   }
 }

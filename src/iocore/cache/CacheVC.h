@@ -292,7 +292,9 @@ struct CacheVC : public CacheVConnection {
   int                       header_to_write_len;
   void                     *header_to_write;
   short                     writer_lock_retry;
-  int                       head_remove_err; // openReadStartHead error to report once openReadHeadRemove has removed the entry
+  // The openReadStartHead error to report once openReadHeadRemove has removed the entry. A short placed here fills the
+  // padding after writer_lock_retry, so CacheVC keeps its size and the offset of every other field.
+  short head_remove_err;
   union {
     uint32_t flags;
     struct {

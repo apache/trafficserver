@@ -4,6 +4,7 @@
 
   StripeTryLock must behave as MutexTryLock does in every case. The one difference allowed is that it holds a raw
   ProxyMutex pointer, so it leaves the mutex's reference count alone where MutexTryLock holds a reference while it lives.
+  It is built from a stripe, so every case locks the mutex of a real StripeSM.
 
   @section license License
 
@@ -25,6 +26,7 @@
  */
 
 #include "main.h"
+#include "test_doubles.h"
 
 #include "../P_CacheInternal.h"
 
@@ -34,6 +36,7 @@
 #include <optional>
 #include <ostream>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 // Required by main.h
@@ -48,9 +51,40 @@ namespace
 #define LOCK_SITE
 #endif
 
-/** Stands in for a StripeSM: STRIPE_MUTEX_TRY_LOCK only reads the stripe's mutex member. */
-struct FakeStripe {
-  Ptr<ProxyMutex> mutex{new_ProxyMutex()};
+// The constructor takes a stripe, so a lock on any other mutex does not compile.
+#ifdef DEBUG
+static_assert(std::is_constructible_v<StripeTryLock, SourceLocation const &, char const *, StripeSM *, EThread *>);
+static_assert(!std::is_constructible_v<StripeTryLock, SourceLocation const &, char const *, ProxyMutex *, EThread *>);
+static_assert(!std::is_constructible_v<StripeTryLock, SourceLocation const &, char const *, Ptr<ProxyMutex> &, EThread *>);
+#else
+static_assert(std::is_constructible_v<StripeTryLock, StripeSM *, EThread *>);
+static_assert(!std::is_constructible_v<StripeTryLock, ProxyMutex *, EThread *>);
+static_assert(!std::is_constructible_v<StripeTryLock, Ptr<ProxyMutex> &, EThread *>);
+#endif
+
+/** A StripeSM of the case's own, outside the cache, so no cache thread contends for its mutex. */
+struct TestStripe {
+  CacheDisk disk;
+  StripeSM  sm{prepared(disk), 10, 0};
+
+  static CacheDisk *
+  prepared(CacheDisk &d)
+  {
+    init_disk(d);
+    return &d;
+  }
+
+  StripeSM *
+  get()
+  {
+    return &sm;
+  }
+
+  ProxyMutex *
+  mutex() const
+  {
+    return sm.mutex.get();
+  }
 };
 
 /** Runs f on a new thread under an EThread of its own, and waits for it. */
@@ -206,18 +240,18 @@ state(Lock const &lock, ProxyMutex *m)
 struct UseMutexTryLock {
   using Lock = MutexTryLock;
   static void
-  make(std::optional<Lock> &lock, Ptr<ProxyMutex> &m, EThread *t)
+  make(std::optional<Lock> &lock, TestStripe &s, EThread *t)
   {
-    lock.emplace(LOCK_SITE m, t);
+    lock.emplace(LOCK_SITE s.sm.mutex, t);
   }
 };
 
 struct UseStripeTryLock {
   using Lock = StripeTryLock;
   static void
-  make(std::optional<Lock> &lock, Ptr<ProxyMutex> &m, EThread *t)
+  make(std::optional<Lock> &lock, TestStripe &s, EThread *t)
   {
-    lock.emplace(LOCK_SITE m.get(), t);
+    lock.emplace(LOCK_SITE s.get(), t);
   }
 };
 
@@ -229,8 +263,8 @@ trace()
 {
   using Lock           = typename Use::Lock;
   EThread           *t = this_ethread();
-  Ptr<ProxyMutex>    m{new_ProxyMutex()};
-  ProxyMutex *const  raw = m.get();
+  TestStripe         stripe;
+  ProxyMutex *const  raw = stripe.mutex();
   std::vector<State> out;
 
   auto ret = [&](bool r) {
@@ -242,9 +276,9 @@ trace()
   std::optional<Lock> outer, inner, next;
 
   // Lock, nest, refuse a nested hand_off, hand off the outer hold, adopt it, release twice.
-  Use::make(outer, m, t);
+  Use::make(outer, stripe, t);
   out.push_back(state(*outer, raw));
-  Use::make(inner, m, t);
+  Use::make(inner, stripe, t);
   out.push_back(state(*inner, raw));
   ret(inner->hand_off());
   out.push_back(state(*inner, raw));
@@ -255,7 +289,7 @@ trace()
   ret(outer->hand_off());
   outer.reset();
   out.push_back(mutex_state(raw));
-  Use::make(next, m, t);
+  Use::make(next, stripe, t);
   out.push_back(state(*next, raw));
   next->release();
   out.push_back(state(*next, raw));
@@ -265,7 +299,7 @@ trace()
   out.push_back(mutex_state(raw));
 
   // A hold handed off that no lock adopts, given back by Mutex_release_unadopted.
-  Use::make(outer, m, t);
+  Use::make(outer, stripe, t);
   ret(outer->hand_off());
   outer.reset();
   out.push_back(mutex_state(raw));
@@ -274,7 +308,7 @@ trace()
 
   // Release inside a hold taken by other code: neither release nor the destructor may touch that hold.
   MUTEX_TAKE_LOCK(raw, t);
-  Use::make(inner, m, t);
+  Use::make(inner, stripe, t);
   out.push_back(state(*inner, raw));
   inner->release();
   out.push_back(state(*inner, raw));
@@ -287,7 +321,7 @@ trace()
   {
     Holder holder(raw);
     REQUIRE(holder.held());
-    Use::make(outer, m, t);
+    Use::make(outer, stripe, t);
     out.push_back(state(*outer, raw));
     ret(outer->hand_off());
     out.push_back(state(*outer, raw));
@@ -299,7 +333,7 @@ trace()
   out.push_back(mutex_state(raw));
 
   // After the holder lets go, a lock from this thread succeeds.
-  Use::make(outer, m, t);
+  Use::make(outer, stripe, t);
   out.push_back(state(*outer, raw));
   outer.reset();
   out.push_back(mutex_state(raw));
@@ -310,31 +344,33 @@ trace()
 
 TEST_CASE("StripeTryLock lock and unlock")
 {
-  EThread        *t = this_ethread();
-  Ptr<ProxyMutex> m{new_ProxyMutex()};
+  EThread    *t = this_ethread();
+  TestStripe  stripe;
+  ProxyMutex *m = stripe.mutex();
   {
-    StripeTryLock lock(LOCK_SITE m.get(), t);
+    StripeTryLock lock(LOCK_SITE stripe.get(), t);
     CHECK(lock.is_locked());
-    CHECK(lock.get_mutex() == m.get());
+    CHECK(lock.get_mutex() == m);
     CHECK(m->thread_holding == t);
     CHECK(m->nthread_holding == 1);
     CHECK(!m->adopt_pending);
-    CHECK(!lockable_elsewhere(m.get()));
+    CHECK(!lockable_elsewhere(m));
   }
   CHECK(m->thread_holding == nullptr);
   CHECK(m->nthread_holding == 0);
-  CHECK(lockable_elsewhere(m.get()));
+  CHECK(lockable_elsewhere(m));
 }
 
 TEST_CASE("StripeTryLock nested hold")
 {
-  EThread        *t = this_ethread();
-  Ptr<ProxyMutex> m{new_ProxyMutex()};
+  EThread    *t = this_ethread();
+  TestStripe  stripe;
+  ProxyMutex *m = stripe.mutex();
   {
-    StripeTryLock outer(LOCK_SITE m.get(), t);
+    StripeTryLock outer(LOCK_SITE stripe.get(), t);
     REQUIRE(outer.is_locked());
     {
-      StripeTryLock inner(LOCK_SITE m.get(), t);
+      StripeTryLock inner(LOCK_SITE stripe.get(), t);
       CHECK(inner.is_locked());
       CHECK(m->nthread_holding == 2);
       CHECK(m->thread_holding == t);
@@ -343,29 +379,30 @@ TEST_CASE("StripeTryLock nested hold")
     CHECK(outer.is_locked());
     CHECK(m->nthread_holding == 1);
     CHECK(m->thread_holding == t);
-    CHECK(!lockable_elsewhere(m.get()));
+    CHECK(!lockable_elsewhere(m));
   }
   CHECK(m->nthread_holding == 0);
   CHECK(m->thread_holding == nullptr);
-  CHECK(lockable_elsewhere(m.get()));
+  CHECK(lockable_elsewhere(m));
 }
 
 TEST_CASE("StripeTryLock release")
 {
-  EThread        *t = this_ethread();
-  Ptr<ProxyMutex> m{new_ProxyMutex()};
+  EThread    *t = this_ethread();
+  TestStripe  stripe;
+  ProxyMutex *m = stripe.mutex();
 
   SECTION("release unlocks, and a second release and the destructor do nothing")
   {
     // An outer hold taken by other code shows any extra unlock: it would drop that hold too.
-    MUTEX_TAKE_LOCK(m.get(), t);
+    MUTEX_TAKE_LOCK(m, t);
     {
-      StripeTryLock lock(LOCK_SITE m.get(), t);
+      StripeTryLock lock(LOCK_SITE stripe.get(), t);
       REQUIRE(lock.is_locked());
       REQUIRE(m->nthread_holding == 2);
       lock.release();
       CHECK(!lock.is_locked());
-      CHECK(lock.get_mutex() == m.get());
+      CHECK(lock.get_mutex() == m);
       CHECK(m->nthread_holding == 1);
       lock.release();
       CHECK(!lock.is_locked());
@@ -373,32 +410,33 @@ TEST_CASE("StripeTryLock release")
     }
     CHECK(m->nthread_holding == 1);
     CHECK(m->thread_holding == t);
-    MUTEX_UNTAKE_LOCK(m.get(), t);
+    MUTEX_UNTAKE_LOCK(m, t);
     CHECK(m->nthread_holding == 0);
-    CHECK(lockable_elsewhere(m.get()));
+    CHECK(lockable_elsewhere(m));
   }
 
   SECTION("release of the only hold frees the mutex")
   {
-    StripeTryLock lock(LOCK_SITE m.get(), t);
+    StripeTryLock lock(LOCK_SITE stripe.get(), t);
     REQUIRE(lock.is_locked());
     lock.release();
     CHECK(!lock.is_locked());
     CHECK(m->nthread_holding == 0);
     CHECK(m->thread_holding == nullptr);
-    CHECK(lockable_elsewhere(m.get()));
+    CHECK(lockable_elsewhere(m));
   }
 }
 
 TEST_CASE("StripeTryLock hand_off")
 {
-  EThread        *t = this_ethread();
-  Ptr<ProxyMutex> m{new_ProxyMutex()};
+  EThread    *t = this_ethread();
+  TestStripe  stripe;
+  ProxyMutex *m = stripe.mutex();
 
   SECTION("an outermost hold is handed off and the next lock on this thread adopts it")
   {
     {
-      StripeTryLock lock(LOCK_SITE m.get(), t);
+      StripeTryLock lock(LOCK_SITE stripe.get(), t);
       REQUIRE(lock.is_locked());
       CHECK(lock.hand_off());
       CHECK(!lock.is_locked());
@@ -414,9 +452,9 @@ TEST_CASE("StripeTryLock hand_off")
     CHECK(m->thread_holding == t);
     CHECK(m->nthread_holding == 1);
     CHECK(m->adopt_pending);
-    CHECK(!lockable_elsewhere(m.get()));
+    CHECK(!lockable_elsewhere(m));
     {
-      StripeTryLock next(LOCK_SITE m.get(), t);
+      StripeTryLock next(LOCK_SITE stripe.get(), t);
       CHECK(next.is_locked());
       // Adopted, not nested.
       CHECK(m->nthread_holding == 1);
@@ -425,15 +463,15 @@ TEST_CASE("StripeTryLock hand_off")
     }
     CHECK(m->nthread_holding == 0);
     CHECK(m->thread_holding == nullptr);
-    CHECK(lockable_elsewhere(m.get()));
+    CHECK(lockable_elsewhere(m));
   }
 
   SECTION("a nested hold is not handed off; it is released")
   {
-    StripeTryLock outer(LOCK_SITE m.get(), t);
+    StripeTryLock outer(LOCK_SITE stripe.get(), t);
     REQUIRE(outer.is_locked());
     {
-      StripeTryLock inner(LOCK_SITE m.get(), t);
+      StripeTryLock inner(LOCK_SITE stripe.get(), t);
       REQUIRE(inner.is_locked());
       REQUIRE(m->nthread_holding == 2);
       CHECK(!inner.hand_off());
@@ -446,62 +484,63 @@ TEST_CASE("StripeTryLock hand_off")
     CHECK(outer.is_locked());
     outer.release();
     CHECK(m->nthread_holding == 0);
-    CHECK(lockable_elsewhere(m.get()));
+    CHECK(lockable_elsewhere(m));
   }
 
   SECTION("a hold handed off that no lock adopts is given back by Mutex_release_unadopted")
   {
     {
-      StripeTryLock lock(LOCK_SITE m.get(), t);
+      StripeTryLock lock(LOCK_SITE stripe.get(), t);
       REQUIRE(lock.is_locked());
       REQUIRE(lock.hand_off());
     }
     REQUIRE(m->nthread_holding == 1);
-    Mutex_release_unadopted(m.get(), t);
+    Mutex_release_unadopted(m, t);
     CHECK(!m->adopt_pending);
     CHECK(m->nthread_holding == 0);
     CHECK(m->thread_holding == nullptr);
-    CHECK(lockable_elsewhere(m.get()));
+    CHECK(lockable_elsewhere(m));
   }
 }
 
 TEST_CASE("StripeTryLock refcount unchanged")
 {
-  EThread        *t = this_ethread();
-  Ptr<ProxyMutex> m{new_ProxyMutex()};
-  int const       base = m->refcount();
-  REQUIRE(base == 1);
+  EThread    *t = this_ethread();
+  TestStripe  stripe;
+  ProxyMutex *m = stripe.mutex();
+  // The stripe holds the mutex itself, and so does its open directory.
+  int const base = m->refcount();
+  REQUIRE(base >= 1);
 
   {
-    StripeTryLock lock(LOCK_SITE m.get(), t);
+    StripeTryLock lock(LOCK_SITE stripe.get(), t);
     REQUIRE(lock.is_locked());
     CHECK(m->refcount() == base);
     {
-      StripeTryLock inner(LOCK_SITE m.get(), t);
+      StripeTryLock inner(LOCK_SITE stripe.get(), t);
       CHECK(m->refcount() == base);
     }
     CHECK(lock.hand_off());
     CHECK(m->refcount() == base);
   }
   CHECK(m->refcount() == base);
-  Mutex_release_unadopted(m.get(), t);
+  Mutex_release_unadopted(m, t);
 
   // Through the macro, as the cache uses it.
-  FakeStripe stripe;
-  int const  stripe_base = stripe.mutex->refcount();
   {
-    STRIPE_MUTEX_TRY_LOCK(lock, &stripe, t);
+    STRIPE_MUTEX_TRY_LOCK(lock, stripe.get(), t);
     CHECK(lock.is_locked());
-    CHECK(stripe.mutex->refcount() == stripe_base);
+    CHECK(lock.get_mutex() == m);
+    CHECK(m->refcount() == base);
   }
-  CHECK(stripe.mutex->refcount() == stripe_base);
+  CHECK(m->refcount() == base);
 
   // A failed try leaves the count alone too.
   {
-    Holder holder(m.get());
+    Holder holder(m);
     REQUIRE(holder.held());
     {
-      StripeTryLock lock(LOCK_SITE m.get(), t);
+      StripeTryLock lock(LOCK_SITE stripe.get(), t);
       CHECK(!lock.is_locked());
       CHECK(m->refcount() == base);
     }
@@ -510,7 +549,7 @@ TEST_CASE("StripeTryLock refcount unchanged")
 
   // The difference StripeTryLock exists for: MutexTryLock holds a reference while it lives.
   {
-    MUTEX_TRY_LOCK(lock, m, t);
+    MUTEX_TRY_LOCK(lock, stripe.sm.mutex, t);
     REQUIRE(lock.is_locked());
     CHECK(m->refcount() == base + 1);
   }
@@ -519,16 +558,17 @@ TEST_CASE("StripeTryLock refcount unchanged")
 
 TEST_CASE("StripeTryLock contention")
 {
-  EThread        *t = this_ethread();
-  Ptr<ProxyMutex> m{new_ProxyMutex()};
+  EThread    *t = this_ethread();
+  TestStripe  stripe;
+  ProxyMutex *m = stripe.mutex();
   {
-    Holder holder(m.get());
+    Holder holder(m);
     REQUIRE(holder.held());
     REQUIRE(holder.thread() != t);
     {
-      StripeTryLock lock(LOCK_SITE m.get(), t);
+      StripeTryLock lock(LOCK_SITE stripe.get(), t);
       CHECK(!lock.is_locked());
-      CHECK(lock.get_mutex() == m.get());
+      CHECK(lock.get_mutex() == m);
       // The failed try leaves the holder's state as it was.
       CHECK(m->thread_holding == holder.thread());
       CHECK(m->nthread_holding == 1);
@@ -546,10 +586,8 @@ TEST_CASE("StripeTryLock contention")
     CHECK(!m->adopt_pending);
 
     // A failed try through the macro behaves the same.
-    FakeStripe stripe;
-    stripe.mutex = m;
     {
-      STRIPE_MUTEX_TRY_LOCK(lock, &stripe, t);
+      STRIPE_MUTEX_TRY_LOCK(lock, stripe.get(), t);
       CHECK(!lock.is_locked());
     }
     CHECK(m->thread_holding == holder.thread());
@@ -559,11 +597,11 @@ TEST_CASE("StripeTryLock contention")
   CHECK(m->thread_holding == nullptr);
   CHECK(m->nthread_holding == 0);
   {
-    StripeTryLock lock(LOCK_SITE m.get(), t);
+    StripeTryLock lock(LOCK_SITE stripe.get(), t);
     CHECK(lock.is_locked());
     CHECK(m->nthread_holding == 1);
   }
-  CHECK(lockable_elsewhere(m.get()));
+  CHECK(lockable_elsewhere(m));
 }
 
 TEST_CASE("StripeTryLock parity with MutexTryLock")

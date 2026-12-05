@@ -63,8 +63,8 @@ struct EvacuationBlock;
 
   MutexTryLock holds a Ptr<ProxyMutex> copy, so every try, failed or not, does an atomic increment and decrement of the
   mutex's reference count. On a hot stripe that count is the most contended cache line. A stripe and its mutex live
-  until shutdown, so a raw pointer is safe here. STRIPE_TRY_LOCK takes the stripe, not a mutex, so it only ever locks
-  a stripe's own mutex.
+  until shutdown, so a raw pointer is safe here. The constructor takes the stripe, not a mutex, so the compiler keeps
+  this lock to a stripe's own mutex; another mutex could be freed while the lock still pointed at it.
  */
 class StripeTryLock
 {
@@ -73,8 +73,8 @@ public:
 #ifdef DEBUG
     const SourceLocation &location, const char *ahandler,
 #endif
-    ProxyMutex *am, EThread *t)
-    : m(am)
+    StripeSM *s, EThread *t)
+    : m(s->mutex.get())
   {
     lock_acquired = Mutex_trylock(
 #ifdef DEBUG
@@ -128,9 +128,9 @@ private:
 };
 
 #ifdef DEBUG
-#define STRIPE_MUTEX_TRY_LOCK(_l, _s, _t) StripeTryLock _l(MakeSourceLocation(), (char *)nullptr, (_s)->mutex.get(), _t)
+#define STRIPE_MUTEX_TRY_LOCK(_l, _s, _t) StripeTryLock _l(MakeSourceLocation(), (char *)nullptr, _s, _t)
 #else
-#define STRIPE_MUTEX_TRY_LOCK(_l, _s, _t) StripeTryLock _l((_s)->mutex.get(), _t)
+#define STRIPE_MUTEX_TRY_LOCK(_l, _s, _t) StripeTryLock _l(_s, _t)
 #endif
 
 #ifndef CACHE_LOCK_FAIL_RATE
