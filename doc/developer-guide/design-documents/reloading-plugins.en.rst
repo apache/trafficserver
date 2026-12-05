@@ -131,6 +131,10 @@ A thread from ``TSThreadCreate`` gets the plugin context of the code that create
 to that context until the thread function returns. Thus continuations that the thread creates are also
 reference counted. A plugin that is not in use stays loaded until its threads return.
 
+The reference of a thread keeps only the DSO loaded. :func:`TSRemapDone` still runs when the last remap instance of
+the plugin is deleted, also while a thread of the plugin runs. Thus a plugin that frees shared state in
+:func:`TSRemapDone` must stop its threads, or synchronize with them, before it frees that state.
+
 
 TSUserArgs
 ----------
