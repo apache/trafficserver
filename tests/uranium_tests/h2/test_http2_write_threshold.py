@@ -115,7 +115,7 @@ def configure_client(services: ServiceFactory, *, _ats: ATS, _write_timeout: int
 
 
 def test_http2_write_threshold(ats_factory: ATSFactory, services: ServiceFactory) -> None:
-    """proxy.config.http2.write_size_threshold flushes by size or timeout.
+    """proxy.config.http2.write_size_threshold flushes by size or timeout, as seen by both the client and the origin.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
@@ -133,5 +133,7 @@ def test_http2_write_threshold(ats_factory: ATSFactory, services: ServiceFactory
     _dns.start()
     _server.start()
     _ats.start()
-    result = _client.run(timeout=20)
-    assert result.returncode == 0, result.output
+    # run() and wait() raise on a non-zero exit.
+    _client.run(timeout=20)
+    # The origin exits after the measured response, non-zero unless its DATA timing check passes.
+    _server.wait(timeout=10)
