@@ -65,11 +65,8 @@ HttpTransactHeaders::is_method_cache_lookupable(int method)
 {
   // responses to GET, HEAD, and POST are cacheable
   // URL's requested in DELETE and PUT are looked up to remove cached copies
-  // A method that is not well-known, such as PATCH, has an index of -1. Its
-  // safety is unknown, so its URL is looked up to remove the cached copy
-  // (RFC 9111, Section 4.4).
   return (method == HTTP_WKSIDX_GET || method == HTTP_WKSIDX_HEAD || method == HTTP_WKSIDX_POST || method == HTTP_WKSIDX_DELETE ||
-          method == HTTP_WKSIDX_PUT || method == HTTP_WKSIDX_PURGE || method == HTTP_WKSIDX_PUSH || method < 0);
+          method == HTTP_WKSIDX_PUT || method == HTTP_WKSIDX_PURGE || method == HTTP_WKSIDX_PUSH);
 }
 
 bool
@@ -106,6 +103,18 @@ HttpTransactHeaders::is_method_safe(int method)
   // See RFC 9110, section 9.2.1, and draft-ietf-httpbis-safe-method-w-body for QUERY.
   return (method == HTTP_WKSIDX_GET || method == HTTP_WKSIDX_OPTIONS || method == HTTP_WKSIDX_HEAD || method == HTTP_WKSIDX_QUERY ||
           method == HTTP_WKSIDX_TRACE);
+}
+
+// A method that is not well-known has an index of -1. It is safe only if the
+// IANA HTTP Method Registry marks it as safe. Method names are case-sensitive.
+bool
+HttpTransactHeaders::is_method_safe(HTTPHdr *request)
+{
+  if (int const method = request->method_get_wksidx(); method >= 0) {
+    return is_method_safe(method);
+  }
+  std::string_view const method = request->method_get();
+  return method == "PRI"sv || method == "PROPFIND"sv || method == "REPORT"sv || method == "SEARCH"sv;
 }
 
 bool

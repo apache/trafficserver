@@ -7117,7 +7117,7 @@ bool
 HttpSM::does_response_invalidate_url()
 {
   HTTPHdr *response = &t_state.hdr_info.server_response;
-  return !HttpTransactHeaders::is_method_safe(t_state.method) && response->valid() &&
+  return !HttpTransactHeaders::is_method_safe(&t_state.hdr_info.client_request) && response->valid() &&
          !HttpTransactHeaders::is_status_an_error_response(response->status_get());
 }
 
