@@ -3176,7 +3176,9 @@ Cache Control
    - The request has no ``Content-Length``, for example because the content is
      chunked.
    - The content is empty.
-   - The content is larger than :ts:cv:`proxy.config.http.post_copy_size`.
+   - The request has no ``Content-Type``.
+   - The content is larger than :ts:cv:`proxy.config.http.post_copy_size`, and
+     :ts:cv:`proxy.config.http.request_buffer_enabled` is ``0``.
    - :ts:cv:`proxy.config.http.post_copy_size` is ``0``.
 
    |TS| caches a QUERY response only when it has explicit freshness
@@ -3185,12 +3187,14 @@ Cache Control
    does not apply heuristic freshness to a QUERY response.
 
    A ``PURGE`` request, or a request with an unsafe method such as ``POST``,
-   does not remove the cached QUERY responses for the same URL. Those responses
-   stay in the cache until they are stale. To invalidate them all, change
-   :ts:cv:`proxy.config.http.cache.generation`.
+   does not remove the cached QUERY responses for the same URL. To invalidate
+   them, change :ts:cv:`proxy.config.http.cache.generation` for the remap rule
+   of the URL. A change of the global value invalidates all the cached objects,
+   not only the QUERY responses.
 
    When a cached QUERY response is stale, |TS| sends a conditional QUERY to the
-   origin with the validators of the cached response.
+   origin with the validators of the cached response. A ``304`` response gives
+   the cached response a new lifetime.
 
 .. ts:cv:: CONFIG proxy.config.http.cache.generation INT -1
    :reloadable:
