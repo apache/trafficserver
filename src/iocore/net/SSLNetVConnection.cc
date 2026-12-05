@@ -776,7 +776,7 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
   // Caller bounds towrite by read_avail(); asserting lets the loop skip an O(n) chain walk.
   ink_assert(towrite <= buf.reader()->read_avail());
 
-  ERR_clear_error();
+  ssl::clear_error_queue_before_ssl_io();
   do {
     IOBufferReader *reader = buf.reader();
 
@@ -2591,7 +2591,7 @@ SSLNetVConnection::_ssl_read_buffer(void *buf, int64_t nbytes, int64_t &nread)
   if (unlikely(nbytes == 0)) {
     return SSL_ERROR_NONE;
   }
-  ERR_clear_error();
+  ssl::clear_error_queue_before_ssl_io();
 
 #if TS_HAS_TLS_EARLY_DATA
   if (SSL_version(ssl) >= TLS1_3_VERSION) {
