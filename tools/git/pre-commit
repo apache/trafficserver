@@ -21,20 +21,7 @@
 GIT_TOP="$(git rev-parse --show-toplevel)"
 source "$GIT_TOP/tools/clang-format.sh"
 
-case $(uname -s) in
-Darwin)
-    FORMAT=${FORMAT:-${ROOT}/clang-format/clang-format.macos.$(uname -m)}
-    ;;
-Linux)
-    FORMAT=${FORMAT:-${ROOT}/clang-format/clang-format.linux.$(uname -m)}
-    ;;
-*)
-    echo "Leif needs to build a clang-format for $(uname -s)"
-    exit 2
-    ;;
-esac
-
-# If there is no clang-format in our git repo, then try from git config
+# If uv cannot provide clang-format, then try from git config
 [ ! -x "$FORMAT" ] && FORMAT=$(git config clangFormat.binary)
 
 # Make sure we have some clang-format executable...
@@ -43,7 +30,7 @@ if [ ! -x "$FORMAT" ]; then
     exit 1
 fi
 
-# Check for uv which is required for Ruff and cmakefmt.
+# Check for uv which is required for clang-format, Ruff, and cmakefmt.
 if ! command -v uv &> /dev/null; then
     echo "uv is not installed. Please install it: https://docs.astral.sh/uv/getting-started/installation/"
     exit 1
