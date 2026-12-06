@@ -33,7 +33,12 @@ an empty DATA frame, right after its body. Paths starting with /held-body-nocl
 get a response header with no content-length at once, and their
 --large-split-size body and an empty END_STREAM DATA frame HELD_RESPONSE_DELAY
 seconds later. Paths starting with /end-no-header get an empty END_STREAM DATA
-frame and no response header at all. Everything else is answered at once.
+frame and no response header at all. Paths starting with /held-trailer get a
+response header with no content-length at once, and HELD_RESPONSE_DELAY
+seconds later their --large-split-size body and a trailing HEADERS frame,
+TRAILER_NAME: TRAILER_VALUE, that carries END_STREAM. Paths starting with
+/trailer get the same response all at once. Everything else is answered at
+once.
 Every connection is numbered, and each line it prints starts with "conn N".
 """
 
@@ -57,6 +62,8 @@ LATE_END_DELAY = 0.5
 # response arrives while the transaction is held, and END_STREAM for /held-late-end well after.
 HELD_RESPONSE_DELAY = 0.2
 HELD_LATE_END_DELAY = 1.0
+TRAILER_NAME = "x-origin-trailer"
+TRAILER_VALUE = "origin-trailer-value"
 
 
 def say(message: str) -> None:
@@ -95,6 +102,12 @@ def send_body(connection: H2Connection, stream_id: int, body: bytes) -> None:
     for piece in (body[:half], body[half:]):
         if piece:
             connection.send_data(stream_id, piece)
+
+
+def send_body_and_trailer(connection: H2Connection, stream_id: int, body: bytes) -> None:
+    """Send a body without END_STREAM, then a trailing HEADERS frame that ends the stream."""
+    send_body(connection, stream_id, body)
+    connection.send_headers(stream_id, [(TRAILER_NAME, TRAILER_VALUE)], end_stream=True)
 
 
 def serve_connection(
@@ -146,7 +159,12 @@ def serve_connection(
                     send_bytes(tls_socket, b"\x00\x00\x00\x00\x01" + event.stream_id.to_bytes(4, "big"))
                     say(f"conn {number} ended stream={event.stream_id} path={path}")
                     continue
-                if path.startswith("/held-body-nocl"):
+                if path.startswith("/trailer"):
+                    send_response_header(connection, event.stream_id, None)
+                    send_body_and_trailer(connection, event.stream_id, b"x" * large_split_size)
+                    say(f"conn {number} ended stream={event.stream_id} path={path}")
+                    continue
+                if path.startswith("/held-body-nocl") or path.startswith("/held-trailer"):
                     send_response_header(connection, event.stream_id, None)
                     held.append((time.monotonic() + HELD_RESPONSE_DELAY, event.stream_id, path))
                     continue
@@ -188,6 +206,11 @@ def serve_connection(
             if stream_id in closed:
                 continue
             body = b"x" * large_split_size
+            if path.startswith("/held-trailer"):
+                send_body_and_trailer(connection, stream_id, body)
+                say(f"conn {number} answered stream={stream_id} path={path}")
+                say(f"conn {number} ended stream={stream_id} path={path}")
+                continue
             if path.startswith("/held-body-nocl"):
                 send_body(connection, stream_id, body)
             else:

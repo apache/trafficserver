@@ -19,16 +19,23 @@ A stalled stream must be reset so the origin can free it. A stream that ends wit
 END_STREAM DATA frame must deliver its whole body, and must be freed without disturbing the
 pooled origin connection, whether or not its transaction is still running.
 
-Every client here speaks HTTP/1.1, so every HTTP/2 stream and stream error is on the origin session.
+Every client here speaks HTTP/1.1, so every HTTP/2 stream and stream error is on the origin session, except the
+HTTP/2 client in the trailer test. Every HTTP/1.1 response must arrive completely framed.
 """
 
-import http.client
 import re
 import socket
+import ssl
 import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO
+
+import pytest
+from h2.config import H2Configuration
+from h2.connection import H2Connection
+from h2.events import ConnectionTerminated, DataReceived, ResponseReceived, StreamEnded, StreamReset, TrailersReceived
 from tools.uranium.services import ATS, ATSFactory, ServiceFactory, ProcessService
 from .origin_test_helpers import configure_h2_origin, finish_origin
 
@@ -38,57 +45,131 @@ CANCEL = 8
 LARGE_SPLIT_SIZE = 20000
 
 
+def request(path: str) -> bytes:
+    """Return an HTTP/1.1 GET request for path."""
+    return f"GET {path} HTTP/1.1\r\nHost: origin.example.com\r\n\r\n".encode()
+
+
+def read_line(reader: BinaryIO) -> bytes:
+    """Read one CRLF-terminated line and return it without the CRLF, and fail if the connection ends first."""
+    line = reader.readline(65537)
+    assert line.endswith(b"\r\n"), f"the response ended inside a line: {line!r}"
+    return line[:-2]
+
+
+def read_exactly(reader: BinaryIO, size: int) -> bytes:
+    """Read exactly size bytes, and fail if the connection ends first."""
+    data = reader.read(size)
+    assert len(data) == size, f"the response ended {size - len(data)} bytes short"
+    return data
+
+
+def read_response(connection: socket.socket) -> tuple[int, bytes]:
+    """Read one HTTP/1.1 response off a socket and return its status and body.
+
+    Fail unless the response is completely framed: a body with a content-length must have exactly
+    that many bytes, and a chunked body must end with its last chunk and the CRLF after it. A body
+    that ends where the connection closes is refused, since nothing then shows that it is whole.
+    """
+    with connection.makefile("rb") as reader:
+        status_line = read_line(reader)
+        assert status_line.startswith(b"HTTP/1.1 "), status_line
+        status = int(status_line.split(b" ", 2)[1])
+        headers: dict[bytes, bytes] = {}
+        while line := read_line(reader):
+            name, _, value = line.partition(b":")
+            headers[name.strip().lower()] = value.strip()
+        if headers.get(b"transfer-encoding", b"").lower() == b"chunked":
+            body = b""
+            while size := int(read_line(reader).split(b";")[0], 16):
+                body += read_exactly(reader, size)
+                assert read_exactly(reader, 2) == b"\r\n", "a chunk did not end with CRLF"
+            # Any trailer fields, then the CRLF that ends the chunked body.
+            while read_line(reader):
+                pass
+        else:
+            assert b"content-length" in headers, f"the response has neither a content-length nor chunked framing: {headers}"
+            body = read_exactly(reader, int(headers[b"content-length"]))
+    return status, body
+
+
 def get(ats: ATS, path: str) -> int:
-    """Send one HTTP/1.1 request through ATS and return the response status."""
-    connection = http.client.HTTPConnection("127.0.0.1", ats.http_port, timeout=30)
-    try:
-        connection.request("GET", path, headers={"Host": "origin.example.com"})
-        response = connection.getresponse()
-        response.read()
-        return response.status
-    finally:
-        connection.close()
+    """Send one HTTP/1.1 request through ATS and return the response status, once the whole response has arrived."""
+    with socket.create_connection(("127.0.0.1", ats.http_port), timeout=30) as connection:
+        connection.sendall(request(path))
+        status, _ = read_response(connection)
+    return status
 
 
 def get_slowly(ats: ATS, path: str, wait: Callable[[], object] = lambda: time.sleep(1)) -> tuple[int, int]:
     """Send one HTTP/1.1 request through ATS from a client that reads late, and return the status and body length.
 
     With a small receive buffer and a late read, ATS cannot finish writing a large body to the client before the
-    origin ends the stream.
+    origin ends the stream. The whole response must arrive.
 
     :param wait: Called after the request is sent; the client reads nothing until it returns.
     """
-    connection = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
         connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
         connection.settimeout(30)
         connection.connect(("127.0.0.1", ats.http_port))
-        connection.sendall(f"GET {path} HTTP/1.1\r\nHost: origin.example.com\r\n\r\n".encode())
+        connection.sendall(request(path))
         wait()
-        response = http.client.HTTPResponse(connection)
-        response.begin()
-        return response.status, len(response.read())
-    finally:
-        connection.close()
+        status, body = read_response(connection)
+    return status, len(body)
 
 
-def get_timed(ats: ATS, path: str) -> tuple[int, int, float]:
-    """Send one HTTP/1.1 request through ATS and return the status, the body length and the seconds it took.
+def get_timed(ats: ATS, path: str, timeout: float = 30) -> tuple[int, bytes, float]:
+    """Send one HTTP/1.1 request through ATS and return the status, the body and the seconds it took.
 
-    A body that ATS cuts off counts the bytes that arrived before the cut.
+    The whole response must arrive: a body that ATS cuts off fails, even if every body byte came.
     """
     start = time.monotonic()
-    connection = http.client.HTTPConnection("127.0.0.1", ats.http_port, timeout=30)
-    try:
-        connection.request("GET", path, headers={"Host": "origin.example.com"})
-        response = connection.getresponse()
-        try:
-            length = len(response.read())
-        except http.client.IncompleteRead as error:
-            length = len(error.partial)
-        return response.status, length, time.monotonic() - start
-    finally:
-        connection.close()
+    with socket.create_connection(("127.0.0.1", ats.http_port), timeout=timeout) as connection:
+        connection.sendall(request(path))
+        status, body = read_response(connection)
+    return status, body, time.monotonic() - start
+
+
+def get_h2(ats: ATS, path: str, timeout: float = 8) -> tuple[int, bytes, list[tuple[str, str]], float]:
+    """Send one HTTP/2 request through ATS and return the status, the body, the trailer fields and the seconds it took.
+
+    Fail unless the stream ends with END_STREAM.
+    """
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    context.set_alpn_protocols(["h2"])
+    connection = H2Connection(config=H2Configuration(client_side=True, header_encoding="utf-8"))
+    status, body, trailers, ended = 0, b"", [], False
+    start = time.monotonic()
+    with socket.create_connection(("127.0.0.1", ats.https_port), timeout=timeout) as plain:
+        with context.wrap_socket(plain, server_hostname="origin.example.com") as tls:
+            connection.initiate_connection()
+            stream_id = connection.get_next_available_stream_id()
+            connection.send_headers(
+                stream_id,
+                [(":method", "GET"), (":scheme", "https"), (":authority", "origin.example.com"), (":path", path)],
+                end_stream=True,
+            )
+            tls.sendall(connection.data_to_send())
+            while not ended:
+                data = tls.recv(65536)
+                assert data, "ATS closed the connection before the stream ended"
+                for event in connection.receive_data(data):
+                    if isinstance(event, ResponseReceived):
+                        status = int(dict(event.headers)[":status"])
+                    elif isinstance(event, DataReceived):
+                        body += event.data
+                        connection.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+                    elif isinstance(event, TrailersReceived):
+                        trailers = list(event.headers)
+                    elif isinstance(event, (StreamReset, ConnectionTerminated)):
+                        raise AssertionError(f"the stream did not end cleanly: {event}")
+                    elif isinstance(event, StreamEnded):
+                        ended = True
+                tls.sendall(connection.data_to_send())
+    return status, body, trailers, time.monotonic() - start
 
 
 def metric(ats: ATS, name: str) -> int:
@@ -376,8 +457,8 @@ def test_h2_origin_end_stream_without_length_while_header_waits(ats_factory: ATS
     # The first request opens the origin connection and settles its SETTINGS.
     paths = ["/ok-before", "/held-late-end-nocl"]
     assert get(ats, "/ok-before") == 200
-    status, length, seconds = get_timed(ats, "/held-late-end-nocl")
-    assert (status, length) == (200, LARGE_SPLIT_SIZE)
+    status, body, seconds = get_timed(ats, "/held-late-end-nocl")
+    assert (status, body) == (200, b"x" * LARGE_SPLIT_SIZE)
     assert seconds < inactivity_timeout - 0.5, f"the response took {seconds:.2f} s"
 
     # Check that the test reached the window it is for: the header was read on the READ_COMPLETE.
@@ -423,8 +504,8 @@ def test_h2_origin_end_stream_without_length_while_hook_waits(ats_factory: ATSFa
 
     paths = ["/ok-before", "/held-body-nocl"]
     assert get(ats, "/ok-before") == 200
-    status, length, seconds = get_timed(ats, "/held-body-nocl")
-    assert (status, length) == (200, LARGE_SPLIT_SIZE)
+    status, body, seconds = get_timed(ats, "/held-body-nocl")
+    assert (status, body) == (200, b"x" * LARGE_SPLIT_SIZE)
     assert seconds < inactivity_timeout - 0.5, f"the response took {seconds:.2f} s"
 
     # Check that the test reached the window it is for: END_STREAM arrived during the hold.
@@ -472,4 +553,63 @@ def test_h2_origin_end_stream_before_header_fails_at_once(ats_factory: ATSFactor
     assert "Traceback" not in origin.output, origin.output
     error_log = ats.error_log.read_text(errors="replace")
     assert "Server closed connection while reading response header." in error_log, error_log
+    assert_clean_diags(ats)
+
+
+@pytest.mark.parametrize("client", ["http/1.1", "h2"])
+@pytest.mark.parametrize("path", ["/held-trailer", "/trailer"])
+def test_h2_origin_trailer_after_body_without_length(
+    ats_factory: ATSFactory, services: ServiceFactory, path: str, client: str
+) -> None:
+    """Keep an origin trailer out of the body of a response with no content-length.
+
+    The origin sends a response header with no content-length, the whole body without END_STREAM
+    and a trailing HEADERS frame that ends the stream. For /held-trailer the body and the trailer
+    arrive while the hold_txn_mutex plugin keeps the transaction at the read response header hook,
+    so the trailer has already ended the stream, after the body in the same buffer, when the body
+    tunnel starts. /trailer is the same response with no hold. An HTTP/2 client must get the body
+    and then the trailer as trailing HEADERS. An HTTP/1.1 client gets the body only, since ATS
+    does not pass an HTTP/2 trailer on to HTTP/1.1. Either way the response must finish at once.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    :param path: The origin path: /held-trailer is held at the hook, /trailer is not.
+    :param client: The protocol the client speaks to ATS.
+    """
+    inactivity_timeout = 2
+    ats, origin, stop = start_origin(
+        ats_factory,
+        services,
+        plugin="hold_txn_mutex.so held-trailer 0 500 read-response",
+        **{
+            "proxy.config.http.transaction_no_activity_timeout_out": inactivity_timeout,
+            "proxy.config.diags.debug.tags": "http|http2|hold_txn_mutex",
+        },
+    )
+
+    assert get(ats, "/ok-before") == 200
+    if client == "h2":
+        status, body, trailers, seconds = get_h2(ats, path)
+        assert trailers == [("x-origin-trailer", "origin-trailer-value")]
+    else:
+        status, body, seconds = get_timed(ats, path)
+    assert status == 200
+    assert body == b"x" * LARGE_SPLIT_SIZE, f"{len(body)} bytes ending {body[-80:]!r}"
+    assert seconds < inactivity_timeout - 0.5, f"the response took {seconds:.2f} s"
+
+    if path == "/held-trailer":
+        # Check that the test reached the window it is for: the body and the trailer arrived during the hold.
+        origin.wait_for_output(rf"^conn \d+ ended stream=\d+ path={path}$")
+        traffic = ats.traffic_out.read_text(errors="replace")
+        held = re.search(r"\(hold_txn_mutex\) \[(\d+)\] holding the transaction mutex", traffic)
+        assert held is not None, "the plugin never held the transaction mutex"
+        released = traffic.index(f"[{held[1]}] releasing the transaction mutex", held.end())
+        window = traffic[held.end() : released]
+        assert "Received DATA frame" in window, "the body did not arrive while the plugin held the transaction"
+        assert "trailing header" in window, "the trailer did not arrive while the plugin held the transaction"
+
+    assert get(ats, "/ok-after") == 200
+    finish_origin(services, origin, stop)
+    ats.stop()
+    assert "Traceback" not in origin.output, origin.output
     assert_clean_diags(ats)
