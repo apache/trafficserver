@@ -3179,7 +3179,7 @@ HttpSM::tunnel_handler_trailer(int event, void *data)
     return tunnel_handler(event, data);
   }
   // The body has gone out, so this makes the trailer the next header block even if the client
-  // was told that a trailer follows before its response header went out.
+  // was told that a trailer follows before its response header or all of its body went out.
   ua_txn->set_expect_send_trailer();
 
   MIOBuffer      *trailer_buffer = new_MIOBuffer(HTTP_HEADER_BUFFER_SIZE_INDEX);

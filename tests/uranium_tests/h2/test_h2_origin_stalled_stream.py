@@ -602,8 +602,8 @@ def test_h2_origin_trailer_after_body(ats_factory: ATSFactory, services: Service
         **{
             "proxy.config.http.transaction_no_activity_timeout_out": inactivity_timeout,
             "proxy.config.diags.debug.tags": "http|http2|hold_txn_mutex",
-            # The small-window client opens its window 1024 bytes at a time, which ATS would
-            # otherwise reset as a window update flood.
+            # The small-window client opens its window at most 1024 bytes at a time, below the
+            # 2560-byte default here, so ATS would otherwise reset it as a window update flood.
             "proxy.config.http2.min_avg_window_update": 0,
         },
     )

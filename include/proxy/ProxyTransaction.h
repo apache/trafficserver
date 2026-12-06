@@ -62,7 +62,7 @@ public:
   virtual void set_expect_receive_trailer();
   /// @return The length of a received trailer that this transaction buffered after the body in
   /// its remote reader, or 0 if there is none. The value does not shrink as the reader is
-  /// consumed, so it is only meaningful before the body is read out of the reader.
+  /// consumed, so it is accurate only while the trailer is still in the reader.
   virtual int64_t get_received_trailer_length() const;
 
   // Implement VConnection interface.
