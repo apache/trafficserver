@@ -3576,17 +3576,18 @@ HttpTransact::handle_deferred_cache_write_complete(State *s)
   handle_no_cache_operation_on_forward_server_response(s);
 }
 
-/** The URL this leg's cache write would use now, chosen by the branches
-    HttpSM::do_cache_prepare_action() takes before its late write lock override.
+/** The URL this leg's cache write would use now, the one its next lookup will find it under.
 
-    A followed redirect looks up the target and writes under the target when it takes a write lock
-    of its own, so on a redirect leg the URL is the target's.
+    A followed redirect looks up the target, and writes under the target when it takes a write lock
+    of its own, so on a redirect leg the URL is the target's. With redirect_use_orig_cache_key the
+    leg looks up the start URL instead, and an eager redirect leg writes under the start URL with the
+    lock the first leg took, so a late write must use the start URL too or no lookup finds it.
  */
 static URL *
 uncacheable_memo_url(HttpTransact::State *s)
 {
   URL *url = nullptr;
-  if (s->redirect_info.redirect_in_process) {
+  if (s->redirect_info.redirect_in_process && !s->txn_conf->redirect_use_orig_cache_key) {
     url = s->hdr_info.client_request.url_get();
   } else if (s->cache_info.original_url.valid()) {
     url = &s->cache_info.original_url;
