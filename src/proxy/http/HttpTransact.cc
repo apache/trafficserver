@@ -3615,8 +3615,9 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
 
 /** Save the URL and key a deferred miss's late write lock uses. They are taken in
     how_to_open_connection(), where a miss that does not defer issues its lock, so they reflect any
-    origin DNS hook just as that lock would. Saved once per leg, so an origin retry that passes
-    through there again keeps them, as it keeps a lock taken there.
+    origin DNS hook just as that lock would. Saved once per transaction, so an origin retry that
+    passes through there again keeps them, as it keeps a lock taken there, and a followed redirect
+    keeps them, as it keeps a lock the first leg holds.
 
     One hook does see the two apart: with a cache open write fail action of 5 or 6, a miss that
     does not defer runs the cache lookup complete hook after its lock, while a deferred miss runs it
@@ -3687,14 +3688,10 @@ HttpTransact::start_uncacheable_memo_leg(State *s)
     }
   }
   s->uncacheable_memo_leg_key.reset();
-  // With redirect_use_orig_cache_key a redirect leg writes with the lock the first leg took, so its
-  // write goes under the first leg's key. A deferred first leg took no lock, so its saved write key
-  // carries over instead, and the leg's save keeps it. Without the setting the leg writes under the
-  // target, as one taking a lock of its own does, so its own save picks the key.
-  if (!s->txn_conf->redirect_use_orig_cache_key) {
-    s->uncacheable_memo_write_url.destroy();
-    s->uncacheable_memo_write_hash.reset();
-  }
+  // The saved write key is kept. A redirect leg reuses a lock the first leg holds, so its write goes
+  // under the first leg's key; a deferred first leg holds no lock, so its saved key carries over
+  // instead and the leg's save keeps it. A leg after one that saved nothing saves its own key, the
+  // target's, which is what a lock of its own would use.
   s->uncacheable_memo_late_lock = false;
 }
 

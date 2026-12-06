@@ -904,7 +904,8 @@ object.
 further: every miss goes to the origin first and takes the write lock only for
 a cacheable response. Nothing waits on an uncacheable object, at the price of
 no collapsing at all: concurrent misses for a cacheable object each go to the
-origin until a request can read the response from the cache as it is written.
+origin until one stores its response and a later request can read it from the
+cache.
 
 Open Write Fail Action
 ----------------------

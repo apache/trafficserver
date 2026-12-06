@@ -4032,16 +4032,16 @@ Dynamic Content & Content Negotiation
     uncacheable response never holds the lock and no request waits behind it. ``0``, the
     default, takes the lock before contacting the origin.
 
-    The cost is request collapsing. Concurrent misses for a cacheable URL are not collapsed onto
-    one origin fetch: each fetches from the origin, and only the first to take the late lock
-    stores its response. Once that response is being written, a lookup for the URL reads behind
-    the writer as it would with this setting off (see
+    The cost is request collapsing. Concurrent misses for a cacheable URL are not collapsed onto one
+    origin fetch: each fetches from the origin, and while the first to take the late lock is
+    writing, the others cannot store theirs. Once that response is being written, a lookup for the
+    URL reads behind the writer as it would with this setting off (see
     :ts:cv:`proxy.config.cache.enable_read_while_writer`). A lookup that still misses is deferred
-    too, loses the late lock to the writer and serves its own response without storing it. Cache
+    too and, if the writer still holds the lock, serves its own response without storing it. Cache
     hits are not affected. Suited to traffic that is mostly uncacheable or mostly unique; for
     traffic where a few uncacheable URLs are requested again and again,
-    :ts:cv:`proxy.config.http.cache.remember_uncacheable` removes the same wait and keeps
-    collapsing for everything else.
+    :ts:cv:`proxy.config.http.cache.remember_uncacheable` removes the same wait and keeps collapsing
+    for everything else.
 
     A deferred miss never gets the outcome of
     :ts:cv:`proxy.config.http.cache.open_write_fail_action`, an error or a stale copy. If it

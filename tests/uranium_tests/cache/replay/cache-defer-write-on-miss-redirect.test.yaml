@@ -14,13 +14,14 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-# Every /d/start answers 302 to /d/target, and the target is cacheable. A
-# followed redirect stores the target under the key its next lookup uses: the
-# start URL with redirect_use_orig_cache_key 1, the target URL with 0. With the
-# write deferred on both legs, the late write must go under that same key, so
-# the second request is served the first one's answer from the cache. With
-# use_orig_cache_key 1 its first leg hits; with 0 the redirect leg hits. The
-# eager variants show the same behavior with the lock taken before the origin.
+# Every /d/start answers 302 to /d/target, and the target is cacheable. With
+# the lock taken first, the first leg locks the start URL's key and the
+# redirect leg writes the target's answer under it with that lock, whatever
+# redirect_use_orig_cache_key says. With both legs deferred there is no lock to
+# reuse, so the redirect leg's late write must go under the key the first leg
+# saved, or the next request for the start URL misses on its first leg and
+# goes back to the origin for the 302. Either way the second request is served
+# the first one's answer, from the cache, on its first leg.
 
 meta:
   version: "1.0"
@@ -55,8 +56,8 @@ urtest:
         to: "http://oof.backend.com:{SERVER_HTTP_PORT}/"
 
   variants:
-    # Both legs of the first request defer. The second request's first leg
-    # looks up the start URL and hits what the redirect leg stored there.
+    # Both legs of the first request defer, and the second request's first
+    # leg hits what the redirect leg stored under the start URL's key.
     - name: defer-orig-key
       ats:
         records_config:
@@ -67,8 +68,6 @@ urtest:
             value: 2
           - metric: proxy.process.http.cache_hit_fresh
             value: 1
-    # Both legs of the first request defer, and so does the second request's
-    # first leg. Its redirect leg looks up the target URL and hits.
     - name: defer-target-key
       ats:
         records_config:
@@ -76,7 +75,7 @@ urtest:
           proxy.config.http.redirect_use_orig_cache_key: 0
         metric_checks:
           - metric: proxy.process.http.cache.defer_write_on_miss.deferred
-            value: 3
+            value: 2
           - metric: proxy.process.http.cache_hit_fresh
             value: 1
     - name: eager-orig-key
@@ -116,8 +115,8 @@ sessions:
       headers:
         fields:
         - [X-Response, {value: target-r1, as: equal}]
-  # The delay gives the first request's cache write time to close. The 302
-  # here is reached only when the second request's first leg misses.
+  # The delay gives the first request's cache write time to close. Must not
+  # reach the origin: the first leg hits.
   - client-request:
       delay: 300ms
       method: GET
@@ -128,12 +127,16 @@ sessions:
         - [Host, oof.com]
         - [uuid, -r2]
     server-response:
-      status: 302
-      reason: Found
+      status: 400
+      reason: Bad Request
       headers:
         fields:
-        - [Location, /d/target]
-        - [Content-Length, "0"]
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, start-r2]
+      content:
+        encoding: plain
+        data: xxx
     proxy-response:
       status: 200
       headers:

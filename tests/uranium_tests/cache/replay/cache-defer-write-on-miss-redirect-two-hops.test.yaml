@@ -1,0 +1,162 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# /h/start answers 302 to /h/mid, which answers 302 to /h/target, and the
+# target is cacheable. With both redirects followed and every leg deferred,
+# the last leg's late write goes under the key the first leg saved, as it
+# would with the lock the first leg would have held, so the second request
+# hits on its first leg and never reaches the origin.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'A deferred miss followed through two redirects stores under the first leg key'
+
+  server:
+    name: 'server'
+    process_config:
+      other_args: '--format "{url}{field.uuid}"'
+
+  dns: {name: 'dns', process_config: {default: 127.0.0.1}}
+
+  client:
+    name: 'client'
+    process_config:
+      keys: "/h/start-r1 /h/start-r2"
+      other_args: '--format "{url}{field.uuid}"'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache|http_cache_write|http_redirect'
+      proxy.config.http.redirect.actions: self:follow
+      proxy.config.http.number_of_redirections: 2
+    remap_config:
+      - from: "http://oof.com/"
+        to: "http://oof.backend.com:{SERVER_HTTP_PORT}/"
+
+  variants:
+    # All three legs of the first request defer; the second request hits.
+    - name: defer
+      ats:
+        records_config:
+          proxy.config.http.cache.defer_write_on_miss: 1
+        metric_checks:
+          - metric: proxy.process.http.cache.defer_write_on_miss.deferred
+            value: 3
+          - metric: proxy.process.http.cache_hit_fresh
+            value: 1
+    - name: eager
+      ats:
+        metric_checks:
+          - metric: proxy.process.http.cache_hit_fresh
+            value: 1
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /h/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /h/mid]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r1, as: equal}]
+  # The delay gives the first request's cache write time to close. Must not
+  # reach the origin: the first leg hits.
+  - client-request:
+      delay: 300ms
+      method: GET
+      url: /h/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 400
+      reason: Bad Request
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, start-r2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r1, as: equal}]
+
+- transactions:
+  - client-request:
+      method: GET
+      url: /h/mid
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /h/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+
+- transactions:
+  - client-request:
+      method: GET
+      url: /h/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Response, target-r1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
