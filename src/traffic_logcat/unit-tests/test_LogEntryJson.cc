@@ -151,6 +151,40 @@ TEST_CASE("v3 generic decode handles IPv6 and unspecified IP", "[logcat][v3]")
   }
 }
 
+TEST_CASE("v3 generic decode renders a unix socket path longer than an IPv6 address", "[logcat][v3]")
+{
+  V3Segment seg;
+  init_segment(seg, "chi", {LogField::Type::IP});
+
+  auto       *entry = reinterpret_cast<LogEntryHeader *>(seg.storage + DATA_OFF);
+  char       *w     = reinterpret_cast<char *>(entry) + sizeof(LogEntryHeader);
+  std::string expected;
+
+  SECTION("a path written by the marshaler")
+  {
+    sockaddr_un sun;
+    memset(&sun, 0, sizeof(sun));
+    sun.sun_family = AF_UNIX;
+    expected       = "/opt/trafficserver/var/trafficserver/sockets/client-proxy.sock";
+    strcpy(sun.sun_path, expected.c_str());
+    w += LogAccess::marshal_ip(w, reinterpret_cast<sockaddr const *>(&sun));
+  }
+  SECTION("a field that an older writer filled with no terminator")
+  {
+    auto *un    = reinterpret_cast<LogFieldUn *>(w);
+    un->_family = AF_UNIX;
+    memset(un->_path, 'z', TS_UNIX_SIZE);
+    expected.assign(TS_UNIX_SIZE - 1, 'z');
+    w += INK_ALIGN_DEFAULT(sizeof(LogFieldUn));
+  }
+  entry->entry_len = static_cast<uint32_t>(w - reinterpret_cast<char *>(entry));
+
+  char out[256];
+  int  n = log_entry_to_json(entry, seg.header(), out, sizeof(out));
+  REQUIRE(n > 0);
+  CHECK(std::string(out, static_cast<size_t>(n)) == R"({"chi":")" + expected + R"("})");
+}
+
 TEST_CASE("v3 generic decode requires the field-type schema", "[logcat][v3]")
 {
   V3Segment        seg;
