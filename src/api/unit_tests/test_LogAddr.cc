@@ -65,3 +65,35 @@ TEST_CASE("TSLogAddrMarshal stores a unix socket path as a terminated string", "
   REQUIRE(text_len >= 0);
   CHECK(std::string_view(dest, text_len) == expected);
 }
+
+TEST_CASE("TSLogAddrUnmarshal reads a stored unix socket path within the field", "[api][log]")
+{
+  LogFieldIpStorage stored;
+  memset(&stored, 0, sizeof(stored));
+  stored._un._family = AF_UNIX;
+  char *src          = reinterpret_cast<char *>(&stored);
+
+  SECTION("a field that an older writer filled with no terminator")
+  {
+    memset(stored._un._path, 'z', TS_UNIX_SIZE);
+
+    char dest[256];
+    auto [read_len, text_len] = TSLogAddrUnmarshal(&src, dest, sizeof(dest));
+    CHECK(read_len == static_cast<int>(sizeof(LogFieldUn)));
+    REQUIRE(text_len == static_cast<int>(TS_UNIX_SIZE - 1));
+    CHECK(std::string_view(dest, text_len) == std::string(TS_UNIX_SIZE - 1, 'z'));
+    CHECK(dest[text_len] == '\0');
+  }
+  SECTION("a path longer than the destination")
+  {
+    strcpy(stored._un._path, "/run/ats/client.sock");
+
+    char dest[32];
+    memset(dest, 'g', sizeof(dest) - 1);
+    dest[sizeof(dest) - 1]    = '\0';
+    auto [read_len, text_len] = TSLogAddrUnmarshal(&src, dest, 8);
+    CHECK(read_len == -1);
+    CHECK(text_len == -1);
+    CHECK(dest[8] == 'g');
+  }
+}

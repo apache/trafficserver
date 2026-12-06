@@ -319,3 +319,33 @@ TEST_CASE("LogAccess marshals a unix socket path as a terminated string", "[LogA
   REQUIRE(len >= 0);
   CHECK(std::string_view(dest, len) == expected);
 }
+
+TEST_CASE("LogAccess unmarshals a stored unix socket path within the field", "[LogAccess]")
+{
+  LogFieldIpStorage stored;
+  memset(&stored, 0, sizeof(stored));
+  stored._un._family = AF_UNIX;
+  char *src          = reinterpret_cast<char *>(&stored);
+
+  SECTION("a field that an older writer filled with no terminator")
+  {
+    memset(stored._un._path, 'z', TS_UNIX_SIZE);
+
+    char dest[256];
+    int  len = LogAccess::unmarshal_ip_to_str(&src, dest, sizeof(dest));
+    CHECK(src == reinterpret_cast<char *>(&stored) + INK_ALIGN_DEFAULT(sizeof(LogFieldUn)));
+    REQUIRE(len == static_cast<int>(TS_UNIX_SIZE - 1));
+    CHECK(std::string_view(dest, len) == std::string(TS_UNIX_SIZE - 1, 'z'));
+    CHECK(dest[len] == '\0');
+  }
+  SECTION("a path longer than the destination")
+  {
+    strcpy(stored._un._path, "/run/ats/client.sock");
+
+    char dest[32];
+    memset(dest, 'g', sizeof(dest) - 1);
+    dest[sizeof(dest) - 1] = '\0';
+    CHECK(LogAccess::unmarshal_ip_to_str(&src, dest, 8) == -1);
+    CHECK(dest[8] == 'g');
+  }
+}
