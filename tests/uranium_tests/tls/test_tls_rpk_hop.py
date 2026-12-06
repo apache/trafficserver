@@ -16,6 +16,7 @@
 
 import os
 import re
+import signal
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -2106,18 +2107,23 @@ def test_rpk_hop_waiting_enforced_shares_connection_only_if_clean(
 
     origin_alpn = "h2,http/1.1"
     origin, parent, edge = configure_checked_hop(ats_factory, services, failure, origin_alpn=origin_alpn)
-    # Holds every outbound connection for two seconds before its TLS handshake, so the ENFORCED request
-    # arrives while the PERMISSIVE request's connection is still opening.
-    load_test_plugin(edge, "ssl_hook_test.so -out_start_delay=1")
-    edge.records.update({"proxy.config.diags.debug.tags": "ssl_verify|http_connect|ssl_hook_test"})
+    edge.records.update({"proxy.config.diags.debug.tags": "ssl_verify|http_connect|http_ss"})
     start_hop(origin, parent, edge)
     errors_before = tls_errors(edge)
 
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        permissive = executor.submit(request_through, curl, edge)
-        wait_for_file_lines(edge.traffic_out, r"Outbound delay start callback", 1)
-        enforced = curl.run(f"-k https://127.0.0.1:{edge.https_port}/enforced/", timeout=30)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        # The stopped parent holds the PERMISSIVE request's connection in its handshake until both
+        # requests wait for it.
+        parent.send_signal(signal.SIGSTOP)
+        try:
+            permissive = executor.submit(request_through, curl, edge)
+            wait_for_file_lines(edge.traffic_out, r"Queue multiplexed request", 1)
+            enforced_request = executor.submit(curl.run, f"-k https://127.0.0.1:{edge.https_port}/enforced/", timeout=30)
+            wait_for_file_lines(edge.traffic_out, r"Add entry to connection queue\. size=2", 1)
+        finally:
+            parent.send_signal(signal.SIGCONT)
         permissive_result = permissive.result()
+        enforced = enforced_request.result()
     assert enforced.returncode == 0, enforced.output
     errors_after = tls_errors(edge)
     handshakes = inbound_handshakes(parent)
@@ -2126,17 +2132,16 @@ def test_rpk_hop_waiting_enforced_shares_connection_only_if_clean(
     log = edge.traffic_out.read_text(errors="replace")
 
     assert "origin response" in permissive_result.output, "PERMISSIVE should accept the key"
-    assert re.search(r"Add entry to connection queue\. size=2", log), (
-        "the ENFORCED request should have waited for the PERMISSIVE request's connection"
-    )
     if failure == "none":
         assert "origin response" in enforced.output, "the ENFORCED request should be served"
         assert "CONNECT_EVENT_DIRECT" not in log, "the ENFORCED request should share the connection that passed every check"
+        assert log.count("Pass along CONNECT_EVENT_TXN") == 2, "both requests should share the session"
         assert handshakes == 1, "both requests should have used the one connection"
         return
     assert_log_contains(
         edge.diags_log, WARNED_FAILURE[failure], "the PERMISSIVE handshake must have continued past the failed check"
     )
     assert "Pass along CONNECT_EVENT_DIRECT" in log, "the ENFORCED request must be sent to open a connection of its own"
+    assert log.count("Pass along CONNECT_EVENT_TXN") == 1, "the PERMISSIVE request should be handed the session"
     assert "origin response" not in enforced.output, "the ENFORCED request must not be served"
     assert errors_after > errors_before, "the ENFORCED request's own handshake must refuse the key"
