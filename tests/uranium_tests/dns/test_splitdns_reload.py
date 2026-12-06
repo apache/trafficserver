@@ -16,6 +16,8 @@
 
 from tools.uranium.services import ATS, ATSFactory, Curl, DNSServer, OriginServer, ServiceFactory
 
+_SPLITDNS_DEPRECATION = "Split DNS (proxy.config.dns.splitDNS.enabled and splitdns.config) is deprecated in ATS 11.0.0"
+
 
 def configure_dns(services: ServiceFactory) -> DNSServer:
     """Resolve the split DNS test hostname.
@@ -73,6 +75,7 @@ def verify_startup_configuration(*, _ats: ATS, _curl: Curl) -> None:
     result = _curl.get(_ats, "/foo/", options=f"--verbose")
     assert result.returncode == 0, result.output
     assert "HTTP/1.1 200 OK" in result.output
+    assert _ats.diags_log.read_text(errors="replace").count(_SPLITDNS_DEPRECATION) == 1
 
 
 def reload(*, _ats: ATS) -> None:
@@ -86,7 +89,6 @@ def reload(*, _ats: ATS) -> None:
         "config",
         "reload",
         "--monitor",
-        "--show-details",
         "--token",
         "splitdns-reload",
         "--initial-wait",
@@ -97,8 +99,14 @@ def reload(*, _ats: ATS) -> None:
         "15s",
     )
     assert result.returncode == 0, result.output
-    assert "splitdns.config" in result.stdout
     assert "success" in result.stdout
+
+    status = _ats.traffic_ctl("config", "status", "--token", "splitdns-reload", "--min-level", "warning")
+    assert status.returncode == 0, status.output
+    assert "splitdns.config" in status.stdout
+    assert "success" in status.stdout
+    assert _SPLITDNS_DEPRECATION in status.stdout
+    assert _ats.diags_log.read_text(errors="replace").count(_SPLITDNS_DEPRECATION) == 2
 
 
 def test_splitdns_reload(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:

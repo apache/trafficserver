@@ -483,6 +483,17 @@ when the fingerprints are computed. ``ja3_fingerprint`` reads OpenSSL's list
 directly, so its output does not change, and on OpenSSL its JA3 can now differ
 from the JA3 that ``jax_fingerprint`` logs for the same client.
 
+Deprecated Features
+-------------------
+
+* SOCKS support (``socks.config`` and ``proxy.config.socks.*``) and Split
+  DNS (:file:`splitdns.config` and :ts:cv:`proxy.config.dns.splitDNS.enabled`)
+  are deprecated in 11.0.0 with no replacement and will be removed in 12.0.0.
+  Both keep working in 11.0.0. Anyone who relies on SOCKS parent rules or
+  per-domain DNS server selection should comment on `issue #14242
+  <https://github.com/apache/trafficserver/issues/14242>`__ or write to
+  ``dev@trafficserver.apache.org``.
+
 Upgrading to ATS v10.x
 ======================
 

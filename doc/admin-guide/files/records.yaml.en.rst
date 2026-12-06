@@ -4074,9 +4074,29 @@ DNS
 
 .. ts:cv:: CONFIG proxy.config.dns.splitDNS.enabled INT 0
    :reloadable:
+   :deprecated:
+
+   .. deprecated:: 11.0.0
+
+      Split DNS (:ts:cv:`proxy.config.dns.splitDNS.enabled`,
+      :ts:cv:`proxy.config.dns.splitdns.filename`, and :file:`splitdns.config`)
+      is deprecated in 11.0.0 with no replacement and will be removed in
+      12.0.0. Anyone who relies on per-domain DNS server selection should
+      comment on `issue #14242
+      <https://github.com/apache/trafficserver/issues/14242>`__ or write to
+      ``dev@trafficserver.apache.org``.
 
    Enables (``1``) or disables (``0``) DNS server selection. When enabled, |TS| refers to the :file:`splitdns.config` file for
    the selection specification. Refer to :ref:`Configuring DNS Server Selection <admin-split-dns>`.
+
+.. ts:cv:: CONFIG proxy.config.dns.splitdns.filename STRING splitdns.config
+   :deprecated:
+
+   .. deprecated:: 11.0.0
+
+      Deprecated in 11.0.0 with no replacement; will be removed in 12.0.0.
+
+   Specifies the name of the :file:`splitdns.config` configuration file.
 
 .. ts:cv:: CONFIG proxy.config.dns.resolv_conf STRING /etc/resolv.conf
 
@@ -6645,74 +6665,97 @@ Plug-in Configuration
 SOCKS Processor
 ===============
 
+.. deprecated:: 11.0.0
+
+   SOCKS proxy support (:ts:cv:`proxy.config.socks.socks_needed`, the other
+   ``proxy.config.socks.*`` settings, and ``socks.config``) is deprecated in
+   11.0.0 with no replacement and will be removed in 12.0.0. Anyone who relies
+   on SOCKS parent rules should comment on `issue #14242
+   <https://github.com/apache/trafficserver/issues/14242>`__ or write to
+   ``dev@trafficserver.apache.org``.
+
 .. ts:cv::  CONFIG proxy.config.socks.socks_needed INT 0
+   :deprecated:
 
    Enables (``1``) or disables (``0``) the SOCKS processor
 
 .. ts:cv::  CONFIG proxy.config.socks.socks_version INT 4
+   :deprecated:
 
    Specifies the SOCKS version (``4``) or (``5``)
 
 .. ts:cv::  CONFIG proxy.config.socks.socks_config_file STRING socks.config
    :deprecated:
 
-   The socks.config file allows you to specify ranges of IP addresses
+   The ``socks.config`` file allows you to specify ranges of IP addresses
    that will not be relayed to the SOCKS server. It can also be used
-   to configure AUTH information for SOCKSv5 servers.
+   to configure AUTH information for SOCKSv5 servers. Deprecated in 11.0.0 with
+   no replacement; will be removed in 12.0.0.
 
 .. ts:cv::  CONFIG proxy.config.socks.socks_timeout INT 100
+   :deprecated:
 
    The activity timeout value (in seconds) for SOCKS server connections.
 
    See :ref:`admin-performance-timeouts` for more discussion on |TS| timeouts.
 
 .. ts:cv::  CONFIG proxy.config.socks.server_connect_timeout INT 10
+   :deprecated:
 
    The timeout value (in seconds) for SOCKS server connection attempts.
 
    See :ref:`admin-performance-timeouts` for more discussion on |TS| timeouts.
 
 .. ts:cv::  CONFIG proxy.config.socks.per_server_connection_attempts INT 1
+   :deprecated:
 
     The total number of connection attempts allowed per SOCKS server,
     if multiple servers are used.
 
 .. ts:cv::  CONFIG proxy.config.socks.connection_attempts INT 4
+   :deprecated:
 
    The total number of connection attempts allowed to a SOCKS server
    |TS| bypasses the server or fails the request
 
 .. ts:cv::  CONFIG proxy.config.socks.server_retry_timeout INT 300
+   :deprecated:
 
    The timeout value (in seconds) for SOCKS server connection retry attempts.
 
    See :ref:`admin-performance-timeouts` for more discussion on |TS| timeouts.
 
 .. ts:cv::  CONFIG proxy.config.socks.default_servers STRING ""
+   :deprecated:
 
    Default list of SOCKS servers and their ports.
 
 .. ts:cv::  CONFIG proxy.config.socks.server_retry_time INT 300
+   :deprecated:
 
    The amount of time allowed between connection retries to a SOCKS
    server that is unavailable.
 
 .. ts:cv::  CONFIG proxy.config.socks.server_fail_threshold INT 2
+   :deprecated:
 
    The number of times the connection to the SOCKS server can fail
    before |TS| considers the server unavailable.
 
 .. ts:cv::  CONFIG proxy.config.socks.accept_enabled INT 0
+   :deprecated:
 
    Enables (1) or disables (0) the SOCKS proxy option. As a SOCKS
    proxy, |TS| receives SOCKS traffic (usually on port
    1)    and forwards all requests directly to the SOCKS server.
 
 .. ts:cv::  CONFIG proxy.config.socks.accept_port INT 1080
+   :deprecated:
 
    Specifies the port on which |TS| accepts SOCKS traffic.
 
 .. ts:cv::  CONFIG proxy.config.socks.http_port INT 80
+   :deprecated:
 
    Specifies the port on which |TS| accepts HTTP proxy requests
    over SOCKS connections..

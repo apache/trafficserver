@@ -152,6 +152,12 @@ SplitDNSConfig::reconfigure(ConfigContext ctx)
     CfgLoadFail(ctx, "Failed to load %s - No NAMEDs provided! Disabling SplitDNS", ts::filename::SPLITDNS);
     return;
   }
+  if (params->m_DNSSrvrTable->getInstalledEntryCount() > 0) {
+    CfgLoadLog(ctx, DL_Warning,
+               "Split DNS (proxy.config.dns.splitDNS.enabled and splitdns.config) is deprecated in ATS 11.0.0 with no "
+               "replacement and will be removed in 12.0.0. Anyone who relies on per-domain DNS server selection should "
+               "comment on issue #14242 or write to dev@trafficserver.apache.org.");
+  }
   params->m_numEle = params->m_DNSSrvrTable->getEntryCount();
 
   if (nullptr != params->m_DNSSrvrTable->getHostMatcher() && nullptr == params->m_DNSSrvrTable->getReMatcher() &&
