@@ -36,8 +36,9 @@ seconds later. Paths starting with /end-no-header get an empty END_STREAM DATA
 frame and no response header at all. Paths starting with /held-trailer get a
 response header with no content-length at once, and HELD_RESPONSE_DELAY
 seconds later their --large-split-size body and a trailing HEADERS frame,
-TRAILER_NAME: TRAILER_VALUE, that carries END_STREAM. Paths starting with
-/trailer get the same response all at once. Everything else is answered at
+TRAILER_NAME: TRAILER_VALUE, that carries END_STREAM, except that
+/held-trailer-cl has a content-length. Paths starting with /trailer get the
+same response as /held-trailer all at once. Everything else is answered at
 once.
 Every connection is numbered, and each line it prints starts with "conn N".
 """
@@ -164,7 +165,11 @@ def serve_connection(
                     send_body_and_trailer(connection, event.stream_id, b"x" * large_split_size)
                     say(f"conn {number} ended stream={event.stream_id} path={path}")
                     continue
-                if path.startswith("/held-body-nocl") or path.startswith("/held-trailer"):
+                if path.startswith("/held-trailer-cl"):
+                    send_response_header(connection, event.stream_id, large_split_size)
+                    held.append((time.monotonic() + HELD_RESPONSE_DELAY, event.stream_id, path))
+                    continue
+                if path.startswith(("/held-body-nocl", "/held-trailer")):
                     send_response_header(connection, event.stream_id, None)
                     held.append((time.monotonic() + HELD_RESPONSE_DELAY, event.stream_id, path))
                     continue

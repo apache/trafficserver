@@ -19,8 +19,8 @@ A stalled stream must be reset so the origin can free it. A stream that ends wit
 END_STREAM DATA frame must deliver its whole body, and must be freed without disturbing the
 pooled origin connection, whether or not its transaction is still running.
 
-Every client here speaks HTTP/1.1, so every HTTP/2 stream and stream error is on the origin session, except the
-HTTP/2 client in the trailer test. Every HTTP/1.1 response must arrive completely framed.
+Every client here speaks HTTP/1.1, except the HTTP/2 client in the trailer test, so every other HTTP/2 stream and
+stream error is on the origin session. Every HTTP/1.1 response must arrive completely framed.
 """
 
 import re
@@ -36,7 +36,9 @@ import pytest
 from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.events import ConnectionTerminated, DataReceived, ResponseReceived, StreamEnded, StreamReset, TrailersReceived
-from tools.uranium.services import ATS, ATSFactory, ServiceFactory, ProcessService
+from h2.settings import SettingCodes, Settings
+from tools.uranium.services import ATS, ATSFactory, ProcessService, ServiceFactory
+
 from .origin_test_helpers import configure_h2_origin, finish_origin
 
 CANCEL = 8
@@ -69,7 +71,8 @@ def read_response(connection: socket.socket) -> tuple[int, bytes]:
 
     Fail unless the response is completely framed: a body with a content-length must have exactly
     that many bytes, and a chunked body must end with its last chunk and the CRLF after it. A body
-    that ends where the connection closes is refused, since nothing then shows that it is whole.
+    that ends where the connection closes is refused, since nothing then shows that it is whole,
+    and so is any byte that follows the end of the response.
     """
     with connection.makefile("rb") as reader:
         status_line = read_line(reader)
@@ -90,6 +93,12 @@ def read_response(connection: socket.socket) -> tuple[int, bytes]:
         else:
             assert b"content-length" in headers, f"the response has neither a content-length nor chunked framing: {headers}"
             body = read_exactly(reader, int(headers[b"content-length"]))
+        connection.settimeout(0.1)
+        try:
+            extra = reader.peek(1)
+        except TimeoutError:
+            extra = b""
+        assert not extra, f"bytes follow the end of the response: {extra[:80]!r}"
     return status, body
 
 
@@ -119,56 +128,63 @@ def get_slowly(ats: ATS, path: str, wait: Callable[[], object] = lambda: time.sl
     return status, len(body)
 
 
-def get_timed(ats: ATS, path: str, timeout: float = 30) -> tuple[int, bytes, float]:
+def get_timed(ats: ATS, path: str) -> tuple[int, bytes, float]:
     """Send one HTTP/1.1 request through ATS and return the status, the body and the seconds it took.
 
     The whole response must arrive: a body that ATS cuts off fails, even if every body byte came.
     """
     start = time.monotonic()
-    with socket.create_connection(("127.0.0.1", ats.http_port), timeout=timeout) as connection:
+    with socket.create_connection(("127.0.0.1", ats.http_port), timeout=30) as connection:
         connection.sendall(request(path))
         status, body = read_response(connection)
     return status, body, time.monotonic() - start
 
 
-def get_h2(ats: ATS, path: str, timeout: float = 8) -> tuple[int, bytes, list[tuple[str, str]], float]:
+def get_h2(ats: ATS, path: str, window: int | None = None, timeout: float = 8) -> tuple[int, bytes, list[tuple[str, str]], float]:
     """Send one HTTP/2 request through ATS and return the status, the body, the trailer fields and the seconds it took.
 
     Fail unless the stream ends with END_STREAM.
+
+    :param window: The client's initial stream window, if not the default 65535 bytes.
+    :param timeout: Seconds to wait for each read from ATS.
     """
     context = ssl.create_default_context()
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     context.set_alpn_protocols(["h2"])
     connection = H2Connection(config=H2Configuration(client_side=True, header_encoding="utf-8"))
+    if window is not None:
+        connection.local_settings = Settings(client=True, initial_values={SettingCodes.INITIAL_WINDOW_SIZE: window})
     status, body, trailers, ended = 0, b"", [], False
     start = time.monotonic()
-    with socket.create_connection(("127.0.0.1", ats.https_port), timeout=timeout) as plain:
-        with context.wrap_socket(plain, server_hostname="origin.example.com") as tls:
-            connection.initiate_connection()
-            stream_id = connection.get_next_available_stream_id()
-            connection.send_headers(
-                stream_id,
-                [(":method", "GET"), (":scheme", "https"), (":authority", "origin.example.com"), (":path", path)],
-                end_stream=True,
-            )
+    with (
+        socket.create_connection(("127.0.0.1", ats.https_port), timeout=timeout) as plain,
+        context.wrap_socket(plain, server_hostname="origin.example.com") as tls,
+    ):
+        connection.initiate_connection()
+        stream_id = connection.get_next_available_stream_id()
+        connection.send_headers(
+            stream_id,
+            [(":method", "GET"), (":scheme", "https"), (":authority", "origin.example.com"), (":path", path)],
+            end_stream=True,
+        )
+        tls.sendall(connection.data_to_send())
+        while not ended:
+            data = tls.recv(65536)
+            assert data, "ATS closed the connection before the stream ended"
+            for event in connection.receive_data(data):
+                if isinstance(event, ResponseReceived):
+                    status = int(dict(event.headers)[":status"])
+                elif isinstance(event, DataReceived):
+                    body += event.data
+                    connection.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+                elif isinstance(event, TrailersReceived):
+                    trailers = list(event.headers)
+                elif isinstance(event, (StreamReset, ConnectionTerminated)):
+                    pytest.fail(f"the stream did not end cleanly: {event}")
+                elif isinstance(event, StreamEnded):
+                    ended = True
             tls.sendall(connection.data_to_send())
-            while not ended:
-                data = tls.recv(65536)
-                assert data, "ATS closed the connection before the stream ended"
-                for event in connection.receive_data(data):
-                    if isinstance(event, ResponseReceived):
-                        status = int(dict(event.headers)[":status"])
-                    elif isinstance(event, DataReceived):
-                        body += event.data
-                        connection.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
-                    elif isinstance(event, TrailersReceived):
-                        trailers = list(event.headers)
-                    elif isinstance(event, (StreamReset, ConnectionTerminated)):
-                        raise AssertionError(f"the stream did not end cleanly: {event}")
-                    elif isinstance(event, StreamEnded):
-                        ended = True
-                tls.sendall(connection.data_to_send())
     return status, body, trailers, time.monotonic() - start
 
 
@@ -240,13 +256,14 @@ def start_origin(
     return ats, origin, stop
 
 
-def assert_clean_origin_session(ats: ATS, origin: ProcessService, paths: list[str]) -> None:
+def assert_clean_origin_session(ats: ATS, origin: ProcessService, paths: list[str], client_streams: int = 0) -> None:
     """Check that every request went over the first origin connection, that every stream was freed, and that no
     stream was reset or failed.
 
     :param ats: The proxy, still running.
     :param origin: The origin, still running.
     :param paths: Every path the test requested.
+    :param client_streams: How many HTTP/2 client streams the test opened, which ATS also frees.
     """
     for path in paths:
         origin.wait_for_output(rf"^conn \d+ request stream=\d+ path={re.escape(path)}$")
@@ -257,12 +274,12 @@ def assert_clean_origin_session(ats: ATS, origin: ProcessService, paths: list[st
     # current_server_streams drops when the transaction lets go of the stream, not when the stream is freed, so
     # also count the streams that were freed.
     wait_for_metric(ats, "proxy.process.http2.current_server_streams", 0)
-    wait_for_value(lambda: len(destroyed_streams(ats)), len(paths), "the number of origin streams freed")
+    wait_for_value(lambda: len(destroyed_streams(ats)), len(paths) + client_streams, "the number of HTTP/2 streams freed")
     assert metric(ats, "proxy.process.http2.stream_errors") == 0
 
 
 def destroyed_streams(ats: ATS) -> list[str]:
-    """Return the http2_stream debug lines for every Http2Stream ATS has freed so far."""
+    """Return the http2_stream debug lines for every Http2Stream, origin or client, that ATS has freed so far."""
     traffic = ats.traffic_out.read_text(errors="replace")
     return re.findall(r"\(http2_stream\) .* Destroy stream, ", traffic)
 
@@ -556,25 +573,26 @@ def test_h2_origin_end_stream_before_header_fails_at_once(ats_factory: ATSFactor
     assert_clean_diags(ats)
 
 
-@pytest.mark.parametrize("client", ["http/1.1", "h2"])
-@pytest.mark.parametrize("path", ["/held-trailer", "/trailer"])
-def test_h2_origin_trailer_after_body_without_length(
-    ats_factory: ATSFactory, services: ServiceFactory, path: str, client: str
-) -> None:
-    """Keep an origin trailer out of the body of a response with no content-length.
+@pytest.mark.parametrize("client", ["http/1.1", "h2", "h2-small-window"])
+@pytest.mark.parametrize("path", ["/held-trailer", "/held-trailer-cl", "/trailer"])
+def test_h2_origin_trailer_after_body(ats_factory: ATSFactory, services: ServiceFactory, path: str, client: str) -> None:
+    """Keep an origin trailer out of the body, and pass it on to an HTTP/2 client as a trailer.
 
-    The origin sends a response header with no content-length, the whole body without END_STREAM
-    and a trailing HEADERS frame that ends the stream. For /held-trailer the body and the trailer
+    The origin sends a response header, the whole body without END_STREAM and a trailing HEADERS
+    frame that ends the stream. For /held-trailer and /held-trailer-cl the body and the trailer
     arrive while the hold_txn_mutex plugin keeps the transaction at the read response header hook,
     so the trailer has already ended the stream, after the body in the same buffer, when the body
-    tunnel starts. /trailer is the same response with no hold. An HTTP/2 client must get the body
-    and then the trailer as trailing HEADERS. An HTTP/1.1 client gets the body only, since ATS
-    does not pass an HTTP/2 trailer on to HTTP/1.1. Either way the response must finish at once.
+    tunnel starts. /held-trailer has no content-length and /held-trailer-cl has one. /trailer is
+    /held-trailer with no hold. An HTTP/2 client must get the whole body and then the trailer as
+    trailing HEADERS. The small-window client lets ATS send only part of the body before the
+    origin's side of the tunnel is done, so the rest of the body must still go out as DATA. An
+    HTTP/1.1 client must not get the trailer in its body, since ATS does not pass an HTTP/2
+    trailer on to HTTP/1.1. Every response must finish well before the inactivity timeout.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Runs the origin.
-    :param path: The origin path: /held-trailer is held at the hook, /trailer is not.
-    :param client: The protocol the client speaks to ATS.
+    :param path: The origin path, which picks the response.
+    :param client: The protocol the client speaks to ATS, and for HTTP/2 its window.
     """
     inactivity_timeout = 2
     ats, origin, stop = start_origin(
@@ -587,9 +605,11 @@ def test_h2_origin_trailer_after_body_without_length(
         },
     )
 
+    paths = ["/ok-before", path, "/ok-after"]
     assert get(ats, "/ok-before") == 200
-    if client == "h2":
-        status, body, trailers, seconds = get_h2(ats, path)
+    if client.startswith("h2"):
+        window = 1024 if client == "h2-small-window" else None
+        status, body, trailers, seconds = get_h2(ats, path, window)
         assert trailers == [("x-origin-trailer", "origin-trailer-value")]
     else:
         status, body, seconds = get_timed(ats, path)
@@ -597,18 +617,23 @@ def test_h2_origin_trailer_after_body_without_length(
     assert body == b"x" * LARGE_SPLIT_SIZE, f"{len(body)} bytes ending {body[-80:]!r}"
     assert seconds < inactivity_timeout - 0.5, f"the response took {seconds:.2f} s"
 
-    if path == "/held-trailer":
-        # Check that the test reached the window it is for: the body and the trailer arrived during the hold.
+    if path.startswith("/held"):
+        # Check that the test reached the window it is for: the body and the trailer arrived while
+        # the transaction waited at the hook.
         origin.wait_for_output(rf"^conn \d+ ended stream=\d+ path={path}$")
         traffic = ats.traffic_out.read_text(errors="replace")
-        held = re.search(r"\(hold_txn_mutex\) \[(\d+)\] holding the transaction mutex", traffic)
-        assert held is not None, "the plugin never held the transaction mutex"
-        released = traffic.index(f"[{held[1]}] releasing the transaction mutex", held.end())
-        window = traffic[held.end() : released]
-        assert "Received DATA frame" in window, "the body did not arrive while the plugin held the transaction"
-        assert "trailing header" in window, "the trailer did not arrive while the plugin held the transaction"
+        held = re.search(r"\(hold_txn_mutex\) \[(\d+)\] will hold the transaction mutex", traffic)
+        assert held is not None, "the plugin never held the transaction"
+        released = traffic.find(f"[{held[1]}] releasing the transaction mutex", held.end())
+        assert released >= 0, "the plugin never released the transaction"
+        window_text = traffic[held.end() : released]
+        assert "Received DATA frame" in window_text, "the body did not arrive while the plugin held the transaction"
+        assert re.search(r"\(http2_stream\) .*trailing header: Skipping send_headers initialization", window_text), (
+            "the trailer did not arrive while the plugin held the transaction"
+        )
 
     assert get(ats, "/ok-after") == 200
+    assert_clean_origin_session(ats, origin, paths, client_streams=1 if client.startswith("h2") else 0)
     finish_origin(services, origin, stop)
     ats.stop()
     assert "Traceback" not in origin.output, origin.output
