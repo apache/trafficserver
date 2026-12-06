@@ -1348,10 +1348,12 @@ void
 Http2Stream::set_expect_send_trailer()
 {
   _expect_send_trailer = true;
-  // HttpSM may say that a trailer follows before the response header has gone out, when the
-  // origin sent its trailer before the body tunnel started. The header must still go out as a
-  // header then, so only once it has is the next header block to parse the trailer.
-  if (parsing_header_done) {
+  // HttpSM may say that a trailer follows before the response header or all of the body has gone
+  // out: when the origin sent its trailer before the body tunnel started, or when the origin side
+  // of the body tunnel finishes first. Those bytes must still go out as the response header and
+  // DATA frames, so the next header block is parsed as the trailer only once the response header
+  // has gone out and the body write is done. tunnel_handler_trailer() calls this again then.
+  if (parsing_header_done && write_vio.ntodo() == 0) {
     _send_trailer_next  = true;
     parsing_header_done = false;
     reset_send_headers();

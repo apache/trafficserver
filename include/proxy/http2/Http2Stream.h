@@ -273,8 +273,9 @@ private:
   bool _received_header        = false;
   bool _expect_send_trailer    = false;
   bool _expect_receive_trailer = false;
-  /** The next header block to send is the trailer, since the response header went out before
-   * set_expect_send_trailer() was called.
+  /** The next header block to send is the trailer, which keeps send_headers_frame() from
+   * converting it as a response header. Set by set_expect_send_trailer() once the response header
+   * and the body have gone out.
    */
   bool _send_trailer_next = false;
   /** The length of the trailer that send_headers() wrote into _receive_buffer after the body. */

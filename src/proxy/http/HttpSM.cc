@@ -7876,8 +7876,8 @@ HttpSM::setup_server_transfer()
   nbytes = server_transfer_init(buf, hdr_size);
 
   // If an HTTP/2 origin's trailer has already ended the stream, the client write is sized to the
-  // body, so an HTTP/2 client would end its stream on the last DATA frame, before
-  // tunnel_handler_server() learns that a trailer follows. Tell the client now.
+  // response header and body, so an HTTP/2 client could end its stream on the last DATA frame
+  // before tunnel_handler_server() marks that a trailer follows. Mark it now.
   if (server_txn->expect_receive_trailer() && _ua.get_txn()->can_send_h2_trailer()) {
     _ua.get_txn()->set_expect_send_trailer();
   }

@@ -2662,10 +2662,12 @@ Http2ConnectionState::send_data_frames(Http2Stream *stream)
   size_t                   len         = 0;
   Http2SendDataFrameResult result      = Http2SendDataFrameResult::NO_ERROR;
   bool                     more_data   = true;
+  bool                     sent_data   = false;
   IOBufferReader          *resp_reader = stream->get_data_reader_for_send();
   while (more_data && result == Http2SendDataFrameResult::NO_ERROR) {
-    result    = send_a_data_frame(stream, len);
-    more_data = resp_reader->is_read_avail_more_than(0);
+    result     = send_a_data_frame(stream, len);
+    more_data  = resp_reader->is_read_avail_more_than(0);
+    sent_data |= result == Http2SendDataFrameResult::NO_ERROR && len > 0;
 
     if (result == Http2SendDataFrameResult::DONE) {
       if (!stream->is_outbound_connection()) {
@@ -2690,7 +2692,10 @@ Http2ConnectionState::send_data_frames(Http2Stream *stream)
     }
   }
   if (!more_data && result != Http2SendDataFrameResult::DONE) {
-    stream->signal_write_event(VC_EVENT_WRITE_READY);
+    // When a trailer follows, the last DATA frame does not end the stream, so there is no DONE to
+    // finish the write. Finish it here, once, when this call sent the last of the body.
+    bool const body_done = sent_data && stream->expect_send_trailer() && stream->is_write_vio_done();
+    stream->signal_write_event(body_done ? VC_EVENT_WRITE_COMPLETE : VC_EVENT_WRITE_READY);
   }
 
   return;
