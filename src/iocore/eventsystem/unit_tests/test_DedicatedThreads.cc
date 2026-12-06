@@ -24,7 +24,11 @@
 #include "inkevent_test_fixtures.h"
 
 #include <atomic>
+#include <cerrno>
 #include <thread>
+#include <vector>
+
+#include <fcntl.h>
 
 using inkevent_test::EventProcessorListener;
 
@@ -121,4 +125,31 @@ TEST_CASE("active_dthreads can be walked while dedicated threads spawn", "[iocor
     ++walked;
   }
   CHECK(walked == already + SPAWNS);
+}
+
+// EThread(ThreadType, int) opens a descriptor to wake the thread: an eventfd, or a pipe where there is no eventfd.
+// TSThreadCreate and TSThreadInit build their threads that way and TSThreadDestroy deletes them, so unless the
+// destructor closes it, every plugin thread leaks it.
+TEST_CASE("Deleting an EThread closes its wakeup descriptors", "[iocore]")
+{
+  for (int i = 0; i < 3; ++i) {
+    EThread *thread = new EThread(DEDICATED, -1);
+#if HAVE_EVENTFD
+    std::vector<int> const fds{thread->evfd};
+#else
+    std::vector<int> const fds{thread->evpipe[0], thread->evpipe[1]};
+#endif
+    for (int fd : fds) {
+      REQUIRE(fd >= 0);
+      REQUIRE(fcntl(fd, F_GETFD) != -1);
+    }
+
+    delete thread;
+
+    for (int fd : fds) {
+      errno = 0;
+      CHECK(fcntl(fd, F_GETFD) == -1);
+      CHECK(errno == EBADF);
+    }
+  }
 }
