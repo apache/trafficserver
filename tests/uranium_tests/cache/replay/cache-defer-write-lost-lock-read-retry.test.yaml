@@ -18,8 +18,8 @@
 # action 5 or 6, comes back as a read retry and serves its own response. Both
 # rules map to the same origin, so they share the /rr cache key. The miss
 # through off.example.com takes the lock first and holds it behind a slow
-# origin. The miss through on.example.com defers, is not collapsed onto the
-# first, gets its own answer at once and loses the late lock to the first.
+# origin. The miss through on.example.com finds the document busy, defers,
+# gets its own answer at once and loses the late lock to the first.
 # Once the first answer is stored, a third request hits it.
 
 meta:
@@ -45,8 +45,10 @@ urtest:
     records_config:
       proxy.config.diags.debug.enabled: 1
       proxy.config.diags.debug.tags: 'http_trans|http_cache'
-      # Few, short read retries, so the second miss gives up on the busy
-      # document long before the first answer arrives.
+      # Without read-while-writer, and with few, short read retries, the
+      # second lookup gives up on the busy document and misses instead of
+      # waiting to read the first answer as it is written.
+      proxy.config.cache.enable_read_while_writer: 0
       proxy.config.http.cache.max_open_read_retries: 2
       proxy.config.http.cache.open_read_retry_time: 10
     remap_config:
