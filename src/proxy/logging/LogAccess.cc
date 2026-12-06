@@ -1166,7 +1166,10 @@ LogAccess::unmarshal_ip(char **buf, IpEndpoint *dest)
   } else if (AF_UNIX == raw->_family) {
     LogFieldUn *un = static_cast<LogFieldUn *>(raw);
     ats_unix_set(dest, un->_path, TS_UNIX_SIZE);
-    len = sizeof(*un);
+    // A log written before the marshalers terminated the field can fill it with no terminator. Keep sun_path a terminated
+    // string, as the marshalers keep the field, so such a path loses its last byte.
+    dest->sun.sun_path[TS_UNIX_SIZE - 1] = '\0';
+    len                                  = sizeof(*un);
   } else {
     ats_ip_invalidate(dest);
   }
@@ -1195,7 +1198,11 @@ LogAccess::unmarshal_ip_to_str(char **buf, char *dest, int len)
       Dbg(dbg_ctl_log_unmarshal_data, "Invalid IP address");
       return 1;
     } else if (ats_ip_ntop(&ip, dest, len)) {
-      return static_cast<int>(::strlen(dest));
+      // ats_ip_ntop leaves a unix path that fills dest unterminated, so count only within dest.
+      int n = static_cast<int>(::strnlen(dest, len));
+      if (n < len) {
+        return n;
+      }
     }
   }
   DBG_UNMARSHAL_DEST_OVERRUN
