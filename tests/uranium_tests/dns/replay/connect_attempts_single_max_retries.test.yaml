@@ -60,6 +60,7 @@ urtest:
           - expression: "error=SUCCESS"
             description: "connect() errno must be reported as the cause of death"
 
+    # Wait for buffered error.log lines before ATS stops; line_count_min must match the gold file's line count.
     file_checks:
       - path: '{LOG_DIR}/error.log'
         line_count_min: 9
