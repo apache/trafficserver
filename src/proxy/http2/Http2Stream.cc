@@ -356,6 +356,12 @@ Http2Stream::send_headers(Http2ConnectionState & /* cstate ATS_UNUSED */)
     return;
   }
 
+  if (this->trailing_header_is_possible()) {
+    // The trailer follows any body bytes the SM has not read yet, so the SM needs its length to
+    // tell the two apart.
+    this->_received_trailer_length = num_header_bytes;
+  }
+
   if (!this->receive_end_stream && this->_receive_header.type_get() == HTTPType::REQUEST) {
     this->has_body = true;
   }
@@ -1355,6 +1361,12 @@ void
 Http2Stream::set_expect_receive_trailer()
 {
   _expect_receive_trailer = true;
+}
+
+int64_t
+Http2Stream::get_received_trailer_length() const
+{
+  return this->_received_trailer_length;
 }
 
 void

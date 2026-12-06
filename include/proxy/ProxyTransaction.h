@@ -60,6 +60,9 @@ public:
   virtual void set_expect_send_trailer();
   virtual bool expect_receive_trailer() const;
   virtual void set_expect_receive_trailer();
+  /// @return The length of a received trailer that this transaction has buffered after the body
+  /// in its remote reader, or 0 if there is none.
+  virtual int64_t get_received_trailer_length() const;
 
   // Implement VConnection interface.
   VIO *do_io_read(Continuation *c, int64_t nbytes = INT64_MAX, MIOBuffer *buf = nullptr) override;

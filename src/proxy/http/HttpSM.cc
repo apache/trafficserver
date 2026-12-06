@@ -7709,6 +7709,11 @@ HttpSM::server_transfer_init(MIOBuffer *buf, int hdr_size)
 
   ink_assert(t_state.current.server != nullptr); // should have been set up if we're doing a transfer.
 
+  // An HTTP/2 origin that ended the stream with a trailer before the tunnel started has buffered
+  // the trailer after the body. Leave it there for the trailer tunnel.
+  IOBufferReader *server_reader = server_txn->get_remote_reader();
+  int64_t const   trailer_bytes = std::min(server_txn->get_received_trailer_length(), server_reader->read_avail());
+
   // A response with no length ends when the server ends it. If an HTTP/2 origin has already
   // ended the stream, no later event will say so, since the stream has delivered or dropped
   // its final read event, so take that like an EOS. is_read_closed() is false for every other
@@ -7717,7 +7722,8 @@ HttpSM::server_transfer_init(MIOBuffer *buf, int hdr_size)
       (t_state.hdr_info.response_content_length == HTTP_UNDEFINED_CL && server_txn->is_read_closed())) {
     // The server has shutdown on us already so the only data
     //  we'll get is already in the buffer
-    nbytes = server_txn->get_remote_reader()->read_avail() + hdr_size;
+    to_copy = server_reader->read_avail() - trailer_bytes;
+    nbytes  = to_copy + hdr_size;
   } else if (t_state.hdr_info.response_content_length == HTTP_UNDEFINED_CL) {
     // Chunked or otherwise, no length is defined. Pass -1 to tell the
     // tunnel that the size is unknown.
@@ -7732,14 +7738,14 @@ HttpSM::server_transfer_init(MIOBuffer *buf, int hdr_size)
   }
 
   // Next order of business if copy the remaining data from the header buffer into new buffer.
-  int64_t server_response_pre_read_bytes = buf->write(server_txn->get_remote_reader(), to_copy);
-  server_txn->get_remote_reader()->consume(server_response_pre_read_bytes);
+  int64_t server_response_pre_read_bytes = buf->write(server_reader, to_copy);
+  server_reader->consume(server_response_pre_read_bytes);
 
   //  If we know the length & copied the entire body
   //   of the document out of the header buffer make
   //   sure the server isn't screwing us by having sent too
   //   much.  If it did, we want to close the server connection
-  if (server_response_pre_read_bytes == to_copy && server_txn->get_remote_reader()->read_avail() > 0) {
+  if (server_response_pre_read_bytes == to_copy && server_reader->read_avail() > trailer_bytes) {
     t_state.current.server->keep_alive = HTTPKeepAlive::NO_KEEPALIVE;
   }
 

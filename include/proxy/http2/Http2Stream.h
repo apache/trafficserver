@@ -76,11 +76,12 @@ public:
   VIO *do_io_write(Continuation *c, int64_t nbytes, IOBufferReader *abuffer, bool owner = false) override;
   void do_io_close(int lerrno = -1) override;
 
-  bool expect_send_trailer() const override;
-  bool can_send_h2_trailer() const override;
-  void set_expect_send_trailer() override;
-  bool expect_receive_trailer() const override;
-  void set_expect_receive_trailer() override;
+  bool    expect_send_trailer() const override;
+  bool    can_send_h2_trailer() const override;
+  void    set_expect_send_trailer() override;
+  bool    expect_receive_trailer() const override;
+  void    set_expect_receive_trailer() override;
+  int64_t get_received_trailer_length() const override;
 
   Http2ErrorCode decode_header_blocks(HpackHandle &hpack_handle, uint32_t maximum_table_size, uint32_t header_field_max_size);
   void           send_headers(Http2ConnectionState &cstate);
@@ -271,6 +272,8 @@ private:
   bool _received_header        = false;
   bool _expect_send_trailer    = false;
   bool _expect_receive_trailer = false;
+  /** The length of the trailer that send_headers() wrote into _receive_buffer after the body. */
+  int64_t _received_trailer_length = 0;
 
   bool has_body = false;
 
