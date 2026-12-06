@@ -570,6 +570,7 @@ register_stat_callbacks()
   http_rsb.remember_uncacheable_admits    = Metrics::Counter::createPtr("proxy.process.http.cache.remember_uncacheable.admits");
   http_rsb.remember_uncacheable_evictions = Metrics::Counter::createPtr("proxy.process.http.cache.remember_uncacheable.evictions");
   http_rsb.remember_uncacheable_set_full  = Metrics::Counter::createPtr("proxy.process.http.cache.remember_uncacheable.set_full");
+  http_rsb.defer_write_on_miss_deferred   = Metrics::Counter::createPtr("proxy.process.http.cache.defer_write_on_miss.deferred");
 
   // Speed bucket stats for client and origin
   http_rsb.user_agent_speed_bytes_per_sec_100 =
@@ -1175,6 +1176,7 @@ HttpConfig::startup()
   HttpEstablishStaticConfigByte(c.disallow_post_100_continue, "proxy.config.http.disallow_post_100_continue");
 
   HttpEstablishStaticConfigByte(c.oride.cache_open_write_fail_action, "proxy.config.http.cache.open_write_fail_action");
+  HttpEstablishStaticConfigByte(c.oride.cache_defer_write_on_miss, "proxy.config.http.cache.defer_write_on_miss");
   HttpEstablishStaticConfigLongLong(c.oride.cache_remember_uncacheable, "proxy.config.http.cache.remember_uncacheable");
   if (c.oride.cache_remember_uncacheable > 0) {
     // On in records.yaml: build the memo here, so a failed allocation fails startup instead of
@@ -1536,6 +1538,7 @@ HttpConfig::reconfigure()
               params->oride.max_cache_open_write_retries);
     }
   }
+  params->oride.cache_defer_write_on_miss  = m_master.oride.cache_defer_write_on_miss;
   params->oride.cache_remember_uncacheable = m_master.oride.cache_remember_uncacheable;
 
   params->oride.cache_when_to_revalidate = m_master.oride.cache_when_to_revalidate;

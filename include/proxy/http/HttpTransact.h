@@ -700,8 +700,10 @@ public:
     bool is_method_stats_incremented        = false;
     bool skip_ip_allow_yaml                 = false;
 
-    /// True while a miss is at the origin without the cache write lock; cleared once the
-    /// response headers decide whether to take it. If it is still set once the request passes
+    /// True while a miss is at the origin without the cache write lock, because its URL is
+    /// remembered as uncacheable or because defer_write_on_miss is on; cleared once the response
+    /// headers decide whether to take it. The late lock and the fields below that serve it work the
+    /// same whichever deferred the miss. If it is still set once the request passes
     /// how_to_open_connection(), uncacheable_memo_write_url and uncacheable_memo_write_hash are set;
     /// a save that finds no URL clears it instead.
     bool cache_open_write_deferred = false;

@@ -900,6 +900,12 @@ cacheable after all. Requests for every other object are still collapsed, and a
 response stored by a transaction with the setting on clears the memory for its
 object.
 
+:ts:cv:`proxy.config.http.cache.defer_write_on_miss`, also off by default, goes
+further: every miss goes to the origin first and takes the write lock only for
+a cacheable response. Nothing waits on an uncacheable object, at the price of
+no collapsing at all: concurrent misses for a cacheable object each go to the
+origin until its write has begun.
+
 Open Write Fail Action
 ----------------------
 

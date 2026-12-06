@@ -50,6 +50,12 @@ Configuration
   still collapsed. Added
   :ts:cv:`proxy.config.http.cache.remember_uncacheable_entries` to size the
   memory, and the metrics ``proxy.process.http.cache.remember_uncacheable.*``.
+* Added :ts:cv:`proxy.config.http.cache.defer_write_on_miss`, off by default.
+  When it is on, every cache miss goes to the origin before taking the cache
+  write lock and takes it only for a cacheable response, so no request waits on
+  an uncacheable one. Concurrent misses for a cacheable URL are then not
+  collapsed. Added the metric
+  ``proxy.process.http.cache.defer_write_on_miss.deferred``.
 * Added :ts:cv:`proxy.config.regex.anchor_policy_rules` to require that a regex
   driving a security or routing decision match the whole subject. Disabled by
   default; when disabled, each unanchored rule is named once at config load so

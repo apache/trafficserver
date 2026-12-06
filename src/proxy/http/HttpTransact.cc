@@ -3882,6 +3882,19 @@ HttpTransact::forget_uncacheable_key(State *s)
 // - result of how_to_open_connection()
 //
 ///////////////////////////////////////////////////////////////////////////////
+/** Send this miss to the origin without the cache write lock, to take it only if the response
+    turns out to be cacheable. Concurrent misses on the key are not collapsed. The URL and key the
+    late lock uses are saved in how_to_open_connection(), where a miss that does not defer issues
+    its lock. A miss with no URL to key that write by does not defer, since the save needs one.
+ */
+static void
+defer_cache_write(HttpTransact::State *s)
+{
+  s->cache_open_write_deferred = true;
+  s->cache_info.action         = HttpTransact::CacheAction_t::NO_ACTION;
+  TxnDbg(dbg_ctl_http_trans, "deferring the cache write until the response arrives");
+}
+
 void
 HttpTransact::HandleCacheOpenReadMiss(State *s)
 {
@@ -3957,15 +3970,13 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
   } else if (s->cache_open_write_deferred) {
     // The DNS lookup brought this miss back here; the decision below was made on the first pass.
     s->cache_info.action = CacheAction_t::NO_ACTION;
+  } else if (s->txn_conf->cache_defer_write_on_miss && s->cache_info.write_lock_state != CacheWriteLock_t::SUCCESS &&
+             uncacheable_memo_url(s) != nullptr) {
+    // Configured to defer every miss. The memo is not read, so this miss is not a memo hit.
+    Metrics::Counter::increment(http_rsb.defer_write_on_miss_deferred);
+    defer_cache_write(s);
   } else if (is_remember_uncacheable_on(s) && uncacheable_memo_url(s) != nullptr && should_defer_cache_write(s)) {
-    // Go to the origin without the write lock and take it only if the response
-    // turns out to be cacheable. Concurrent misses on this key are not collapsed.
-    s->cache_open_write_deferred = true;
-    s->cache_info.action         = CacheAction_t::NO_ACTION;
-    // The URL and key the late lock uses are saved in how_to_open_connection(), where a miss that
-    // does not defer issues its lock. A miss with no URL to key that write by does not defer, since
-    // the save needs one.
-    TxnDbg(dbg_ctl_http_trans, "deferring the cache write until the response arrives");
+    defer_cache_write(s);
   } else {
     HttpTransact::set_cache_prepare_write_action_for_new_request(s);
   }

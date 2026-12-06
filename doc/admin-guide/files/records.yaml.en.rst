@@ -4021,6 +4021,35 @@ Dynamic Content & Content Negotiation
     warning. The minimum is ``4`` and the maximum is ``16777216``, which uses 256 MiB. Takes
     effect on restart.
 
+.. ts:cv:: CONFIG proxy.config.http.cache.defer_write_on_miss INT 0
+   :reloadable:
+   :overridable:
+
+    When set to ``1``, every cache miss goes to the origin without first taking the cache write
+    lock, as :ts:cv:`proxy.config.http.cache.remember_uncacheable` does for remembered URLs. The
+    lock is taken once the response headers arrive, and only if the response is cacheable, so an
+    uncacheable response never holds the lock and no request waits behind it. ``0``, the
+    default, takes the lock before contacting the origin.
+
+    The cost is request collapsing. Concurrent misses for a cacheable URL are not collapsed onto
+    one origin fetch: each miss that arrives before the first response's write has begun fetches
+    from the origin too. The setting does not change what a miss does once a write for the URL
+    is in progress, nor what a cache hit does. Suited to traffic that is mostly uncacheable or
+    mostly unique; for traffic where a few uncacheable URLs are requested again and again,
+    :ts:cv:`proxy.config.http.cache.remember_uncacheable` removes the same wait and keeps
+    collapsing for everything else.
+
+    A deferred miss is never subject to :ts:cv:`proxy.config.http.cache.open_write_fail_action`.
+    If it cannot get the late lock after its write retries, it serves the response it already
+    has without storing it, and the miss counts in
+    ``proxy.process.http.cache_open_write_fail_count``. With
+    :ts:cv:`proxy.config.http.cache.remember_uncacheable` also on, misses are deferred by this
+    setting without reading the memory, so its ``hits`` stays at zero, while uncacheable answers
+    still add URLs to it.
+
+    ``proxy.process.http.cache.defer_write_on_miss.deferred``
+       Misses that went to the origin without the write lock because of this setting.
+
 .. ts:cv:: CONFIG proxy.config.http.cache.open_write_fail_action INT 0
    :reloadable:
    :overridable:
