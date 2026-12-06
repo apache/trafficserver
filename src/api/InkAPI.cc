@@ -9913,8 +9913,8 @@ TSLogAddrUnmarshal(char **buf, char *dest, int len)
   } else if (AF_UNIX == raw->_family) {
     LogFieldUn *un = static_cast<LogFieldUn *>(raw);
     ats_unix_set(&endpoint, un->_path, TS_UNIX_SIZE);
-    // A log written before the marshalers terminated the field can fill it with no terminator. Keep sun_path a terminated
-    // string, as the marshalers keep the field, so such a path loses its last byte.
+    // Do not trust the stored field to hold a terminator: older writers filled all TS_UNIX_SIZE bytes. Keep sun_path a
+    // terminated string, as the marshalers keep the field, so such a path loses its last byte.
     endpoint.sun.sun_path[TS_UNIX_SIZE - 1] = '\0';
     read_len                                = sizeof(*un);
   } else {
@@ -9926,7 +9926,7 @@ TSLogAddrUnmarshal(char **buf, char *dest, int len)
     dest[1] = '\0';
     return {-1, 1};
   } else if (ats_ip_ntop(&endpoint, dest, len)) {
-    // ats_ip_ntop leaves a unix path that fills dest unterminated, so count only within dest.
+    // ats_ip_ntop does not terminate a unix path that fills dest, so count only within dest; a full dest is an overrun.
     int n = static_cast<int>(::strnlen(dest, len));
     if (n < len) {
       return {read_len, n};
