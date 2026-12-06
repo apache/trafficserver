@@ -1,0 +1,231 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+
+# defer_write_on_miss is off by default and the rule for on.example.com turns
+# it on. Misses through off.example.com take the write lock as before; misses
+# through on.example.com go to the origin first. Both rules map to the same
+# origin, so they share cache keys: /c stored through the on rule is a hit
+# through either rule, and /d stored through the off rule is a hit through the
+# on rule. Only the two misses through on.example.com are deferred.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'defer_write_on_miss set by a remap rule defers only that rule'
+  requires:
+    plugins: ["conf_remap.so"]
+
+  server:
+    name: 'server'
+
+  client:
+    name: 'client'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache'
+    remap_config:
+      - from: "http://on.example.com/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+        plugins:
+          - name: conf_remap.so
+            args: ['proxy.config.http.cache.defer_write_on_miss=1']
+      - from: "http://off.example.com/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+    metric_checks:
+      - metric: proxy.process.http.cache.defer_write_on_miss.deferred
+        value: 2
+      - metric: proxy.process.http.cache_hit_fresh
+        value: 3
+        delay: 0
+      - metric: proxy.process.http.cache.remember_uncacheable.hits
+        value: 0
+        delay: 0
+    log_validation:
+      traffic_out:
+        contains:
+          - expression: 'deferring the cache write until the response arrives'
+            description: 'A miss through the conf_remap rule deferred its write lock'
+          - expression: 'saved the late write URL .*/c'
+            description: 'The deferred cacheable miss saved its late write URL'
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /a
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, off.example.com]
+        - [uuid, off-a]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, a1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: a1, as: equal}]
+  - client-request:
+      delay: 500ms
+      method: GET
+      url: /b
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, on.example.com]
+        - [uuid, on-b]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, b1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: b1, as: equal}]
+  - client-request:
+      delay: 500ms
+      method: GET
+      url: /c
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, on.example.com]
+        - [uuid, on-c]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Which, c1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: c1, as: equal}]
+  - client-request:
+      delay: 500ms
+      method: GET
+      url: /c
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, on.example.com]
+        - [uuid, on-c-hit]
+    server-response:
+      status: 400
+      reason: Bad Request
+      headers:
+        fields:
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: c1, as: equal}]
+  - client-request:
+      delay: 500ms
+      method: GET
+      url: /c
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, off.example.com]
+        - [uuid, off-c-hit]
+    server-response:
+      status: 400
+      reason: Bad Request
+      headers:
+        fields:
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: c1, as: equal}]
+  - client-request:
+      delay: 500ms
+      method: GET
+      url: /d
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, off.example.com]
+        - [uuid, off-d]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Which, d1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: d1, as: equal}]
+  - client-request:
+      delay: 500ms
+      method: GET
+      url: /d
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, on.example.com]
+        - [uuid, on-d-hit]
+    server-response:
+      status: 400
+      reason: Bad Request
+      headers:
+        fields:
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: d1, as: equal}]
