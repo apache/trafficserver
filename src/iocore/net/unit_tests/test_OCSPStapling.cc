@@ -168,29 +168,23 @@ TEST_CASE("OCSP stapling looks in the certificate store when the chain does not 
   auto cert      = load_test_cert("server.ocsp.pem");
   auto unrelated = load_test_cert("signed-foo.pem");
   auto ctx       = make_ctx(cert.get());
-  auto chain     = make_chain({unrelated.get()});
 
   REQUIRE(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx.get()), issuer.get()) == 1);
-  CHECK(ssl_stapling_init_cert(ctx.get(), cert.get(), chain.get(), "server.ocsp.pem", nullptr));
-}
 
-TEST_CASE("OCSP stapling looks in the certificate store when the chain is empty", "[ssl][ocsp]")
-{
-  auto issuer = load_test_cert("ca.ocsp.pem");
-  auto cert   = load_test_cert("server.ocsp.pem");
-  auto ctx    = make_ctx(cert.get());
-  auto chain  = make_chain({});
+  SECTION("The chain holds another certificate")
+  {
+    auto chain = make_chain({unrelated.get()});
 
-  REQUIRE(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx.get()), issuer.get()) == 1);
-  CHECK(ssl_stapling_init_cert(ctx.get(), cert.get(), chain.get(), "server.ocsp.pem", nullptr));
-}
+    CHECK(ssl_stapling_init_cert(ctx.get(), cert.get(), chain.get(), "server.ocsp.pem", nullptr));
+  }
+  SECTION("The chain is empty")
+  {
+    auto chain = make_chain({});
 
-TEST_CASE("OCSP stapling looks in the certificate store when there is no chain", "[ssl][ocsp]")
-{
-  auto issuer = load_test_cert("ca.ocsp.pem");
-  auto cert   = load_test_cert("server.ocsp.pem");
-  auto ctx    = make_ctx(cert.get());
-
-  REQUIRE(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx.get()), issuer.get()) == 1);
-  CHECK(ssl_stapling_init_cert(ctx.get(), cert.get(), nullptr, "server.ocsp.pem", nullptr));
+    CHECK(ssl_stapling_init_cert(ctx.get(), cert.get(), chain.get(), "server.ocsp.pem", nullptr));
+  }
+  SECTION("There is no chain")
+  {
+    CHECK(ssl_stapling_init_cert(ctx.get(), cert.get(), nullptr, "server.ocsp.pem", nullptr));
+  }
 }
