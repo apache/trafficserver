@@ -1,0 +1,186 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Every /d/start answers 302 to /d/target, and the target is cacheable. A
+# followed redirect stores the target under the key its next lookup uses: the
+# start URL with redirect_use_orig_cache_key 1, the target URL with 0. With the
+# write deferred on both legs, the late write must go under that same key, so
+# the second request is served the first one's answer from the cache. With
+# use_orig_cache_key 1 its first leg hits; with 0 the redirect leg hits. The
+# eager variants show the same behavior with the lock taken before the origin.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'A deferred miss on a followed redirect stores under the key the next lookup uses'
+
+  server:
+    name: 'server'
+    process_config:
+      other_args: '--format "{url}{field.uuid}"'
+
+  dns: {name: 'dns', process_config: {default: 127.0.0.1}}
+
+  client:
+    name: 'client'
+    process_config:
+      keys: "/d/start-r1 /d/start-r2"
+      other_args: '--format "{url}{field.uuid}"'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache|http_cache_write|http_redirect'
+      proxy.config.http.redirect.actions: self:follow
+      proxy.config.http.number_of_redirections: 1
+    remap_config:
+      - from: "http://oof.com/"
+        to: "http://oof.backend.com:{SERVER_HTTP_PORT}/"
+
+  variants:
+    # Both legs of the first request defer. The second request's first leg
+    # looks up the start URL and hits what the redirect leg stored there.
+    - name: defer-orig-key
+      ats:
+        records_config:
+          proxy.config.http.cache.defer_write_on_miss: 1
+          proxy.config.http.redirect_use_orig_cache_key: 1
+        metric_checks:
+          - metric: proxy.process.http.cache.defer_write_on_miss.deferred
+            value: 2
+          - metric: proxy.process.http.cache_hit_fresh
+            value: 1
+    # Both legs of the first request defer, and so does the second request's
+    # first leg. Its redirect leg looks up the target URL and hits.
+    - name: defer-target-key
+      ats:
+        records_config:
+          proxy.config.http.cache.defer_write_on_miss: 1
+          proxy.config.http.redirect_use_orig_cache_key: 0
+        metric_checks:
+          - metric: proxy.process.http.cache.defer_write_on_miss.deferred
+            value: 3
+          - metric: proxy.process.http.cache_hit_fresh
+            value: 1
+    - name: eager-orig-key
+      ats:
+        records_config:
+          proxy.config.http.redirect_use_orig_cache_key: 1
+        metric_checks:
+          - metric: proxy.process.http.cache_hit_fresh
+            value: 1
+    - name: eager-target-key
+      ats:
+        records_config:
+          proxy.config.http.redirect_use_orig_cache_key: 0
+        metric_checks:
+          - metric: proxy.process.http.cache_hit_fresh
+            value: 1
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /d/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /d/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r1, as: equal}]
+  # The delay gives the first request's cache write time to close. The 302
+  # here is reached only when the second request's first leg misses.
+  - client-request:
+      delay: 300ms
+      method: GET
+      url: /d/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /d/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r1, as: equal}]
+
+- transactions:
+  - client-request:
+      method: GET
+      url: /d/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Response, target-r1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+  # Must not reach the origin: the first request stored the target.
+  - client-request:
+      method: GET
+      url: /d/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 400
+      reason: Bad Request
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, target-r2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200

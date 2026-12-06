@@ -16,7 +16,7 @@
 
 
 # defer_write_on_miss is off by default and the rule for on.example.com turns
-# it on. Misses through off.example.com take the write lock as before; misses
+# it on. Misses through off.example.com take the write lock first; misses
 # through on.example.com go to the origin first. Both rules map to the same
 # origin, so they share cache keys: /c stored through the on rule is a hit
 # through either rule, and /d stored through the off rule is a hit through the
@@ -56,9 +56,6 @@ urtest:
         value: 2
       - metric: proxy.process.http.cache_hit_fresh
         value: 3
-        delay: 0
-      - metric: proxy.process.http.cache.remember_uncacheable.hits
-        value: 0
         delay: 0
     log_validation:
       traffic_out:

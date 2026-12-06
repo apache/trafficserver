@@ -19,7 +19,9 @@
 # taken, fail action 1 answers that miss with a 502; here it must not. The
 # first /lost miss is denied the lock by the X-Fail-Cache-Write rule, which
 # reports the loss without going to the cache, so both variants reach the
-# same lost-lock case. The next miss stores the URL and the one after hits.
+# same lost-lock case: even with action 5 it is a plain lock failure, not a read
+# retry (cache-defer-write-lost-lock-read-retry covers that). The next miss
+# stores the URL and the one after hits.
 
 meta:
   version: "1.0"

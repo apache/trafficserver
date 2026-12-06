@@ -50,11 +50,12 @@ urtest:
           - name: header_rewrite.so
             args: ['cache-write-lock-fail-write.conf']
 
-    # Deferred: both /cacheable misses are one (the second is a hit), all three
-    # /nostore requests, and both /lost misses. The first /lost miss is denied
-    # the lock by the X-Fail-Cache-Write rule. The /nostore answers still teach
-    # the memo, so the second admits it, but the third miss, deferred by the
-    # setting, does not read it and is no memo hit.
+    # Deferred, six in all: the one /cacheable miss (the second request hits),
+    # all three /nostore requests, and both /lost misses. The first /lost miss
+    # is denied the late lock by the X-Fail-Cache-Write rule. remember_uncacheable
+    # is on to show the setting defers without reading the memo: the /nostore
+    # answers still teach it, so the second admits it, but the third miss,
+    # deferred by the setting, does not read it and is no memo hit.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.admits
         value: 1
@@ -75,6 +76,18 @@ urtest:
       - metric: proxy.process.http.cache_hit_fresh
         value: 2
         delay: 0
+    log_validation:
+      traffic_out:
+        contains:
+          - expression: 'deferring the cache write until the response arrives \(defer_write_on_miss\)'
+            description: 'The setting, not the memo, deferred the misses'
+          - expression: '\[hncoofsr\] deferred cache write, response is not cacheable'
+            description: 'A deferred no-store miss took no late lock'
+          - expression: '\[hdcwc\] cache write lock failed, continuing without cache'
+            description: 'The first /lost miss lost the late lock and served its response'
+        excludes:
+          - expression: 'deferring the cache write until the response arrives \(remembered uncacheable\)'
+            description: 'With the setting on, no miss is deferred by reading the memo'
 
 sessions:
 - transactions:

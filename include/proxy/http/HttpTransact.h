@@ -702,8 +702,9 @@ public:
 
     /// True while a miss is at the origin without the cache write lock, because its URL is
     /// remembered as uncacheable or because defer_write_on_miss is on; cleared once the response
-    /// headers decide whether to take it. The late lock and the fields below that serve it work the
-    /// same whichever deferred the miss. If it is still set once the request passes
+    /// headers decide whether to take it. The late lock and uncacheable_memo_write_url,
+    /// uncacheable_memo_write_hash and uncacheable_memo_late_lock work the same whichever deferred
+    /// the miss; the two leg keys belong to the memo alone. If it is still set once the request passes
     /// how_to_open_connection(), uncacheable_memo_write_url and uncacheable_memo_write_hash are set;
     /// a save that finds no URL clears it instead.
     bool cache_open_write_deferred = false;
@@ -1081,9 +1082,10 @@ public:
   static void handle_cache_write_lock_go_to_origin(State *s);
   static void handle_cache_write_lock_go_to_origin_continue(State *s);
   static void handle_deferred_cache_write_complete(State *s);
-  /// Whether remember_uncacheable is on for this transaction. Every call into the memo functions
-  /// below is behind this test, so a transaction with it off computes no memo key and never
-  /// builds, reads or writes the memo.
+  /// Whether remember_uncacheable is on for this transaction. Every call that builds, reads or
+  /// writes the memo is behind this test, so a transaction with it off never touches the memo.
+  /// uncacheable_memo_key() and start_uncacheable_memo_leg() are the exceptions: they also serve a
+  /// deferred miss's late write lock, whichever setting deferred it.
   static bool
   is_remember_uncacheable_on(State const *s)
   {

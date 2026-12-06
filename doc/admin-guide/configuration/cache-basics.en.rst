@@ -883,7 +883,7 @@ allowed to go to origin without artificial delay. When enabled, you will try
 Uncacheable Objects
 -------------------
 
-Every cache miss takes a write lock on the object before it contacts the origin,
+By default, every cache miss takes a write lock on the object before it contacts the origin,
 so that the requests behind it can wait for one fetch instead of each making
 their own. When the origin's response cannot be stored, that wait buys nothing:
 the first request gives the lock up once the response headers arrive, and until
@@ -904,7 +904,7 @@ object.
 further: every miss goes to the origin first and takes the write lock only for
 a cacheable response. Nothing waits on an uncacheable object, at the price of
 no collapsing at all: concurrent misses for a cacheable object each go to the
-origin until its write has begun.
+origin until a request can read the response from the cache as it is written.
 
 Open Write Fail Action
 ----------------------

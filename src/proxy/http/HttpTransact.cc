@@ -3692,7 +3692,7 @@ HttpTransact::start_uncacheable_memo_leg(State *s)
   s->uncacheable_memo_late_lock = false;
 }
 
-/** Whether a miss should fetch from the origin before taking the cache write lock.
+/** Whether the memo says a miss should fetch from the origin before taking the cache write lock.
 
     Yes when this key is remembered as uncacheable: waiting on the write lock would likely be
     wasted, since the response is expected to be uncacheable again. If it turns out cacheable, the
@@ -3867,6 +3867,21 @@ HttpTransact::forget_uncacheable_key(State *s)
   }
 }
 
+/** Send this miss to the origin without the cache write lock, to take it only if the response
+    turns out to be cacheable. Concurrent misses on the key are not collapsed. The URL and key the
+    late lock uses are saved in how_to_open_connection(), where a miss that does not defer issues
+    its lock. Callers test uncacheable_memo_url() first: a miss with no URL to key the late write
+    by takes the lock as usual, since the save needs one. The reason only tells the two callers
+    apart in the debug log.
+ */
+static void
+defer_cache_write(HttpTransact::State *s, const char *reason)
+{
+  s->cache_open_write_deferred = true;
+  s->cache_info.action         = HttpTransact::CacheAction_t::NO_ACTION;
+  TxnDbg(dbg_ctl_http_trans, "deferring the cache write until the response arrives (%s)", reason);
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // Name       : HandleCacheOpenReadMiss
 // Description: cache looked up, miss or hit, but needs authorization
@@ -3882,19 +3897,6 @@ HttpTransact::forget_uncacheable_key(State *s)
 // - result of how_to_open_connection()
 //
 ///////////////////////////////////////////////////////////////////////////////
-/** Send this miss to the origin without the cache write lock, to take it only if the response
-    turns out to be cacheable. Concurrent misses on the key are not collapsed. The URL and key the
-    late lock uses are saved in how_to_open_connection(), where a miss that does not defer issues
-    its lock. A miss with no URL to key that write by does not defer, since the save needs one.
- */
-static void
-defer_cache_write(HttpTransact::State *s)
-{
-  s->cache_open_write_deferred = true;
-  s->cache_info.action         = HttpTransact::CacheAction_t::NO_ACTION;
-  TxnDbg(dbg_ctl_http_trans, "deferring the cache write until the response arrives");
-}
-
 void
 HttpTransact::HandleCacheOpenReadMiss(State *s)
 {
@@ -3972,11 +3974,13 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
     s->cache_info.action = CacheAction_t::NO_ACTION;
   } else if (s->txn_conf->cache_defer_write_on_miss && s->cache_info.write_lock_state != CacheWriteLock_t::SUCCESS &&
              uncacheable_memo_url(s) != nullptr) {
-    // Configured to defer every miss. The memo is not read, so this miss is not a memo hit.
+    // Configured to defer every miss. As with a memo hit, a transaction that already holds the
+    // lock, as a followed redirect can, keeps it, and a miss with no URL for the late lock takes it
+    // now. The memo is not read, so this miss is not a memo hit.
     Metrics::Counter::increment(http_rsb.defer_write_on_miss_deferred);
-    defer_cache_write(s);
+    defer_cache_write(s, "defer_write_on_miss");
   } else if (is_remember_uncacheable_on(s) && uncacheable_memo_url(s) != nullptr && should_defer_cache_write(s)) {
-    defer_cache_write(s);
+    defer_cache_write(s, "remembered uncacheable");
   } else {
     HttpTransact::set_cache_prepare_write_action_for_new_request(s);
   }
@@ -5463,7 +5467,8 @@ HttpTransact::handle_no_cache_operation_on_forward_server_response(State *s)
       s->uncacheable_memo_late_lock  = true;
       TRANSACT_RETURN(StateMachineAction_t::CACHE_ISSUE_WRITE, handle_deferred_cache_write_complete);
     }
-    // A plugin may have turned the setting off since the miss was deferred.
+    // remember_uncacheable may be off: defer_write_on_miss deferred this miss, or a plugin turned
+    // the memory off since.
     if (is_remember_uncacheable_on(s)) {
       remember_uncacheable_response(s);
     }

@@ -1,0 +1,163 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# A deferred miss that loses the late write lock to a real writer, with fail
+# action 5 or 6, comes back as a read retry and serves its own response. Both
+# rules map to the same origin, so they share the /rr cache key. The miss
+# through off.example.com takes the lock first and holds it behind a slow
+# origin. The miss through on.example.com defers, is not collapsed onto the
+# first, gets its own answer at once and loses the late lock to the first.
+# Once the first answer is stored, a third request hits it.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'A deferred miss that loses the write lock under a read retry fail action serves its response'
+  requires:
+    plugins: ["conf_remap.so"]
+
+  server:
+    name: 'server'
+
+  client:
+    name: 'client'
+    process_config:
+      run_parallel: true
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache'
+      # Few, short read retries, so the second miss gives up on the busy
+      # document long before the first answer arrives.
+      proxy.config.http.cache.max_open_read_retries: 2
+      proxy.config.http.cache.open_read_retry_time: 10
+    remap_config:
+      - from: "http://on.example.com/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+        plugins:
+          - name: conf_remap.so
+            args: ['proxy.config.http.cache.defer_write_on_miss=1']
+      - from: "http://off.example.com/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+
+    metric_checks:
+      - metric: proxy.process.http.cache.defer_write_on_miss.deferred
+        value: 1
+      - metric: proxy.process.http.cache_open_write_fail_count
+        value: 1
+        delay: 0
+      - metric: proxy.process.http.cache_hit_fresh
+        value: 1
+        delay: 0
+    log_validation:
+      traffic_out:
+        contains:
+          - expression: '\[hdcwc\] cache write lock failed with a read retry fail action, continuing without cache'
+            description: 'The deferred miss lost the late lock as a read retry and served its response'
+
+  variants:
+    - name: read-retry
+      ats:
+        records_config:
+          proxy.config.http.cache.open_write_fail_action: 5
+    - name: read-retry-stale
+      ats:
+        records_config:
+          proxy.config.http.cache.open_write_fail_action: 6
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /rr
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, off.example.com]
+        - [uuid, rr-eager]
+    server-response:
+      delay: 2s
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Response, eager]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: eager, as: equal}]
+
+- transactions:
+  # Arrives while the first miss holds the lock and waits on the origin.
+  - client-request:
+      delay: 300ms
+      method: GET
+      url: /rr
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, on.example.com]
+        - [uuid, rr-deferred]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Response, deferred]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: deferred, as: equal}]
+
+- transactions:
+  # After the first answer is stored: must not reach the origin.
+  - client-request:
+      delay: 3s
+      method: GET
+      url: /rr
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, on.example.com]
+        - [uuid, rr-hit]
+    server-response:
+      status: 400
+      reason: Bad Request
+      headers:
+        fields:
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: eager, as: equal}]

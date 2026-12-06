@@ -3966,7 +3966,8 @@ Dynamic Content & Content Negotiation
     request, a plugin or a cache rule do not. ``0``, the default, turns the memory off: a
     transaction with it off neither looks up nor records its URL. The maximum is ``86400``.
 
-    Without this, every miss takes the write lock before contacting the origin so that
+    Without this, and with :ts:cv:`proxy.config.http.cache.defer_write_on_miss` off, every miss
+    takes the write lock before contacting the origin so that
     concurrent requests for the same URL wait for one origin fetch. For a URL whose responses
     cannot be stored that wait buys nothing: the losers of the lock and the requests reading
     behind the writer sleep on retry timers
@@ -4032,23 +4033,31 @@ Dynamic Content & Content Negotiation
     default, takes the lock before contacting the origin.
 
     The cost is request collapsing. Concurrent misses for a cacheable URL are not collapsed onto
-    one origin fetch: each miss that arrives before the first response's write has begun fetches
-    from the origin too. The setting does not change what a miss does once a write for the URL
-    is in progress, nor what a cache hit does. Suited to traffic that is mostly uncacheable or
-    mostly unique; for traffic where a few uncacheable URLs are requested again and again,
+    one origin fetch: each fetches from the origin, and only the first to take the late lock
+    stores its response. Once that response is being written, a lookup for the URL reads behind
+    the writer as it would with this setting off (see
+    :ts:cv:`proxy.config.cache.enable_read_while_writer`). A lookup that still misses is deferred
+    too, loses the late lock to the writer and serves its own response without storing it. Cache
+    hits are not affected. Suited to traffic that is mostly uncacheable or mostly unique; for
+    traffic where a few uncacheable URLs are requested again and again,
     :ts:cv:`proxy.config.http.cache.remember_uncacheable` removes the same wait and keeps
     collapsing for everything else.
 
-    A deferred miss is never subject to :ts:cv:`proxy.config.http.cache.open_write_fail_action`.
-    If it cannot get the late lock after its write retries, it serves the response it already
-    has without storing it, and the miss counts in
-    ``proxy.process.http.cache_open_write_fail_count``. With
-    :ts:cv:`proxy.config.http.cache.remember_uncacheable` also on, misses are deferred by this
-    setting without reading the memory, so its ``hits`` stays at zero, while uncacheable answers
-    still add URLs to it.
+    A deferred miss never gets the outcome of
+    :ts:cv:`proxy.config.http.cache.open_write_fail_action`, an error or a stale copy. If it
+    loses the late lock, after its write retries or, with action ``5`` or ``6``, after one
+    :ts:cv:`proxy.config.http.cache.open_read_retry_time`, it serves the response it already has
+    without storing it, and the miss counts in ``proxy.process.http.cache_open_write_fail_count``.
+    With this setting on, that counter therefore also rises with concurrent misses that were
+    served from the origin. The cache open write milestones of a deferred miss come after the
+    origin response headers, not before the origin connection.
+    With :ts:cv:`proxy.config.http.cache.remember_uncacheable` also on, misses this setting
+    defers do not read the memory and add nothing to its ``hits``, while their uncacheable
+    answers still count toward remembering URLs.
 
     ``proxy.process.http.cache.defer_write_on_miss.deferred``
-       Misses that went to the origin without the write lock because of this setting.
+       Misses this setting deferred, counted when the miss is decided, so a miss that then
+       never reaches the origin (for example ``only-if-cached``) is counted too.
 
 .. ts:cv:: CONFIG proxy.config.http.cache.open_write_fail_action INT 0
    :reloadable:
