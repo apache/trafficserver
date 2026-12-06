@@ -3173,14 +3173,14 @@ HttpSM::tunnel_handler_trailer(int event, void *data)
     return tunnel_handler(event, data);
   }
 
-  if (!ua_txn->expect_send_trailer()) {
-    if (!ua_txn->can_send_h2_trailer()) {
-      server_reader->consume(server_reader->read_avail());
-      SMDbg(dbg_ctl_http, "User agent transaction cannot send HTTP/2 trailers; dropping the origin trailer");
-      return tunnel_handler(event, data);
-    }
-    ua_txn->set_expect_send_trailer();
+  if (!ua_txn->can_send_h2_trailer()) {
+    server_reader->consume(server_reader->read_avail());
+    SMDbg(dbg_ctl_http, "User agent transaction cannot send HTTP/2 trailers; dropping the origin trailer");
+    return tunnel_handler(event, data);
   }
+  // The body has gone out, so this makes the trailer the next header block even if the client
+  // was told that a trailer follows before its response header went out.
+  ua_txn->set_expect_send_trailer();
 
   MIOBuffer      *trailer_buffer = new_MIOBuffer(HTTP_HEADER_BUFFER_SIZE_INDEX);
   IOBufferReader *buf_start      = trailer_buffer->alloc_reader();
@@ -7874,6 +7874,13 @@ HttpSM::setup_server_transfer()
   client_response_hdr_bytes = hdr_size = write_response_header_into_buffer(&t_state.hdr_info.client_response, buf);
 
   nbytes = server_transfer_init(buf, hdr_size);
+
+  // If an HTTP/2 origin's trailer has already ended the stream, the client write is sized to the
+  // body, so an HTTP/2 client would end its stream on the last DATA frame, before
+  // tunnel_handler_server() learns that a trailer follows. Tell the client now.
+  if (server_txn->expect_receive_trailer() && _ua.get_txn()->can_send_h2_trailer()) {
+    _ua.get_txn()->set_expect_send_trailer();
+  }
 
   HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::tunnel_handler);
 

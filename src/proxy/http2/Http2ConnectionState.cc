@@ -2713,7 +2713,7 @@ Http2ConnectionState::send_headers_frame(Http2Stream *stream)
   Http2StreamDebug(session, stream->get_id(), "Send HEADERS frame");
 
   HTTPHdr *send_hdr = stream->get_send_header();
-  if (stream->expect_send_trailer()) {
+  if (stream->is_send_trailer_next()) {
     // Which is a no-op conversion
   } else {
     http2_convert_header_from_1_1_to_2(send_hdr);

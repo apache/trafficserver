@@ -194,6 +194,7 @@ public:
   void             set_local_rwnd(Http2WindowSize new_size);
   bool             trailing_header_is_possible() const;
   bool             has_received_header() const;
+  bool             is_send_trailer_next() const;
   void             set_trailing_header_is_possible();
   void             set_receive_headers(HTTPHdr &h2_headers);
   void             reset_receive_headers();
@@ -272,6 +273,10 @@ private:
   bool _received_header        = false;
   bool _expect_send_trailer    = false;
   bool _expect_receive_trailer = false;
+  /** The next header block to send is the trailer, since the response header went out before
+   * set_expect_send_trailer() was called.
+   */
+  bool _send_trailer_next = false;
   /** The length of the trailer that send_headers() wrote into _receive_buffer after the body. */
   int64_t _received_trailer_length = 0;
 
