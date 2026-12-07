@@ -151,7 +151,7 @@ message_handler(TSCont /* contp ATS_UNUSED */, TSEvent event, void *edata)
             TSError("[%s] Config reload failed.", PLUGIN_NAME);
           }
         } else {
-          TSError("[%s] Unexpected msg %*.s", PLUGIN_NAME, static_cast<int>(msg->data_size),
+          TSError("[%s] Unexpected msg %.*s", PLUGIN_NAME, static_cast<int>(msg->data_size),
                   reinterpret_cast<char *>(const_cast<void *>(msg->data)));
         }
       }
@@ -578,6 +578,9 @@ start_stek_updater()
   if (was_updater_started) {
     return;
   }
+  // A reload sets this to restart a running updater's loop. None is running yet, so a reload that got here would
+  // otherwise make the new updater install its initial key and then replace it at once.
+  stek_share_server.config_reloading = false;
   if (TSThread updater = TSThreadCreate(stek_updater, nullptr); updater != nullptr) {
     plugin_threads.store(updater);
     was_updater_started = true;
@@ -603,9 +606,9 @@ TSPluginInit(int argc, const char *argv[])
   // A plugin listed twice in the plugin config is loaded into the same image and its TSPluginInit() runs again. There is
   // only one raft launcher, updater and config, so a second run would take the launcher and raft state away from the
   // running server, leaving shutdown unable to stop it, and would add a second shutdown and message hook under a second
-  // lifecycle mutex. Only the first entry is used, even if it failed to start; a reload of its config can still start it.
-  // The check comes after TSPluginRegister() because the loader treats a plugin that never registers as fatal. Plugins
-  // load one at a time on the main thread, so this flag needs no lock.
+  // lifecycle mutex. Only the first entry is used, even if it failed to start; if it named a config, a reload of that
+  // config can still start it. The check comes after TSPluginRegister() because the loader treats a plugin that never
+  // registers as fatal. Plugins load one at a time on the main thread, so this flag needs no lock.
   static bool was_initialized = false;
   if (was_initialized) {
     TSError("[%s] Only the first plugin entry (config '%s') is used; ignoring the duplicate entry with config '%s'.", PLUGIN_NAME,
