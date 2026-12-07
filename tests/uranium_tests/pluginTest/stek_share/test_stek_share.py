@@ -155,6 +155,7 @@ def configure_ats(
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param index: Index used by this test step.
     :param plugin_conf_path: Plugin configuration path to pass instead of the generated stek_share_conf.yaml.
+        Requires pass_plugin_conf.
     :param pass_plugin_conf: Whether the plugin.config line passes a configuration path at all.
     """
 
@@ -585,7 +586,7 @@ def test_stek_share_reload_after_failed_start(ats_factory: ATSFactory, services:
     wait_for_cluster(_ats_nodes=[ats])
     logs = stop_and_check_one_updater(ats)
     assert most_in_one_log(logs, "Server ID:") == 1, "stek_share did not start raft exactly once"
-    # The updater writes its start line itself, so check its order against the reloads rather than its absence early on.
+    # The updater thread logs its own start line, so order it against the reload that started raft.
     traffic = ats.traffic_out.read_text(errors="replace")
     reloads = [match.start() for match in re.finditer(re.escape(STEK_SHARE__RELOADING), traffic)]
     assert len(reloads) == 2, f"expected two reloads in traffic.out, found {len(reloads)}"
@@ -702,8 +703,8 @@ def test_stek_share_reload_falls_back_to_old_config(ats_factory: ATSFactory, ser
     """A reload whose new config cannot start raft goes back to the running config.
 
     The new config names a raft port that another socket holds, so its raft
-    server cannot start. The plugin must restart raft with the config it was
-    running, log that config's endpoint, and keep its one updater.
+    server cannot start. The plugin must restart raft on the running config's
+    endpoint, log that endpoint, and keep its one updater.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
@@ -731,7 +732,32 @@ def test_stek_share_reload_falls_back_to_old_config(ats_factory: ATSFactory, ser
     wait_for_file_lines(ats.traffic_out, r"Using initial STEK", 2, timeout=30)
 
     logs = stop_and_check_one_updater(ats)
-    running = f"Server ID: 1, Endpoint: 127.0.0.1:{_cluster_ports[0]}"
+    # Each endpoint line ends at the port, so the newline keeps one port from matching another that it prefixes.
+    running = f"Server ID: 1, Endpoint: 127.0.0.1:{_cluster_ports[0]}\n"
     assert most_in_one_log(logs, running) == 2, "stek_share did not restart raft with the old config"
-    assert most_in_one_log(logs, f"127.0.0.1:{held_port}") == 0, "stek_share logged the failed config as running"
+    assert most_in_one_log(logs, f"Endpoint: 127.0.0.1:{held_port}\n") == 0, "stek_share logged the failed config as running"
     assert most_in_one_log(logs, retrying) == 1, "stek_share did not fall back to the old config exactly once"
+
+
+def test_stek_share_unexpected_msg_logged(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """A plugin message that is not a reload is logged with its text and does not reload.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+
+    _origin = configure_origin(services)
+    _cluster_ports = [services.allocate_port()]
+    ats = configure_ats(ats_factory, 0, _cluster_ports=_cluster_ports, _origin=_origin)
+    unexpected = "[stek_share] Unexpected msg bogus"
+    ats.allow_errors(re.escape(unexpected))
+
+    _origin.start()
+    ats.start()
+    wait_for_cluster(_ats_nodes=[ats])
+    result = ats.traffic_ctl("plugin", "msg", "stek_share", "bogus", timeout=20)
+    assert result.returncode == 0, result.output
+    wait_for_file_lines(ats.diags_log, re.escape(unexpected) + "$", 1, timeout=10)
+
+    logs = stop_and_check_one_updater(ats)
+    assert most_in_one_log(logs, STEK_SHARE__RELOADING) == 0, "a message that is not a reload reloaded stek_share"
