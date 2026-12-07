@@ -49,10 +49,10 @@ namespace
 DbgCtl dbg_ctl_ssl_verify{"ssl_verify"};
 DbgCtl dbg_ctl_ssl_origin_session_cache{"ssl.origin_session_cache"};
 
-bool             is_cert_for_origin(NetVConnection *netvc, X509 *cert, bool enforce_mode);
-bool             is_cert_for_reference_identity(X509 *cert, std::string_view identity, char **matched_name);
-bool             is_cert_for_hostname(X509 *cert, std::string_view hostname, char **matched_name);
-bool             is_cert_for_ip(X509 *cert, sockaddr const *addr, std::string_view addr_text, char **matched_name);
+bool is_cert_for_origin(NetVConnection *netvc, X509 *cert, bool enforce_mode);
+bool is_cert_for_reference_identity(X509 *cert, std::string_view identity, sockaddr const *destination, char **matched_name);
+bool is_cert_for_hostname(X509 *cert, std::string_view hostname, char **matched_name);
+bool is_cert_for_ip(X509 *cert, sockaddr const *addr, std::string_view addr_text, char **matched_name);
 std::string_view get_ip_san_bytes(sockaddr const *addr);
 
 #if TS_USE_RPK
@@ -330,18 +330,19 @@ is_cert_for_origin(NetVConnection *netvc, X509 *cert, bool enforce_mode)
   return verified;
 }
 
-// Matches identity, a transaction's name for the origin, as an IP-ID if it is an IP literal and as a DNS-ID otherwise.
-// IP literals are recognized as NetVCOptions::set_sni_servername() recognizes them, so a name never sent as SNI is the
-// one checked as an address.
+// Matches the identity a fresh handshake for a transaction would check: identity, the transaction's name for the
+// origin, as a DNS-ID if a connection would send it as SNI, and otherwise destination, the address the transaction
+// would connect to, since a connection sends no SNI for an IP literal and the handshake then checks the address.
 bool
-is_cert_for_reference_identity(X509 *cert, std::string_view identity, char **matched_name)
+is_cert_for_reference_identity(X509 *cert, std::string_view identity, sockaddr const *destination, char **matched_name)
 {
-  IpEndpoint addr;
-
-  if (ats_ip_pton(identity, &addr) == 0) {
-    return is_cert_for_ip(cert, &addr.sa, identity, matched_name);
+  if (!NetVCOptions::get_sendable_sni(identity).empty()) {
+    return is_cert_for_hostname(cert, identity, matched_name);
   }
-  return is_cert_for_hostname(cert, identity, matched_name);
+  char destination_text[INET6_ADDRSTRLEN];
+
+  ats_ip_ntop(destination, destination_text, INET6_ADDRSTRLEN);
+  return is_cert_for_ip(cert, destination, destination_text, matched_name);
 }
 
 // Matches hostname against a DNS SAN or the common name.
@@ -558,11 +559,8 @@ ssl_client_custom_verify_callback(SSL *ssl, uint8_t *out_alert)
 std::string_view
 next_hop_property_key(std::string_view sni, sockaddr const *remote_addr, char (&buffer)[INET6_ADDRSTRLEN])
 {
-  IpEndpoint ip;
-
-  // Matches NetVCOptions::set_sni_servername(), which drops an IP literal rather than send it.
-  if (!sni.empty() && ats_ip_pton(sni, &ip) != 0) {
-    return sni;
+  if (auto const sendable = NetVCOptions::get_sendable_sni(sni); !sendable.empty()) {
+    return sendable;
   }
   ats_ip_ntop(remote_addr, buffer, INET6_ADDRSTRLEN);
   return buffer;
@@ -647,7 +645,7 @@ origin_rpk_pin_matches([[maybe_unused]] NetVConnection *netvc, [[maybe_unused]] 
 }
 
 bool
-validate_server_certificate_hostname(NetVConnection *netvc, std::string_view hostname)
+validate_server_certificate_hostname(NetVConnection *netvc, std::string_view hostname, sockaddr const *destination)
 {
   if (netvc == nullptr || hostname.empty() || netvc->options.verifyServerPolicy == YamlSNIConfig::Policy::DISABLED) {
     return true;
@@ -675,7 +673,7 @@ validate_server_certificate_hostname(NetVConnection *netvc, std::string_view hos
 #endif
 
   if (cert != nullptr) {
-    verified = is_cert_for_reference_identity(cert, hostname, &matched_name);
+    verified = is_cert_for_reference_identity(cert, hostname, destination, &matched_name);
     X509_free(cert);
   }
 

@@ -56,3 +56,16 @@ TEST_CASE("ServerSessionPool treats a null session SNI as absent", "[session_poo
   CHECK(ServerSessionPool::sni_matches("", nullptr));
   CHECK_FALSE(ServerSessionPool::sni_matches("example.com", nullptr));
 }
+
+TEST_CASE("ServerSessionPool matches an IP-literal SNI with a session that sent none", "[session_pool]")
+{
+  // A new connection drops an IP literal rather than send it as SNI, so it would be established the
+  // same way as the session.
+  CHECK(ServerSessionPool::sni_matches("192.0.2.10", ""));
+  CHECK(ServerSessionPool::sni_matches("2001:db8::10", ""));
+}
+
+TEST_CASE("ServerSessionPool refuses an IP-literal SNI for a session that sent a name", "[session_pool]")
+{
+  CHECK_FALSE(ServerSessionPool::sni_matches("192.0.2.10", "example.com"));
+}
