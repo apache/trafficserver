@@ -113,10 +113,9 @@ Condition::initialize(Parser &p)
 
   if (p.consume_mod("OR")) {
     if (p.consume_mod("AND")) {
-      TSError("[%s] Can't have both AND and OR in mods", PLUGIN_NAME);
-    } else {
-      _mods |= CondModifiers::OR;
+      throw std::runtime_error("Can't have both AND and OR in mods");
     }
+    _mods |= CondModifiers::OR;
   } else if (p.consume_mod("AND")) {
     _mods |= CondModifiers::AND;
   }

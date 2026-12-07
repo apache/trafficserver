@@ -233,16 +233,16 @@ Parser::preprocess(std::vector<std::string> tokens)
     }
   } else if (tokens[0] == "else") {
     _clause = CondClause::ELSE;
-    return true;
+    return validate_mods();
   } else if (tokens[0] == "elif") {
     _clause = CondClause::ELIF;
-    return true;
+    return validate_mods();
   } else if (tokens[0] == "if") {
     _clause = CondClause::IF;
-    return true;
+    return validate_mods();
   } else if (tokens[0] == "endif") {
     _clause = CondClause::ENDIF;
-    return true;
+    return validate_mods();
   }
 
   // Is it a condition or operator?
