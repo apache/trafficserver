@@ -892,8 +892,8 @@ HttpSM::wait_for_full_body()
   p = tunnel.add_producer(_ua.get_entry()->vc, post_bytes, buf_start, &HttpSM::tunnel_handler_post_ua,
                           HttpTunnelType_t::BUFFER_READ, "ua post buffer");
   if (chunked) {
-    bool const drop_chunked_trailers = t_state.http_config_param->oride.http_drop_chunked_trailers == 1;
-    bool const parse_chunk_strictly  = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+    bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+    bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
     tunnel.set_producer_chunking_action(p, 0, TunnelChunkingAction_t::PASSTHRU_CHUNKED_CONTENT, drop_chunked_trailers,
                                         parse_chunk_strictly);
   }
@@ -3260,8 +3260,8 @@ HttpSM::tunnel_handler_cache_fill(int event, void *data)
   HttpTunnelProducer *p = tunnel.add_producer(server_entry->vc, nbytes, buf_start, &HttpSM::tunnel_handler_server,
                                               HttpTunnelType_t::HTTP_SERVER, "http server");
 
-  bool const drop_chunked_trailers = t_state.http_config_param->oride.http_drop_chunked_trailers == 1;
-  bool const parse_chunk_strictly  = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+  bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+  bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
   tunnel.set_producer_chunking_action(p, 0, action, drop_chunked_trailers, parse_chunk_strictly);
   tunnel.set_producer_chunking_size(p, t_state.txn_conf->http_chunking_size);
 
@@ -7033,8 +7033,8 @@ HttpSM::do_setup_client_request_body_tunnel(HttpVC_t to_vc_type)
 
   // The user agent and origin  may support chunked (HTTP/1.1) or not (HTTP/2)
   if (chunked) {
-    bool const drop_chunked_trailers = t_state.http_config_param->oride.http_drop_chunked_trailers == 1;
-    bool const parse_chunk_strictly  = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+    bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+    bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
     if (_ua.get_txn()->is_chunked_encoding_supported()) {
       if (server_txn->is_chunked_encoding_supported()) {
         tunnel.set_producer_chunking_action(p, 0, TunnelChunkingAction_t::PASSTHRU_CHUNKED_CONTENT, drop_chunked_trailers,
@@ -7475,8 +7475,8 @@ HttpSM::setup_cache_read_transfer()
   // this only applies to read-while-write cases where origin server sends a dynamically generated chunked content
   // w/o providing a Content-Length header
   if (t_state.client_info.receive_chunked_response) {
-    bool const drop_chunked_trailers = t_state.http_config_param->oride.http_drop_chunked_trailers == 1;
-    bool const parse_chunk_strictly  = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+    bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+    bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
     tunnel.set_producer_chunking_action(p, client_response_hdr_bytes, TunnelChunkingAction_t::CHUNK_CONTENT, drop_chunked_trailers,
                                         parse_chunk_strictly);
     tunnel.set_producer_chunking_size(p, t_state.txn_conf->http_chunking_size);
@@ -7801,7 +7801,7 @@ HttpSM::setup_server_transfer_to_transform()
 
   if (t_state.current.server->transfer_encoding == HttpTransact::TransferEncoding_t::CHUNKED) {
     client_response_hdr_bytes       = 0; // fixed by YTS Team, yamsat
-    bool const parse_chunk_strictly = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+    bool const parse_chunk_strictly = t_state.txn_conf->http_strict_chunk_parsing == 1;
     tunnel.set_producer_chunking_action(p, client_response_hdr_bytes, TunnelChunkingAction_t::DECHUNK_CONTENT,
                                         HttpTunnel::DROP_CHUNKED_TRAILERS, parse_chunk_strictly);
   }
@@ -7843,8 +7843,8 @@ HttpSM::setup_transfer_from_transform()
   this->setup_client_response_plugin_agents(p, client_response_hdr_bytes);
 
   if (t_state.client_info.receive_chunked_response) {
-    bool const drop_chunked_trailers = t_state.http_config_param->oride.http_drop_chunked_trailers == 1;
-    bool const parse_chunk_strictly  = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+    bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+    bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
     tunnel.set_producer_chunking_action(p, client_response_hdr_bytes, TunnelChunkingAction_t::CHUNK_CONTENT, drop_chunked_trailers,
                                         parse_chunk_strictly);
     tunnel.set_producer_chunking_size(p, t_state.txn_conf->http_chunking_size);
@@ -7913,8 +7913,8 @@ HttpSM::setup_server_transfer()
 
   this->setup_client_response_plugin_agents(p, client_response_hdr_bytes);
 
-  bool const drop_chunked_trailers = t_state.http_config_param->oride.http_drop_chunked_trailers == 1;
-  bool const parse_chunk_strictly  = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+  bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+  bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
   tunnel.set_producer_chunking_action(p, client_response_hdr_bytes, action, drop_chunked_trailers, parse_chunk_strictly);
   tunnel.set_producer_chunking_size(p, t_state.txn_conf->http_chunking_size);
   return p;
