@@ -3997,8 +3997,8 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
   // Don't fire yet if action == PREPARE_TO_WRITE and write_lock_state != READ_RETRY,
   // because we're about to attempt the write lock and may find content on retry.
   // In that case, the hook will fire later:
-  // - If READ_RETRY finds HIT: handle_cache_write_lock fires CACHE_LOOKUP_COMPLETE with HIT for
-  //   an object the cache SM read back, or HandleCacheOpenReadHitFreshness does after a new lookup
+  // - If READ_RETRY finds HIT: handle_cache_write_lock looks the object up again, and
+  //   HandleCacheOpenReadHitFreshness fires CACHE_LOOKUP_COMPLETE with the hit
   // - If READ_RETRY finds MISS: We come back here with write_lock_state == READ_RETRY
   // A deferred miss has no lock to wait for, but holds the hook until how_to_open_connection(), where
   // a miss that does not defer issues its lock, so that the hook runs after its write key is saved.
@@ -5471,7 +5471,8 @@ HttpTransact::handle_no_cache_operation_on_forward_server_response(State *s)
     TxnDbg(dbg_ctl_http_trans, "[hncoofsr] deferred cache write, response %s cacheable", cacheable ? "is" : "is not");
 
     if (cacheable) {
-      // how_to_open_connection() saved these, or cleared cache_open_write_deferred.
+      // A deferred miss reaches the origin only through how_to_open_connection(), which saved these
+      // or cleared cache_open_write_deferred.
       ink_assert(s->uncacheable_memo_write_url.valid() && s->uncacheable_memo_write_hash);
       s->cache_info.action           = CacheAction_t::PREPARE_TO_WRITE;
       s->cache_info.write_lock_state = CacheWriteLock_t::INIT;

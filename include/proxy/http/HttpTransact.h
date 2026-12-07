@@ -700,11 +700,11 @@ public:
     bool is_method_stats_incremented        = false;
     bool skip_ip_allow_yaml                 = false;
 
-    /// True while a miss is at the origin without the cache write lock; cleared once the
-    /// response headers decide whether to take it, or earlier if a next hop or a redirect drops
-    /// the write. If it is still set once the request passes
-    /// how_to_open_connection(), uncacheable_memo_write_url and uncacheable_memo_write_hash are set;
-    /// a save that finds no URL clears it instead.
+    /// True while a miss is at the origin without the cache write lock. Cleared once the response
+    /// headers decide whether to take it, when a next hop is set not to cache its response, or
+    /// when a followed redirect starts a leg that decides afresh. If it is still set once the
+    /// request passes how_to_open_connection(), uncacheable_memo_write_url and
+    /// uncacheable_memo_write_hash are set; a save that finds no URL clears it instead.
     bool cache_open_write_deferred = false;
 
     /// This leg's memo key, taken when its miss looked the URL up. Its answer is noted under this
