@@ -318,14 +318,17 @@ def test_regex_remap_crlf_blank_lines(ats_factory: ATSFactory, services: Service
 
 def test_regex_remap_trailing_comments(ats_factory: ATSFactory, services: ServiceFactory) -> None:
     """Trailing # comments after substitution or options do not break valid rules."""
-    _origin = configure_server(_services=services, _transactions=load_transactions(_services=services))
-    _dns = configure_dns(_services=services)
+    _origin = services.origin("origin", lookup_key="{PATH}")
+    _origin.add_response(
+        {"headers": "GET /rewritten HTTP/1.1\r\nHost: example.test\r\n\r\n"},
+        {"headers": "HTTP/1.1 200 OK\r\nX-Rewritten: yes\r\nContent-Length: 0\r\n\r\n"},
+    )
     ats = ats_factory.create("ats-trailing-comments", enable_cache=False)
     if not ats.plugin_exists("regex_remap.so"):
         pytest.skip("regex_remap.so is not installed")
     rules = (
         "^/with-opt$ http://example.test/with-opt @status=302 # ordinary comment\n"
-        f"^/no-opt$ http://127.0.0.1:{_origin.port}/no-opt # ordinary comment\n"
+        f"^/no-opt$ http://127.0.0.1:{_origin.port}/rewritten # ordinary comment\n"
     )
     ats.write_config_file("regex_remap_comments.conf", rules)
     ats.remap_config.add_line(
@@ -334,16 +337,34 @@ def test_regex_remap_trailing_comments(ats_factory: ATSFactory, services: Servic
     )
     _curl = Curl(ats_factory.run_directory)
     _origin.start()
-    _dns.start()
     ats.start()
     with_opt = _request("http://comments.example.com/with-opt", _ats=ats, _curl=_curl)
     assert "HTTP/1.1 302" in with_opt and "Location: http://example.test/with-opt" in with_opt
-    no_opt = _request("http://comments.example.com/no-opt", "smoke", _ats=ats, _curl=_curl)
-    assert "HTTP/1.1 200 OK" in no_opt and "uuid: smoke" in no_opt
+    no_opt = _request("http://comments.example.com/no-opt", _ats=ats, _curl=_curl)
+    assert "HTTP/1.1 200 OK" in no_opt and "X-Rewritten: yes" in no_opt
     diags = (ats.diags_log.read_text(errors="replace") if ats.diags_log.exists() else "") + (
         ats.traffic_out.read_text(errors="replace") if ats.traffic_out.exists() else ""
     )
     assert "Traffic Server is fully initialized" in diags
+
+
+def test_regex_remap_boolean_options(ats_factory: ATSFactory) -> None:
+    """Verify case matching and substitution with bare and explicit boolean options."""
+    ats = ats_factory.create("ats-boolean-options", enable_cache=False)
+    if not ats.plugin_exists("regex_remap.so"):
+        pytest.skip("regex_remap.so is not installed")
+    ats.write_config_file(
+        "flags.conf",
+        "^/case/(.*)$ http://result.test/sensitive/$1 @caseless=0 @lowercase_substitutions=0 @status=302\n"
+        "^/case/(.*)$ http://result.test/folded/$1 @caseless=1 @lowercase_substitutions @dns_timeout=-1 @status=302\n"
+        "^/bare/(.*)$ http://result.test/bare/$1 @caseless @lowercase_substitutions=1 @status=302\n",
+    )
+    ats.remap_config.add_line("map http://flags.test/ http://127.0.0.1/ @plugin=regex_remap.so @pparam=flags.conf")
+    curl = Curl(ats_factory.run_directory)
+    ats.start()
+    for path, expected in (("case/MiXeD", "sensitive/MiXeD"), ("CASE/MiXeD", "folded/mixed"), ("BARE/MiXeD", "bare/mixed")):
+        output = _request(f"http://flags.test/{path}", _ats=ats, _curl=curl)
+        assert "HTTP/1.1 302" in output and f"Location: http://result.test/{expected}" in output, output
 
 
 def test_regex_remap_bad_config(ats_factory: ATSFactory) -> None:
@@ -355,10 +376,14 @@ def test_regex_remap_bad_config(ats_factory: ATSFactory) -> None:
         ("missing-file", "@pparam=nonexistent.conf", r"failed to stat.*nonexistent\.conf"),
         ("missing-subst-comment", "@pparam=missing_subst_comment.conf", r"no substitution string found"),
         ("bad-regex", "@pparam=bad_regex.conf", r"Regex compile failed"),
-        ("bad-rule-option", "@pparam=bad_rule_option.conf", r"can't create a new regex remap rule"),
+        ("bad-rule-option", "@pparam=bad_rule_option.conf", r"bad_rule_option\.conf: line 2"),
         ("missing-at-prefix", "@pparam=missing_at_prefix.conf", r"Option missing '@' prefix: active_timeout=500"),
         ("missing-at-only-option", "@pparam=missing_at_only.conf", r"Option missing '@' prefix: status=302"),
         ("missing-option-val", "@pparam=missing_val.conf", r"can't create a new regex remap rule"),
+        ("bad-caseless", "@pparam=bad_case.conf", r"Invalid caseless value"),
+        ("empty-lowercase", "@pparam=empty_lower.conf", r"Invalid lowercase_substitutions value"),
+        ("negative-timeout", "@pparam=neg_timeout.conf", r"Invalid dns_timeout value '-2'"),
+        ("short-status", "@pparam=short_status.conf", r"Invalid status value '99'"),
         ("bad-status-number", "@pparam=bad_status.conf", r"Invalid status value '302oops'"),
         ("out-of-range-status", "@pparam=out_of_range_status.conf", r"Invalid status value '600'"),
         ("bad-timeout-number", "@pparam=bad_timeout.conf", r"Invalid active_timeout value 'abc'"),
@@ -377,11 +402,15 @@ def test_regex_remap_bad_config(ats_factory: ATSFactory) -> None:
         "invalid-option": ("rules.conf", "^/ http://127.0.0.1/\n"),
         "prefixed-option": ("rules.conf", "^/ http://127.0.0.1/\n"),
         "missing-subst-comment": ("missing_subst_comment.conf", "^/old # ordinary comment\n"),
-        "bad-regex": ("bad_regex.conf", "[invalid(regex http://127.0.0.1/\n"),
-        "bad-rule-option": ("bad_rule_option.conf", "^/ http://127.0.0.1/ @bogus=1\n"),
+        "bad-regex": ("bad_regex.conf", "[invalid(regex http://127.0.0.1/\n^/valid http://127.0.0.1/\n"),
+        "bad-rule-option": ("bad_rule_option.conf", "# comment\n^/ http://127.0.0.1/ @bogus=1\n"),
         "missing-at-prefix": ("missing_at_prefix.conf", "^/ http://127.0.0.1/ @status=302 active_timeout=500\n"),
         "missing-at-only-option": ("missing_at_only.conf", "^/ http://127.0.0.1/ status=302\n"),
         "missing-option-val": ("missing_val.conf", "^/ http://127.0.0.1/ @status @active_timeout=302\n"),
+        "bad-caseless": ("bad_case.conf", "^/ http://127.0.0.1/ @caseless=garbage\n"),
+        "empty-lowercase": ("empty_lower.conf", "^/ http://127.0.0.1/ @lowercase_substitutions=\n"),
+        "negative-timeout": ("neg_timeout.conf", "^/ http://127.0.0.1/ @dns_timeout=-2\n"),
+        "short-status": ("short_status.conf", "^/ http://127.0.0.1/ @status=99\n"),
         "bad-status-number": ("bad_status.conf", "^/ http://127.0.0.1/ @status=302oops\n"),
         "out-of-range-status": ("out_of_range_status.conf", "^/ http://127.0.0.1/ @status=600\n"),
         "bad-timeout-number": ("bad_timeout.conf", "^/ http://127.0.0.1/ @active_timeout=abc\n"),

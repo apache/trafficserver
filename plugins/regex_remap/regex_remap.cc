@@ -250,7 +250,7 @@ private:
   char *_subst                   = nullptr;
   int   _subst_len               = 0;
   int   _num_subs                = -1;
-  int   _options                 = 0;
+  bool  _caseless                = false;
   bool  _lowercase_substitutions = false;
 
   Regex        _rex;
@@ -344,11 +344,17 @@ RemapRegex::initialize(const std::string &reg, const std::string &sub, const std
       opt_name = token;
     }
 
-    // These take an option 0|1 value, without value it implies 1
-    if (opt_name == "caseless") {
-      _options |= RE_CASE_INSENSITIVE;
-    } else if (opt_name == "lowercase_substitutions") {
-      _lowercase_substitutions = true;
+    if (opt_name == "caseless" || opt_name == "lowercase_substitutions") {
+      if (eq_pos != std::string::npos && opt_val != "0" && opt_val != "1") {
+        TSError("[%s] Invalid %s value '%s' (expected 0 or 1)", PLUGIN_NAME, opt_name.c_str(), opt_val.c_str());
+        return false;
+      }
+      bool const enabled = opt_val != "0";
+      if (opt_name == "caseless") {
+        _caseless = enabled;
+      } else {
+        _lowercase_substitutions = enabled;
+      }
     } else if (opt_name == "strategy") {
       _has_strategy  = true;
       _strategy_name = std::move(opt_val);
@@ -358,7 +364,8 @@ RemapRegex::initialize(const std::string &reg, const std::string &sub, const std
       return false;
     } else if (opt_name == "status") {
       int status = 0;
-      if (!parse_int(opt_val, status) || status < TS_HTTP_STATUS_NONE || status > TS_HTTP_STATUS_NETWORK_AUTHENTICATION_REQUIRED) {
+      if (!parse_int(opt_val, status) || (status != TS_HTTP_STATUS_NONE && status < TS_HTTP_STATUS_CONTINUE) ||
+          status > TS_HTTP_STATUS_NETWORK_AUTHENTICATION_REQUIRED) {
         TSError("[%s] Invalid status value '%s'", PLUGIN_NAME, opt_val.c_str());
         return false;
       }
@@ -368,7 +375,7 @@ RemapRegex::initialize(const std::string &reg, const std::string &sub, const std
                               (opt_name == "connect_timeout")     ? &_connect_timeout :
                               (opt_name == "dns_timeout")         ? &_dns_timeout :
                                                                     nullptr) {
-      if (!parse_int(opt_val, *timeout)) {
+      if (!parse_int(opt_val, *timeout) || *timeout < -1) {
         TSError("[%s] Invalid %s value '%s'", PLUGIN_NAME, opt_name.c_str(), opt_val.c_str());
         return false;
       }
@@ -431,7 +438,7 @@ RemapRegex::compile(std::string &error, int &erroffset)
   error     = "unknown error";
   erroffset = -1;
 
-  bool const restat = _rex.compile(_rex_string, error, erroffset, _options);
+  bool const restat = _rex.compile(_rex_string, error, erroffset, _caseless ? static_cast<uint32_t>(RE_CASE_INSENSITIVE) : 0);
   if (!restat) {
     TSError("[%s] Error compiling : %s", PLUGIN_NAME, _rex_string);
     return -1;
@@ -748,7 +755,7 @@ compile_rule_set(std::string const &filename, std::string const &source)
     auto cur = std::make_unique<RemapRegex>();
 
     if (!cur->initialize(regex, subst, options)) {
-      TSError("[%s] can't create a new regex remap rule", PLUGIN_NAME);
+      TSError("[%s] can't create a new regex remap rule in %s: line %d", PLUGIN_NAME, filename.c_str(), lineno);
       return nullptr;
     }
 

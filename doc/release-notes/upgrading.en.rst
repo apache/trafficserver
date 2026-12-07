@@ -438,7 +438,9 @@ its output has more metrics than before, in each format.
   patterns, regex compilation failures, or unknown/malformed ``@`` rule options)
   now fail instance initialization (``TS_ERROR``) instead of logging an error and
   skipping invalid lines, causing :file:`remap.config` load or reload to fail.
-  Validate existing rules before upgrading.
+  Check explicit values on ``@caseless`` and ``@lowercase_substitutions``:
+  ``=0`` now disables the flag, ``=1`` enables it, and other explicit values
+  are rejected. Timeouts below ``-1`` are also rejected.
 
 ClientHello Extension Types
 ---------------------------
