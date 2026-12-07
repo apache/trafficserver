@@ -316,6 +316,36 @@ def test_regex_remap_crlf_blank_lines(ats_factory: ATSFactory, services: Service
     assert "Traffic Server is fully initialized" in diags
 
 
+def test_regex_remap_trailing_comments(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Trailing # comments after substitution or options do not break valid rules."""
+    _origin = configure_server(_services=services, _transactions=load_transactions(_services=services))
+    _dns = configure_dns(_services=services)
+    ats = ats_factory.create("ats-trailing-comments", enable_cache=False)
+    if not ats.plugin_exists("regex_remap.so"):
+        pytest.skip("regex_remap.so is not installed")
+    rules = (
+        "^/with-opt$ http://example.test/with-opt @status=302 # ordinary comment\n"
+        f"^/no-opt$ http://127.0.0.1:{_origin.port}/no-opt # ordinary comment\n"
+    )
+    ats.write_config_file("regex_remap_comments.conf", rules)
+    ats.remap_config.add_line(
+        f"map http://comments.example.com/ http://127.0.0.1:{_origin.port}/ "
+        "@plugin=regex_remap.so @pparam=regex_remap_comments.conf"
+    )
+    _curl = Curl(ats_factory.run_directory)
+    _origin.start()
+    _dns.start()
+    ats.start()
+    with_opt = _request("http://comments.example.com/with-opt", _ats=ats, _curl=_curl)
+    assert "HTTP/1.1 302" in with_opt and "Location: http://example.test/with-opt" in with_opt
+    no_opt = _request("http://comments.example.com/no-opt", "smoke", _ats=ats, _curl=_curl)
+    assert "HTTP/1.1 200 OK" in no_opt and "uuid: smoke" in no_opt
+    diags = (ats.diags_log.read_text(errors="replace") if ats.diags_log.exists() else "") + (
+        ats.traffic_out.read_text(errors="replace") if ats.traffic_out.exists() else ""
+    )
+    assert "Traffic Server is fully initialized" in diags
+
+
 def test_regex_remap_bad_config(ats_factory: ATSFactory) -> None:
     """Invalid regex_remap configurations fail instance initialization."""
     cases = (
@@ -323,6 +353,7 @@ def test_regex_remap_bad_config(ats_factory: ATSFactory) -> None:
         ("invalid-option", "@pparam=rules.conf @pparam=invalid_opt", r"invalid option 'invalid_opt'"),
         ("prefixed-option", "@pparam=rules.conf @pparam=no-query-string-typo", r"invalid option 'no-query-string-typo'"),
         ("missing-file", "@pparam=nonexistent.conf", r"failed to stat.*nonexistent\.conf"),
+        ("missing-subst-comment", "@pparam=missing_subst_comment.conf", r"no substitution string found"),
         ("bad-regex", "@pparam=bad_regex.conf", r"Regex compile failed"),
         ("bad-rule-option", "@pparam=bad_rule_option.conf", r"can't create a new regex remap rule"),
         ("missing-at-prefix", "@pparam=missing_at_prefix.conf", r"Option missing '@' prefix: active_timeout=500"),
@@ -345,6 +376,7 @@ def test_regex_remap_bad_config(ats_factory: ATSFactory) -> None:
     config_files = {
         "invalid-option": ("rules.conf", "^/ http://127.0.0.1/\n"),
         "prefixed-option": ("rules.conf", "^/ http://127.0.0.1/\n"),
+        "missing-subst-comment": ("missing_subst_comment.conf", "^/old # ordinary comment\n"),
         "bad-regex": ("bad_regex.conf", "[invalid(regex http://127.0.0.1/\n"),
         "bad-rule-option": ("bad_rule_option.conf", "^/ http://127.0.0.1/ @bogus=1\n"),
         "missing-at-prefix": ("missing_at_prefix.conf", "^/ http://127.0.0.1/ @status=302 active_timeout=500\n"),

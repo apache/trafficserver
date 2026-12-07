@@ -718,15 +718,15 @@ compile_rule_set(std::string const &filename, std::string const &source)
     pos2 = line.find_first_of(" \t\r\n", pos1);
     if (pos2 != std::string::npos) {
       regex = line.substr(pos1, pos2 - pos1);
-      pos1  = line.find_first_not_of(" \t\r\n#", pos2);
-      if (pos1 != std::string::npos) {
+      pos1  = line.find_first_not_of(" \t\r\n", pos2);
+      if (pos1 != std::string::npos && line[pos1] != '#') {
         pos2 = line.find_first_of(" \t\r\n", pos1);
         if (pos2 == std::string::npos) {
           pos2 = line.length();
         }
         subst = line.substr(pos1, pos2 - pos1);
-        pos1  = line.find_first_not_of(" \t\r\n#", pos2);
-        if (pos1 != std::string::npos) {
+        pos1  = line.find_first_not_of(" \t\r\n", pos2);
+        if (pos1 != std::string::npos && line[pos1] != '#') {
           pos2 = line.find_first_of("\r\n#", pos1);
           if (pos2 == std::string::npos) {
             pos2 = line.length();
