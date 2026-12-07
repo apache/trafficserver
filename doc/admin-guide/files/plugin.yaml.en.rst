@@ -263,9 +263,9 @@ from a previous run are removed automatically at startup.
 ``traffic_server -C verify_config`` writes these files to the configuration
 directory too, so a plugin that resolves a relative path from the directory of
 its configuration file finds the same files as at startup. The check gives each
-file a unique name (e.g. ``.header_rewrite_inline_1.check.Ab12Cd.conf``), so it
-does not change the files that a running |TS| and its plugins use, and removes
-them once plugin loading is done. A plugin that stops the check with a fatal
+file a unique name (e.g. ``<config_dir>/.header_rewrite_inline_1.check.Ab12Cd.conf``),
+so it does not change the files that a running |TS| and its plugins use, and
+removes them once plugin loading is done. A plugin that stops the check with a fatal
 error leaves them behind, and the next startup removes them.
 
 This works equally well for plugins that read YAML configuration files.

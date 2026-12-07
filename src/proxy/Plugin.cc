@@ -730,8 +730,8 @@ namespace
 /// and in a config check. Startup names each file .<stem>_inline_<n>.conf. A
 /// check gives each one a unique name and removes it with this object, so it
 /// does not replace the files a running traffic_server's plugins were started
-/// with: a plugin that rereads its file on a configuration reload would then
-/// pick up text that was only meant to be checked. A check that a plugin ends
+/// with: a plugin that rereads its file on a configuration reload would
+/// otherwise pick up text that was only meant to be checked. A check that a plugin ends
 /// with Fatal() leaves its files behind, and the next startup removes them.
 class InlineConfigFiles
 {
