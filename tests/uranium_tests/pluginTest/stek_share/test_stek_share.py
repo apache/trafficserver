@@ -337,9 +337,9 @@ def send_sigterm_to_event_thread(pid: int) -> None:
     """Deliver SIGTERM to one of Traffic Server's event threads.
 
     A process-directed signal usually lands on the main thread, which is blocked
-    opening the plugin configuration FIFO. ATS installs its handler without
-    SA_RESTART, so that open would fail with EINTR. An event thread takes the
-    signal just as well and leaves the open alone.
+    opening or reading the plugin configuration FIFO. ATS installs its handler
+    without SA_RESTART, so that open or read would fail with EINTR. An event
+    thread takes the signal just as well and leaves the main thread alone.
 
     :param pid: Traffic Server process id.
     """
@@ -461,7 +461,7 @@ def test_stek_share_loaded_twice(ats_factory: ATSFactory, services: ServiceFacto
     conf_path = ats.config_directory / "stek_share_conf.yaml"
     duplicate_conf_path = ats.config_directory / "stek_share_duplicate_conf.yaml"
     ats.plugin_config.add_line(f"stek_share.so {duplicate_conf_path}")
-    ignored = f"Already loaded with config '{conf_path}'; ignoring the duplicate plugin entry with config '{duplicate_conf_path}'."
+    ignored = f"Only the first plugin entry (config '{conf_path}') is used; ignoring the duplicate entry with config '{duplicate_conf_path}'."
     ats.allow_errors(re.escape(ignored))
 
     def read_logs() -> list[str]:
