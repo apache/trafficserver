@@ -701,7 +701,8 @@ public:
     bool skip_ip_allow_yaml                 = false;
 
     /// True while a miss is at the origin without the cache write lock; cleared once the
-    /// response headers decide whether to take it. If it is still set once the request passes
+    /// response headers decide whether to take it, or earlier if a next hop or a redirect drops
+    /// the write. If it is still set once the request passes
     /// how_to_open_connection(), uncacheable_memo_write_url and uncacheable_memo_write_hash are set;
     /// a save that finds no URL clears it instead.
     bool cache_open_write_deferred = false;
@@ -755,7 +756,10 @@ public:
 
     /// Set when CACHE_LOOKUP_COMPLETE hook is deferred for action 5/6.
     /// The hook will fire later with the final result once we know if
-    /// stale content will be served or if we're going to origin.
+    /// stale content will be served or if we're going to origin. A miss
+    /// that waits for its write lock or defers it, and ends before the
+    /// origin (only-if-cached, parent down, failed origin DNS lookup),
+    /// never fires it.
     bool cache_lookup_complete_deferred = false;
 
     MgmtByte cache_open_write_fail_action = 0;

@@ -3704,9 +3704,9 @@ HttpTransact::start_uncacheable_memo_leg(State *s)
   s->uncacheable_memo_leg_key.reset();
   s->uncacheable_memo_write_url.destroy();
   s->uncacheable_memo_write_hash.reset();
-  // HttpSM::do_cache_prepare_action() clears this as it opens the late lock, so it is clear here
-  // today. It is cleared with the URL and hash above anyway, since a set flag with no saved URL
-  // fails the release assert there.
+  // HttpSM::do_cache_prepare_action() clears this as it opens the late lock, so it is already clear
+  // here. It is cleared with the URL and hash above anyway: a set flag with no saved URL fails the
+  // release assert there.
   s->uncacheable_memo_late_lock = false;
 }
 
@@ -3996,7 +3996,8 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
   // Don't fire yet if action == PREPARE_TO_WRITE and write_lock_state != READ_RETRY,
   // because we're about to attempt the write lock and may find content on retry.
   // In that case, the hook will fire later:
-  // - If READ_RETRY finds HIT: handle_cache_write_lock fires CACHE_LOOKUP_COMPLETE with HIT
+  // - If READ_RETRY finds HIT: handle_cache_write_lock fires CACHE_LOOKUP_COMPLETE with HIT for
+  //   an object the cache SM read back, or HandleCacheOpenReadHitFreshness does after a new lookup
   // - If READ_RETRY finds MISS: We come back here with write_lock_state == READ_RETRY
   // A deferred miss has no lock to wait for, but holds the hook until how_to_open_connection(), where
   // a miss that does not defer issues its lock, so that the hook runs after its write key is saved.
