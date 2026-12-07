@@ -121,7 +121,7 @@ public:
 
 // Keeps global-plugin contexts reachable for the process lifetime; mutated single-threaded at startup.
 // Heap-allocated and never destroyed: a static vector is destroyed before LeakSanitizer's exit check,
-// and a global plugin whose init creates no continuation would then have its context reported as leaked.
+// and a global plugin with no live continuation at exit would then have its context reported as leaked.
 std::vector<GlobalPluginContext *> &g_global_plugin_contexts = *new std::vector<GlobalPluginContext *>;
 } // namespace
 
