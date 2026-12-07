@@ -650,7 +650,11 @@ ConnectionTracker::Group::release()
         // lock.
         return;
       }
-      table._table.erase(_key);
+      // A transaction that reserved on this group after the decrement can release it, and a new group
+      // can replace it. Erase only this group.
+      if (auto spot = table._table.find(_key); spot != table._table.end() && spot->second.get() == this) {
+        table._table.erase(spot);
+      }
     }
   } else {
     // A bit dubious, as there's no guarantee it's still negative, but even that would be interesting to know.
