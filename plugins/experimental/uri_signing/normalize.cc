@@ -158,8 +158,8 @@ percent_decode(const char *uri, int uri_ct, char *decoded_uri, bool lower)
           goto decode_failure;
         }
       }
-      int  hexVal = 0;
-      char decodeChar;
+      unsigned int hexVal = 0;
+      char         decodeChar;
       sscanf(encodedVal, "%2x", &hexVal);
       decodeChar = static_cast<char>(hexVal);
       /* If encoded value is a reserved char, leave encoded*/
