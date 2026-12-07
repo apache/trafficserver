@@ -322,6 +322,59 @@ def test_port_probe_retries_only_occupied_ports(tmp_path: Path, monkeypatch: pyt
         assert len(attempted) == 1
 
 
+class FakeProbe:
+    """Stand in for a port probe socket, so a synthetic probe test runs the same on a host without IPv6.
+
+    On such a host socket(AF_INET6) fails before a bind replacement can run,
+    so these tests replace socket construction as well as bind.
+    """
+
+    def __init__(self, bind: Callable[["FakeProbe", tuple[str, int]], None], family: int, socket_type: int) -> None:
+        """Remember the probe's family and type, and how to bind it.
+
+        :param bind: Called with the probe and the address on each bind.
+        :param family: Address family the allocator asked for.
+        :param socket_type: Socket kind the allocator asked for.
+        """
+
+        self.family = family
+        self.type = socket_type
+        self._bind = bind
+
+    def __enter__(self) -> "FakeProbe":
+        return self
+
+    def __exit__(self, *_exc_info: object) -> None:
+        pass
+
+    def bind(self, address: tuple[str, int]) -> None:
+        """Hand the bind to the test's replacement; nothing is bound.
+
+        :param address: Requested loopback address and port.
+        """
+
+        self._bind(self, address)
+
+
+def fake_probe_sockets(monkeypatch: pytest.MonkeyPatch, bind: Callable[[FakeProbe, tuple[str, int]], None]) -> None:
+    """Make every socket.socket() call return a FakeProbe that binds through @a bind.
+
+    :param monkeypatch: Replace socket construction for the rest of the test.
+    :param bind: Called with the probe and the address on each bind.
+    """
+
+    def create(family: int = socket.AF_INET, socket_type: int = socket.SOCK_STREAM, *_args: Any) -> FakeProbe:
+        """Build a fake probe instead of a real socket.
+
+        :param family: Address family.
+        :param socket_type: Socket kind.
+        """
+
+        return FakeProbe(bind, family, socket_type)
+
+    monkeypatch.setattr(socket, "socket", create)
+
+
 @pytest.mark.parametrize(
     "busy_type, expected",
     [
@@ -367,10 +420,10 @@ def test_port_counter_probes_every_requested_socket_type(
     runtime = make_runtime(tmp_path)
     attempted = []
 
-    def bind(probe: socket.socket, address: tuple[str, int]) -> None:
+    def bind(probe: FakeProbe, address: tuple[str, int]) -> None:
         """Report 10001 as already in use on the busy type.
 
-        :param probe: Unbound socket under test.
+        :param probe: Fake probe under test.
         :param address: Requested loopback address and port.
         """
 
@@ -378,7 +431,7 @@ def test_port_counter_probes_every_requested_socket_type(
         if probe.type == busy_type and address[1] == 10001:
             raise OSError(errno.EADDRINUSE, os.strerror(errno.EADDRINUSE))
 
-    monkeypatch.setattr(socket.socket, "bind", bind)
+    fake_probe_sockets(monkeypatch, bind)
     assert runtime.allocate_port(socket.SOCK_DGRAM, socket.SOCK_STREAM) == 10002
     assert attempted == expected
 
@@ -393,10 +446,10 @@ def test_port_probe_reports_an_error_on_the_second_socket_type(tmp_path: Path, m
     runtime = make_runtime(tmp_path)
     attempted = []
 
-    def bind(probe: socket.socket, address: tuple[str, int]) -> None:
+    def bind(probe: FakeProbe, address: tuple[str, int]) -> None:
         """Refuse every TCP bind with an error that does not mean the port is in use.
 
-        :param probe: Unbound socket under test.
+        :param probe: Fake probe under test.
         :param address: Requested loopback address and port.
         """
 
@@ -404,7 +457,7 @@ def test_port_probe_reports_an_error_on_the_second_socket_type(tmp_path: Path, m
         if probe.type == socket.SOCK_STREAM:
             raise OSError(errno.EACCES, os.strerror(errno.EACCES))
 
-    monkeypatch.setattr(socket.socket, "bind", bind)
+    fake_probe_sockets(monkeypatch, bind)
     with pytest.raises(RuntimeConfigError, match="TCP port probe for 127.0.0.1:10001 failed"):
         runtime.allocate_port(socket.SOCK_DGRAM, socket.SOCK_STREAM)
     assert attempted == [
@@ -423,21 +476,21 @@ def test_port_counter_probes_tcp_by_default(tmp_path: Path, monkeypatch: pytest.
 
     runtime = make_runtime(tmp_path)
     attempted = []
-    monkeypatch.setattr(socket.socket, "bind", lambda probe, address: attempted.append((probe.family, probe.type, address[1])))
+    fake_probe_sockets(monkeypatch, lambda probe, address: attempted.append((probe.family, probe.type, address[1])))
     assert runtime.allocate_port() == 10001
     assert attempted == [(socket.AF_INET, socket.SOCK_STREAM, 10001), (socket.AF_INET6, socket.SOCK_STREAM, 10001)]
 
 
-def refuse_ipv6_binds(error_number: int) -> Callable[[socket.socket, tuple[str, int]], None]:
+def refuse_ipv6_binds(error_number: int) -> Callable[[FakeProbe, tuple[str, int]], None]:
     """Return a bind replacement that binds nothing and fails every IPv6 bind with @a error_number.
 
     :param error_number: Operating-system error raised by each IPv6 bind.
     """
 
-    def bind(probe: socket.socket, address: tuple[str, int]) -> None:
+    def bind(probe: FakeProbe, address: tuple[str, int]) -> None:
         """Bind nothing, and refuse IPv6.
 
-        :param probe: Unbound socket under test.
+        :param probe: Fake probe under test.
         :param address: Requested loopback address and port.
         """
 
@@ -459,7 +512,7 @@ def test_port_probe_treats_a_host_without_ipv6_loopback_as_free(
     """
 
     runtime = make_runtime(tmp_path)
-    monkeypatch.setattr(socket.socket, "bind", refuse_ipv6_binds(error_number))
+    fake_probe_sockets(monkeypatch, refuse_ipv6_binds(error_number))
     assert runtime.allocate_port(*MICRODNS_SOCKET_TYPES) == 10001
 
 
@@ -467,13 +520,13 @@ def test_port_probe_treats_a_host_that_cannot_create_ipv6_sockets_as_free(tmp_pa
     """Allocate on a host booted without IPv6, where socket(AF_INET6) itself fails.
 
     :param tmp_path: Isolated session root.
-    :param monkeypatch: Refuse to create IPv6 sockets and bind nothing on IPv4.
+    :param monkeypatch: Refuse to create IPv6 sockets and fake the IPv4 ones.
     """
 
     runtime = make_runtime(tmp_path)
-    real_socket = socket.socket
+    attempted = []
 
-    def create(family: int = socket.AF_INET, socket_type: int = socket.SOCK_STREAM, *args: Any) -> socket.socket:
+    def create(family: int = socket.AF_INET, socket_type: int = socket.SOCK_STREAM, *_args: Any) -> FakeProbe:
         """Fail IPv6 sockets with EAFNOSUPPORT, as a kernel without IPv6 does.
 
         :param family: Address family.
@@ -482,11 +535,11 @@ def test_port_probe_treats_a_host_that_cannot_create_ipv6_sockets_as_free(tmp_pa
 
         if family == socket.AF_INET6:
             raise OSError(errno.EAFNOSUPPORT, os.strerror(errno.EAFNOSUPPORT))
-        return real_socket(family, socket_type, *args)
+        return FakeProbe(lambda probe, address: attempted.append((probe.family, probe.type, address[1])), family, socket_type)
 
-    monkeypatch.setattr(real_socket, "bind", lambda *_args: None)
     monkeypatch.setattr(socket, "socket", create)
     assert runtime.allocate_port(*MICRODNS_SOCKET_TYPES) == 10001
+    assert attempted == [(socket.AF_INET, socket.SOCK_DGRAM, 10001), (socket.AF_INET, socket.SOCK_STREAM, 10001)]
 
 
 def test_port_probe_reports_other_ipv6_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -497,7 +550,7 @@ def test_port_probe_reports_other_ipv6_errors(tmp_path: Path, monkeypatch: pytes
     """
 
     runtime = make_runtime(tmp_path)
-    monkeypatch.setattr(socket.socket, "bind", refuse_ipv6_binds(errno.EACCES))
+    fake_probe_sockets(monkeypatch, refuse_ipv6_binds(errno.EACCES))
     with pytest.raises(RuntimeConfigError, match=r"UDP port probe for \[::1\]:10001 failed"):
         runtime.allocate_port(*MICRODNS_SOCKET_TYPES)
 
@@ -1235,13 +1288,13 @@ def busy_on(socket_type: int, port: int) -> Any:
 
     :param socket_type: Socket type the replacement refuses the port for.
     :param port: Port the replacement refuses.
-    :return: A replacement for socket.socket.bind.
+    :return: A bind for fake_probe_sockets().
     """
 
-    def bind(probe: socket.socket, address: tuple[str, int]) -> None:
+    def bind(probe: FakeProbe, address: tuple[str, int]) -> None:
         """Refuse the given port for the given socket type without binding anything.
 
-        :param probe: Unbound socket under test.
+        :param probe: Fake probe under test.
         :param address: Requested loopback address and port.
         """
 
@@ -1269,7 +1322,7 @@ def test_replay_dns_skips_a_port_that_is_busy_on_either_protocol(
     replay = make_replay(tmp_path, {"dns": {}, "server": {}, "client": {}, "ats": {}})
     # The replay reserves its own ports when it is built, so start from wherever that left the counter.
     busy = int((tmp_path / ".port-counter").read_text()) + 1
-    monkeypatch.setattr(socket.socket, "bind", busy_on(busy_type, busy))
+    fake_probe_sockets(monkeypatch, busy_on(busy_type, busy))
     dns = replay._start_dns()
     assert dns is not None
     assert replay.dns_port == dns.port == busy + 1
@@ -1290,7 +1343,7 @@ def test_factory_dns_skips_a_port_that_is_busy_on_either_protocol(
     test_path = tmp_path / "test_example.py"
     test_path.touch()
     factory = ServiceFactory(ProceduralContext.create(runtime, "native", test_path))
-    monkeypatch.setattr(socket.socket, "bind", busy_on(busy_type, 10001))
+    fake_probe_sockets(monkeypatch, busy_on(busy_type, 10001))
     assert factory.dns("dns").port == 10002
     assert (tmp_path / ".port-counter").read_text() == "10002"
 
@@ -1306,7 +1359,7 @@ def test_factory_allocate_port_passes_the_socket_types_through(tmp_path: Path, m
     test_path = tmp_path / "test_example.py"
     test_path.touch()
     factory = ServiceFactory(ProceduralContext.create(runtime, "native", test_path))
-    monkeypatch.setattr(socket.socket, "bind", busy_on(socket.SOCK_DGRAM, 10001))
+    fake_probe_sockets(monkeypatch, busy_on(socket.SOCK_DGRAM, 10001))
     assert factory.allocate_port(socket.SOCK_STREAM, socket.SOCK_DGRAM) == 10002
 
 
