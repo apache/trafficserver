@@ -1117,8 +1117,8 @@ ats_ip6_set(IpEndpoint     *dst,     ///< Destination storage.
   return ats_ip6_set(&dst->sin6, addr, port);
 }
 
-/// Set @a dst to the unix path @a path, copying at most TS_UNIX_SIZE bytes. This adds no terminator, so a caller whose
-/// @a path may fill sun_path must terminate it.
+/// Set @a dst to the unix path @a path, copying min(@a len, TS_UNIX_SIZE) bytes. This adds no terminator, so sun_path is
+/// nul terminated only if the copied bytes include one; otherwise the caller must terminate it.
 inline sockaddr *
 ats_unix_set(IpEndpoint *dst, const char *path, int len)
 {
@@ -1172,7 +1172,8 @@ using ip_port_text_buffer = char[INET6_ADDRPORTSTRLEN];
     For an IP address, a buffer of size INET6_ADDRPORTSTRLEN suffices, including a terminating nul.
     The address is formatted through ats_ip_ntop into an internal buffer of INET6_ADDRPORTSTRLEN bytes, so an AF_UNIX
     path must be shorter than INET6_ADDRPORTSTRLEN or the formatting reads past that buffer. An AF_UNIX address is
-    written with port 0. Output that does not fit in @a size is cut short, still nul terminated, and @a dst is returned.
+    written with port 0. Output that does not fit in @a size is cut short, nul terminated if @a size is nonzero, and @a dst is
+   returned.
  */
 const char *ats_ip_nptop(const sockaddr *addr, ///< Address.
                          char           *dst,  ///< Output buffer.
@@ -1183,7 +1184,8 @@ const char *ats_ip_nptop(const sockaddr *addr, ///< Address.
     For an IP address, a buffer of size INET6_ADDRPORTSTRLEN suffices, including a terminating nul.
     The address is formatted through ats_ip_ntop into an internal buffer of INET6_ADDRPORTSTRLEN bytes, so an AF_UNIX
     path must be shorter than INET6_ADDRPORTSTRLEN or the formatting reads past that buffer. An AF_UNIX address is
-    written with port 0. Output that does not fit in @a size is cut short, still nul terminated, and @a dst is returned.
+    written with port 0. Output that does not fit in @a size is cut short, nul terminated if @a size is nonzero, and @a dst is
+   returned.
  */
 inline const char *
 ats_ip_nptop(IpEndpoint const *addr, ///< Address.
