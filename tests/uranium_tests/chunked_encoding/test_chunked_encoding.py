@@ -30,6 +30,7 @@ from tools.uranium.services import (
     ServiceFactory,
     VerifierServer,
     assert_matches_gold,
+    wait_for_file_lines,
 )
 
 TEST_DIRECTORY = Path(__file__).parent
@@ -129,21 +130,26 @@ def chunked_encoding_curl_request(*arguments: str, gold: str, _ats: ATS, _curl: 
     assert_matches_gold(result.stderr, TEST_DIRECTORY / "gold" / gold)
 
 
-def chunked_trailers_run_case(*, drop_trailers: bool, _ats_factory: ATSFactory, _services: ServiceFactory) -> None:
+def chunked_trailers_run_case(*, policy: str, _ats_factory: ATSFactory, _services: ServiceFactory) -> None:
     """Run one trailer policy through Proxy Verifier.
 
     :param _ats_factory: Test-local ats factory configured by the test.
     :param _services: Test-local services configured by the test.
-    :param drop_trailers: Drop trailers used by this test step.
+    :param policy: ``drop`` keeps the default of dropping trailers, ``proxy``
+        disables dropping in records.yaml, and ``remap-proxy`` disables it only
+        for the remap rule through conf_remap.
     """
 
-    suffix = "drop" if drop_trailers else "proxy"
+    drop_trailers = policy == "drop"
     replay_name = "chunked_trailer_dropped.replay.yaml" if drop_trailers else "chunked_trailer_proxied.replay.yaml"
     replay = TEST_DIRECTORY / "replays" / replay_name
-    dns: DNSServer = _services.dns(f"dns-{suffix}", default="127.0.0.1")
-    server: VerifierServer = _services.verifier_server(f"server-{suffix}", replay)
-    ats = _ats_factory.create(f"ts-{suffix}", enable_cache=False)
-    ats.remap_config.add_line(f"map / http://backend.example.com:{server.http_port}/")
+    dns: DNSServer = _services.dns(f"dns-{policy}", default="127.0.0.1")
+    server: VerifierServer = _services.verifier_server(f"server-{policy}", replay)
+    ats = _ats_factory.create(f"ts-{policy}", enable_cache=False)
+    remap_line = f"map / http://backend.example.com:{server.http_port}/"
+    if policy == "remap-proxy":
+        remap_line += " @plugin=conf_remap.so @pparam=proxy.config.http.drop_chunked_trailers=0"
+    ats.remap_config.add_line(remap_line)
     ats.records.update(
         {
             "proxy.config.diags.debug.enabled": 1,
@@ -152,9 +158,12 @@ def chunked_trailers_run_case(*, drop_trailers: bool, _ats_factory: ATSFactory, 
             "proxy.config.dns.resolv_conf": "NULL",
         }
     )
-    if not drop_trailers:
+    if policy == "proxy":
         ats.records.update({"proxy.config.http.drop_chunked_trailers": 0})
-    client = _services.verifier_client(f"client-{suffix}", replay, http_ports=[ats.http_port])
+    elif policy == "remap-proxy":
+        # Drop globally so that only the remap override can let trailers through.
+        ats.records.update({"proxy.config.http.drop_chunked_trailers": 1})
+    client = _services.verifier_client(f"client-{policy}", replay, http_ports=[ats.http_port])
     dns.start()
     server.start()
     ats.start()
@@ -260,12 +269,55 @@ def test_chunked_encoding(ats_factory: ATSFactory, services: ServiceFactory, cur
     assert "sneaky" not in captured
 
 
-def test_chunked_trailers(ats_factory: ATSFactory, services: ServiceFactory) -> None:
-    """Chunked trailers are dropped by default and proxied when enabled.
+@pytest.mark.parametrize("policy", ("drop", "proxy", "remap-proxy"))
+def test_chunked_trailers(policy: str, ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Chunked trailers are dropped by default and proxied when enabled globally or per remap rule.
 
+    :param policy: Trailer policy, as described for chunked_trailers_run_case.
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
     """
 
-    chunked_trailers_run_case(drop_trailers=True, _ats_factory=ats_factory, _services=services)
-    chunked_trailers_run_case(drop_trailers=False, _ats_factory=ats_factory, _services=services)
+    chunked_trailers_run_case(policy=policy, _ats_factory=ats_factory, _services=services)
+
+
+def test_strict_chunk_parsing_override(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    """A conf_remap override of strict_chunk_parsing decides whether chunk data ending in a bare LF is accepted.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param curl: Transport-aware curl command runner.
+    """
+
+    server = services.verifier_server("server-bare-lf", TEST_DIRECTORY / "replays" / "chunk_data_bare_lf.replay.yaml")
+    ats = ats_factory.create("ts-bare-lf", enable_cache=False)
+    ats.records.update(
+        {
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "http_chunk|http_tunnel",
+            "proxy.config.http.strict_chunk_parsing": 1,
+        }
+    )
+    ats.remap_config.add_lines(
+        (
+            f"map http://lenient.example.com http://127.0.0.1:{server.http_port} "
+            "@plugin=conf_remap.so @pparam=proxy.config.http.strict_chunk_parsing=0",
+            f"map http://strict.example.com http://127.0.0.1:{server.http_port}",
+        )
+    )
+    server.start()
+    ats.start()
+
+    # An HTTP/1.0 client cannot receive a chunked response, so the body it
+    # gets is what ATS itself parsed from the origin's chunk framing.
+    lenient = curl.get(
+        ats, "/bare-lf", headers={"Host": "lenient.example.com", "uuid": "lenient"}, options="--http1.0 --silent", timeout=10
+    )
+    strict = curl.get(
+        ats, "/bare-lf", headers={"Host": "strict.example.com", "uuid": "strict"}, options="--http1.0 --silent", timeout=10
+    )
+    assert lenient.returncode == 0, lenient.output
+    assert lenient.stdout == "abcdef", lenient.output
+    assert "def" not in strict.stdout, strict.output
+    # The strict request must fail in the chunk parser, not for an unrelated reason.
+    wait_for_file_lines(ats.traffic_out, r"\[http server chunk decoding error\]", 1)
