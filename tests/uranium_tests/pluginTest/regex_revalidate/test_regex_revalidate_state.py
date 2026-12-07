@@ -96,7 +96,7 @@ def test_regex_revalidate_state(ats_factory: ATSFactory, services: ServiceFactor
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
-    :param expiry_base: Time the rule expiries and persisted epoch are relative to; None means now.
+    :param expiry_base: Epoch seconds the rule expiries and persisted epoch are relative to; None means now.
     """
     _base = int(time.time()) if expiry_base is None else expiry_base
     _path0_expiry = _base + 90
@@ -139,11 +139,14 @@ def test_regex_revalidate_state_rejects_overflow(ats_factory: ATSFactory, servic
 
     _origin.start()
     _ats.start()
-    content = wait_for_file_lines(_state_path, r"^path1 ", 1)
+    # The seeded file already has a path1 line, so wait for the one the plugin writes.
+    content = wait_for_file_lines(_state_path, rf"^path1 (?!{_overflow} )", 1)
+    _end = int(time.time())
     lines = content.splitlines()
     assert len(lines) == 2, content
     assert lines[0] == f"path0 {_path0_epoch} {_path0_expiry} STALE", content
     path1 = re.fullmatch(rf"path1 (-?\d+) {_path1_expiry} MISS", lines[1])
     assert path1, content
-    assert int(path1[1]) >= _start, content
+    # A parse that wraps or saturates the bad epoch instead of skipping the line falls outside this window.
+    assert _start <= int(path1[1]) <= _end, content
     wait_for_file_lines(_ats.traffic_out, rf"Invalid rule expiry '{_overflow}'", 1)
