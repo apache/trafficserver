@@ -265,7 +265,7 @@ net_accept(NetAccept *na, void *ep, bool blockable)
     vc->con.move(con);
     vc->set_remote_addr(con.addr);
     vc->submit_time = ink_get_hrtime();
-    vc->action_     = *na->action_;
+    vc->action_     = na->action_->continuation;
     vc->set_is_transparent(na->opt.f_inbound_transparent);
     vc->set_is_proxy_protocol(na->opt.f_proxy_protocol, na->opt.f_proxy_protocol_client_src);
     vc->set_context(NET_VCONNECTION_IN);
@@ -712,7 +712,7 @@ NetAccept::do_blocking_accept(EThread *t)
     vc->con.move(con);
     vc->set_remote_addr(con.addr);
     vc->submit_time = ink_get_hrtime();
-    vc->action_     = *action_;
+    vc->action_     = action_->continuation;
     vc->set_is_transparent(opt.f_inbound_transparent);
     vc->set_is_proxy_protocol(opt.f_proxy_protocol, opt.f_proxy_protocol_client_src);
     vc->options.sockopt_flags        = opt.sockopt_flags;
@@ -934,7 +934,7 @@ NetAccept::acceptFastEvent(int event, void *ep)
     vc->con.move(con);
     vc->set_remote_addr(con.addr);
     vc->submit_time = ink_get_hrtime();
-    vc->action_     = *action_;
+    vc->action_     = action_->continuation;
     vc->set_is_transparent(opt.f_inbound_transparent);
     vc->set_is_proxy_protocol(opt.f_proxy_protocol, opt.f_proxy_protocol_client_src);
     vc->options.sockopt_flags        = opt.sockopt_flags;

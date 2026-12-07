@@ -698,7 +698,7 @@ QUICPacketHandlerIn::_service_listener()
     vc->submit_time = ink_get_hrtime();
     vc->thread      = this_ethread();
     vc->mutex       = get_NetHandler(this_ethread())->mutex;
-    vc->action_     = *this->action_;
+    vc->action_     = this->action_->continuation;
     vc->set_is_transparent(this->opt.f_inbound_transparent);
     vc->set_context(NET_VCONNECTION_IN);
     vc->options.ip_proto  = NetVCOptions::USE_UDP;

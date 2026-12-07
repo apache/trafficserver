@@ -166,7 +166,7 @@ SocksEntry::free()
     } else {
       netVConnection->do_io_read(this, 0, nullptr);
       netVConnection->do_io_write(this, 0, nullptr);
-      netVConnection->action_ = action_; // assign the original continuation
+      netVConnection->action_ = action_.continuation; // assign the original continuation
       netVConnection->con.setRemote(&server_addr.sa);
       Dbg(dbg_ctl_Socks, "Sent success to HTTP");
       Metrics::Counter::increment(net_rsb.socks_connections_successful);
