@@ -3704,6 +3704,9 @@ HttpTransact::start_uncacheable_memo_leg(State *s)
   s->uncacheable_memo_leg_key.reset();
   s->uncacheable_memo_write_url.destroy();
   s->uncacheable_memo_write_hash.reset();
+  // HttpSM::do_cache_prepare_action() clears this as it opens the late lock, so it is clear here
+  // today. It is cleared with the URL and hash above anyway, since a set flag with no saved URL
+  // fails the release assert there.
   s->uncacheable_memo_late_lock = false;
 }
 
