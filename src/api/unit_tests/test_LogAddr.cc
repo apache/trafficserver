@@ -96,4 +96,29 @@ TEST_CASE("TSLogAddrUnmarshal reads a stored unix socket path within the field",
     CHECK(text_len == -1);
     CHECK(dest[8] == 'g');
   }
+  SECTION("a path that fills the destination but for its terminator")
+  {
+    strcpy(stored._un._path, "/run/at");
+
+    char dest[32];
+    memset(dest, 'g', sizeof(dest) - 1);
+    dest[sizeof(dest) - 1]    = '\0';
+    auto [read_len, text_len] = TSLogAddrUnmarshal(&src, dest, 8);
+    CHECK(read_len == static_cast<int>(sizeof(LogFieldUn)));
+    REQUIRE(text_len == 7);
+    CHECK(std::string_view(dest, text_len) == "/run/at");
+    CHECK(dest[7] == '\0');
+  }
+  SECTION("a path as long as the destination")
+  {
+    strcpy(stored._un._path, "/run/ats");
+
+    char dest[32];
+    memset(dest, 'g', sizeof(dest) - 1);
+    dest[sizeof(dest) - 1]    = '\0';
+    auto [read_len, text_len] = TSLogAddrUnmarshal(&src, dest, 8);
+    CHECK(read_len == -1);
+    CHECK(text_len == -1);
+    CHECK(dest[8] == 'g');
+  }
 }

@@ -308,7 +308,7 @@ TEST_CASE("LogAccess marshals a unix socket path as a terminated string", "[LogA
   }
 
   std::vector<char> marshalled(LogAccess::marshal_ip(nullptr, sa));
-  LogAccess::marshal_ip(marshalled.data(), sa);
+  REQUIRE(LogAccess::marshal_ip(marshalled.data(), sa) == static_cast<int>(marshalled.size()));
 
   auto const *un = reinterpret_cast<LogFieldUn const *>(marshalled.data());
   CHECK(std::string_view(un->_path, strnlen(un->_path, TS_UNIX_SIZE)) == expected);
@@ -341,6 +341,28 @@ TEST_CASE("LogAccess unmarshals a stored unix socket path within the field", "[L
   SECTION("a path longer than the destination")
   {
     strcpy(stored._un._path, "/run/ats/client.sock");
+
+    char dest[32];
+    memset(dest, 'g', sizeof(dest) - 1);
+    dest[sizeof(dest) - 1] = '\0';
+    CHECK(LogAccess::unmarshal_ip_to_str(&src, dest, 8) == -1);
+    CHECK(dest[8] == 'g');
+  }
+  SECTION("a path that fills the destination but for its terminator")
+  {
+    strcpy(stored._un._path, "/run/at");
+
+    char dest[32];
+    memset(dest, 'g', sizeof(dest) - 1);
+    dest[sizeof(dest) - 1] = '\0';
+    int len                = LogAccess::unmarshal_ip_to_str(&src, dest, 8);
+    REQUIRE(len == 7);
+    CHECK(std::string_view(dest, len) == "/run/at");
+    CHECK(dest[7] == '\0');
+  }
+  SECTION("a path as long as the destination")
+  {
+    strcpy(stored._un._path, "/run/ats");
 
     char dest[32];
     memset(dest, 'g', sizeof(dest) - 1);
