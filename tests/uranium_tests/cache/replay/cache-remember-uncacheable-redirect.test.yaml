@@ -66,6 +66,15 @@ urtest:
       - metric: proxy.process.http.cache_hit_fresh
         value: 1
 
+  # With a cache open write fail action of 5, each leg's miss holds the cache lookup complete
+  # hook back, and a deferred leg runs it once it has saved its write key, so the two legs
+  # must still note, forget and store under the same keys.
+  variants:
+    - name: read-retry
+      ats:
+        records_config:
+          proxy.config.http.cache.open_write_fail_action: 5
+
 sessions:
 - transactions:
   - client-request:
