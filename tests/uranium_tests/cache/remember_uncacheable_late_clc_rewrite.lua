@@ -15,8 +15,28 @@
 --  limitations under the License.
 
 -- Rewrites the request path at the cache lookup complete hook when the request
--- carries X-Rewrite-At-Clc.
+-- carries X-Rewrite-At-Clc, and names in an X-Clc response header the lookup
+-- status each run of that hook saw, in order, or "none" if it did not run.
+function status_name(status)
+  if status == TS_LUA_CACHE_LOOKUP_MISS then
+    return 'MISS'
+  elseif status == TS_LUA_CACHE_LOOKUP_HIT_STALE then
+    return 'HIT_STALE'
+  elseif status == TS_LUA_CACHE_LOOKUP_HIT_FRESH then
+    return 'HIT_FRESH'
+  elseif status == TS_LUA_CACHE_LOOKUP_SKIPPED then
+    return 'SKIPPED'
+  end
+  return tostring(status)
+end
+
 function cache_lookup_complete()
+  local name = status_name(ts.http.get_cache_lookup_status())
+  if ts.ctx['clc'] then
+    ts.ctx['clc'] = ts.ctx['clc'] .. ' ' .. name
+  else
+    ts.ctx['clc'] = name
+  end
   local path = ts.client_request.header['X-Rewrite-At-Clc']
   if path then
     ts.client_request.set_uri(path)
@@ -25,7 +45,13 @@ function cache_lookup_complete()
   return 0
 end
 
+function send_response()
+  ts.client_response.header['X-Clc'] = ts.ctx['clc'] or 'none'
+  return 0
+end
+
 function do_remap()
   ts.hook(TS_LUA_HOOK_CACHE_LOOKUP_COMPLETE, cache_lookup_complete)
+  ts.hook(TS_LUA_HOOK_SEND_RESPONSE_HDR, send_response)
   return 0
 end

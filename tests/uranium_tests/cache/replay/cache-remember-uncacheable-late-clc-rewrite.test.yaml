@@ -27,6 +27,14 @@
 # hook, must also ask the origin for /memo/c and store under /memo/c: the
 # seventh request, for /memo/c, is served the sixth answer from the cache, and
 # the eighth, for /memo/c-rw, goes to the origin.
+#
+# The Lua script also names, in an X-Clc response header, the lookup status each
+# run of the hook saw, so each of the first nine requests checks that the hook
+# ran exactly once, with MISS on a miss whether it deferred or not. The last two
+# check a miss that ends before the origin. Once the eighth and ninth no-store
+# answers remember /memo/c-rw, the tenth, an only-if-cached request for it,
+# defers and must not run the held-back hook, just as the eleventh, an
+# only-if-cached miss that would wait for its lock, does not.
 
 meta:
   version: "1.0"
@@ -54,12 +62,13 @@ urtest:
     remap_config:
       - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/remember_uncacheable_late_clc_rewrite.lua"
 
-    # The sixth request defers its write lock; the second and the seventh are the only hits.
+    # The sixth and the tenth requests defer their write locks; the second and the seventh
+    # are the only hits.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.hits
-        value: 1
+        value: 2
       - metric: proxy.process.http.cache.remember_uncacheable.admits
-        value: 1
+        value: 2
         delay: 0
       - metric: proxy.process.http.cache_hit_fresh
         value: 2
@@ -109,6 +118,7 @@ sessions:
       headers:
         fields:
         - [X-Which, {value: o1, as: equal}]
+        - [X-Clc, {value: MISS, as: equal}]
   - client-request:
       method: GET
       url: /memo/o
@@ -133,6 +143,7 @@ sessions:
       headers:
         fields:
         - [X-Which, {value: o1, as: equal}]
+        - [X-Clc, {value: HIT_FRESH, as: equal}]
   - client-request:
       method: GET
       url: /memo/o-rw
@@ -157,6 +168,7 @@ sessions:
       headers:
         fields:
         - [X-Which, {value: o3, as: equal}]
+        - [X-Clc, {value: MISS, as: equal}]
   - client-request:
       method: GET
       url: /memo/c
@@ -181,6 +193,7 @@ sessions:
       headers:
         fields:
         - [X-Which, {value: c1, as: equal}]
+        - [X-Clc, {value: MISS, as: equal}]
   - client-request:
       method: GET
       url: /memo/c
@@ -205,6 +218,7 @@ sessions:
       headers:
         fields:
         - [X-Which, {value: c2, as: equal}]
+        - [X-Clc, {value: MISS, as: equal}]
   - client-request:
       method: GET
       url: /memo/c
@@ -233,6 +247,7 @@ sessions:
       headers:
         fields:
         - [X-Which, {value: c3, as: equal}]
+        - [X-Clc, {value: MISS, as: equal}]
   - client-request:
       method: GET
       url: /memo/c
@@ -257,6 +272,7 @@ sessions:
       headers:
         fields:
         - [X-Which, {value: c3, as: equal}]
+        - [X-Clc, {value: HIT_FRESH, as: equal}]
   - client-request:
       method: GET
       url: /memo/c-rw
@@ -281,3 +297,77 @@ sessions:
       headers:
         fields:
         - [X-Which, {value: r5, as: equal}]
+        - [X-Clc, {value: MISS, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/c-rw
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, r6]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, r6]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: r6, as: equal}]
+        - [X-Clc, {value: MISS, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/c-rw
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, q2]
+        - [Cache-Control, only-if-cached]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [X-Which, q2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 504
+      headers:
+        fields:
+        - [X-Clc, {value: none, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/q
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, q1]
+        - [Cache-Control, only-if-cached]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [X-Which, q1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 504
+      headers:
+        fields:
+        - [X-Clc, {value: none, as: equal}]
