@@ -724,73 +724,44 @@ parse_plugin_yaml(const char *yaml_path)
 
 namespace
 {
-/// Where inline config files are written. That is the config directory, except
-/// for a config check, which gets a temporary directory of its own under
-/// $TMPDIR or /tmp, made on first use and removed with this object (a check
-/// that a plugin ends with Fatal() leaves it behind). A check that wrote to the
-/// config directory would replace the files a running traffic_server's plugins
-/// were started with, and a plugin that rereads its file on a configuration
-/// reload would then pick up text that was only meant to be checked.
-class InlineConfigDir
+/// Writes inline config files to the config directory. A plugin that resolves
+/// a relative path from the directory of its config file, such as
+/// header_rewrite's set-body-from-file, then finds the same files at startup
+/// and in a config check. Startup names each file .<stem>_inline_<n>.conf. A
+/// check gives each one a unique name and removes it with this object, so it
+/// does not replace the files a running traffic_server's plugins were started
+/// with: a plugin that rereads its file on a configuration reload would then
+/// pick up text that was only meant to be checked. A check that a plugin ends
+/// with Fatal() leaves its files behind, and the next startup removes them.
+class InlineConfigFiles
 {
 public:
-  explicit InlineConfigDir(bool is_check) : _is_check(is_check) {}
-  InlineConfigDir(const InlineConfigDir &)            = delete;
-  InlineConfigDir &operator=(const InlineConfigDir &) = delete;
+  explicit InlineConfigFiles(bool is_check) : _is_check(is_check) {}
+  InlineConfigFiles(const InlineConfigFiles &)            = delete;
+  InlineConfigFiles &operator=(const InlineConfigFiles &) = delete;
 
-  ~InlineConfigDir()
+  ~InlineConfigFiles()
   {
-    if (!_temp_dir.empty()) {
-      std::error_code ec; // Best effort: a destructor must not throw.
-      std::filesystem::remove_all(_temp_dir, ec);
+    for (const auto &path : _check_files) {
+      if (unlink(path.c_str()) != 0 && errno != ENOENT) {
+        Warning("%s: failed to remove the inline config file %s: %s", ts::filename::PLUGIN_YAML, path.c_str(), strerror(errno));
+      }
     }
   }
 
-  /// Return the directory, or the reason it could not be made.
-  config::ConfigResult<std::string>
-  get()
-  {
-    config::ConfigResult<std::string> result;
-
-    if (!_is_check) {
-      result.value = RecConfigReadConfigDir();
-    } else if (!_temp_dir.empty()) {
-      result.value = _temp_dir;
-    } else {
-      std::error_code       ec;
-      std::filesystem::path base = std::filesystem::temp_directory_path(ec);
-      if (ec || base.empty()) {
-        base = "/tmp";
-      }
-      // Some plugins, such as header_rewrite, resolve a relative path against
-      // the config directory, so a relative TMPDIR would point them elsewhere.
-      if (auto abs = std::filesystem::absolute(base, ec); !ec) {
-        base = std::move(abs);
-      }
-      std::string path = (base / "trafficserver_plugin_yaml.XXXXXX").string();
-      if (mkdtemp(path.data()) == nullptr) {
-        int const err = errno;
-        result.errata.note("failed to create a directory for inline config files in {}: {}", base.string(), strerror(err));
-      } else {
-        _temp_dir = result.value = std::move(path);
-      }
-    }
-    return result;
-  }
+  /// Write @a entry's inline config. Returns the file's path, or the reason it
+  /// could not be written.
+  config::ConfigResult<std::string> write(const PluginYAMLEntry &entry, int index);
 
 private:
-  bool        _is_check; ///< True for a config check, which writes to a temporary directory.
-  std::string _temp_dir; ///< The check's temporary directory, once made.
+  bool                     _is_check;    ///< True for a config check, which writes files of its own.
+  std::vector<std::string> _check_files; ///< The files a config check made, removed with this object.
 };
-} // namespace
 
-/// Write inline config content to a file in @a dir. Returns its path, or the
-/// reason it could not be written.
-static config::ConfigResult<std::string>
-write_inline_config(const PluginYAMLEntry &entry, int index, const std::string &dir)
+config::ConfigResult<std::string>
+InlineConfigFiles::write(const PluginYAMLEntry &entry, int index)
 {
   config::ConfigResult<std::string> result;
-  char                              tmp_path[PATH_NAME_MAX];
 
   std::string_view stem{entry.path};
   if (auto pos = stem.rfind('/'); pos != std::string_view::npos) {
@@ -800,50 +771,57 @@ write_inline_config(const PluginYAMLEntry &entry, int index, const std::string &
     stem = stem.substr(0, pos);
   }
 
-  snprintf(tmp_path, sizeof(tmp_path), "%s/.%.*s_inline_%d.conf", dir.c_str(), static_cast<int>(stem.size()), stem.data(), index);
+  constexpr std::string_view suffix{".conf"};
+  std::string                path{RecConfigReadConfigDir()};
+  path.append("/.").append(stem).append("_inline_").append(std::to_string(index));
+  // The check's name still matches what startup removes, for the files a
+  // plugin's Fatal() leaves behind.
+  path.append(_is_check ? ".check.XXXXXX" : "").append(suffix);
 
-  int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  int fd;
+  if (_is_check) {
+    fd = mkstemps(path.data(), suffix.size());
+    if (fd >= 0) {
+      _check_files.push_back(path);
+    }
+  } else {
+    fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  }
   if (fd < 0) {
-    result.errata.note("failed to create the inline config file {} for {}: {}", std::string_view{tmp_path}, entry.path,
-                       strerror(errno));
+    result.errata.note("failed to create the inline config file {} for {}: {}", path, entry.path, strerror(errno));
     return result;
   }
 
-  auto n   = write(fd, entry.config_literal.data(), entry.config_literal.size());
+  auto n   = ::write(fd, entry.config_literal.data(), entry.config_literal.size());
   int  err = errno;
   close(fd);
 
   if (n < 0) {
-    result.errata.note("failed to write the inline config file {} for {}: {}", std::string_view{tmp_path}, entry.path,
-                       strerror(err));
+    result.errata.note("failed to write the inline config file {} for {}: {}", path, entry.path, strerror(err));
     return result;
   } else if (static_cast<size_t>(n) != entry.config_literal.size()) {
-    result.errata.note("failed to write the inline config file {} for {}: wrote {} of {} bytes", std::string_view{tmp_path},
-                       entry.path, n, entry.config_literal.size());
+    result.errata.note("failed to write the inline config file {} for {}: wrote {} of {} bytes", path, entry.path, n,
+                       entry.config_literal.size());
     return result;
   }
 
-  result.value = tmp_path;
+  result.value = std::move(path);
   return result;
 }
+} // namespace
 
 /// Build the argv for a single plugin: [path, inline_config_path?, params...],
-/// writing the inline config file, if any, to @a inline_dir. The caller expands
-/// $record arguments. Returns the reason if the argv cannot be built.
+/// writing the inline config file, if any, with @a inline_files. The caller
+/// expands $record arguments. Returns the reason if the argv cannot be built.
 static config::ConfigResult<std::vector<std::string>>
-build_plugin_args(const PluginYAMLEntry &entry, int index, InlineConfigDir &inline_dir)
+build_plugin_args(const PluginYAMLEntry &entry, int index, InlineConfigFiles &inline_files)
 {
   config::ConfigResult<std::vector<std::string>> result;
   auto                                          &args = result.value;
   args.emplace_back(entry.path);
 
   if (!entry.config_literal.empty()) {
-    auto dir = inline_dir.get();
-    if (!dir.ok()) {
-      result.errata = std::move(dir.errata);
-      return result;
-    }
-    auto path = write_inline_config(entry, index, dir.value);
+    auto path = inline_files.write(entry, index);
     if (!path.ok()) {
       result.errata = std::move(path.errata);
       return result;
@@ -942,7 +920,7 @@ plugin_yaml_init(bool validateOnly)
   s_plugin_load_summary.source = ts::filename::PLUGIN_YAML;
   s_plugin_load_summary.entries.clear();
 
-  InlineConfigDir inline_dir(validateOnly);
+  InlineConfigFiles inline_files(validateOnly);
 
   bool retVal   = true;
   int  index    = 0;
@@ -959,7 +937,7 @@ plugin_yaml_init(bool validateOnly)
       continue;
     }
 
-    auto built = build_plugin_args(entry, index, inline_dir);
+    auto built = build_plugin_args(entry, index, inline_files);
     if (!built.ok()) {
       return fail(std::string(ts::filename::PLUGIN_YAML) + ": " + std::string(built.errata.front().text()));
     }

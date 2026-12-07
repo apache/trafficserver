@@ -131,7 +131,7 @@ def test_verify_config_reports_bad_plugin_yaml(ats_factory: ATSFactory, content:
 
 
 def test_verify_config_leaves_running_inline_config(ats_factory: ATSFactory) -> None:
-    """verify_config writes inline config files to its own directory, not to the config directory.
+    """verify_config writes inline config files of its own, not the ones a running server uses.
 
     The running server's plugins were started with the files in the config
     directory, and a plugin that rereads its file on a reload would otherwise
@@ -155,19 +155,41 @@ def test_verify_config_leaves_running_inline_config(ats_factory: ATSFactory) -> 
     (_ats.config_directory / "plugin.yaml").write_text(
         "plugins:\n  - path: header_rewrite.so\n    config: |\n" + textwrap.indent(checked, "      ")
     )
-    # When the tests run as root, the check drops to the user traffic_server
-    # runs as before it loads plugins, so that user must own the directory.
-    check_tmp = _ats.run_directory / "verify-tmp"
-    check_tmp.mkdir()
-    _ats.chown_for_ats(check_tmp)
-    result = _ats.run("env", f"TMPDIR={check_tmp}", "traffic_server", "-C", "verify_config")
+    result = _ats.run("traffic_server", "-C", "verify_config")
 
-    # The check gave header_rewrite the new text, from a file in its own directory.
+    # The check gave header_rewrite the new text, from a file of its own in the config directory.
     diags = _ats.diags_log.read_text(errors="replace")
-    match = re.search(r"ERROR: \[header_rewrite\] .*?(/[^\s',]*/\.header_rewrite_inline_1\.conf)", diags)
+    match = re.search(r"ERROR: \[header_rewrite\] .*?(/[^\s',]*/\.header_rewrite_inline_1\.check\.[^\s',/]+\.conf)", diags)
     assert match, result.output + diags
-    assert Path(match.group(1)).parent.parent == check_tmp, match.group(0)
-    # It left the running server's file alone and removed its own directory.
+    assert Path(match.group(1)).parent == _ats.config_directory, match.group(0)
+    # It left the running server's file alone and removed its own.
     assert live.read_text() == running
     assert sorted(p.name for p in _ats.config_directory.glob(".*_inline_*")) == [live.name]
-    assert list(check_tmp.iterdir()) == []
+
+
+def test_verify_config_inline_config_relative_path(ats_factory: ATSFactory) -> None:
+    """verify_config resolves a path relative to an inline config file as startup does.
+
+    header_rewrite's set-body-from-file reads a relative path from the
+    directory of the rule file, which for an inline config is the config
+    directory, so a check must write its file there too.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    """
+
+    rules = 'cond %{SEND_RESPONSE_HDR_HOOK}\n  set-body-from-file errors/body.txt "text/plain"\n'
+    _ats = ats_factory.create("ts")
+    _ats.write_config_file("errors/body.txt", "relative body\n")
+    _ats.write_config_file(
+        "plugin.yaml", "plugins:\n  - path: header_rewrite.so\n    config: |\n" + textwrap.indent(rules, "      ")
+    )
+    _ats.start()
+    # Startup found the body file.
+    assert "[header_rewrite]" not in _ats.diags_log.read_text(errors="replace")
+
+    result = _ats.run("traffic_server", "-C", "verify_config")
+    assert "INFO: Successfully loaded plugins" in result.stderr, result.output
+    diags = _ats.diags_log.read_text(errors="replace")
+    # header_rewrite logs an error, rather than failing to load, for a body file it cannot read.
+    assert "[header_rewrite]" not in result.output + diags, result.output + diags
+    assert sorted(p.name for p in _ats.config_directory.glob(".*_inline_*")) == [".header_rewrite_inline_1.conf"]
