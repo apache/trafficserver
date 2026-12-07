@@ -36,6 +36,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#if defined(__SANITIZE_ADDRESS__)
+#define TEST_HAVE_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define TEST_HAVE_ASAN 1
+#endif
+#endif
+
 TEST_CASE("MallocAllocator preserves size and alignment", "[libts][allocator]")
 {
   struct AllocationCase {
@@ -64,7 +72,9 @@ TEST_CASE("MallocAllocator preserves size and alignment", "[libts][allocator]")
 
 TEST_CASE("MallocAllocator aborts on allocation failure", "[libts][allocator]")
 {
-#ifndef RLIMIT_AS
+#if defined(TEST_HAVE_ASAN)
+  SKIP("Address-space limits prevent AddressSanitizer from allocating its own bookkeeping memory");
+#elif !defined(RLIMIT_AS)
   SKIP("Address-space limits are unavailable on this platform");
 #else
   struct AllocationCase {
