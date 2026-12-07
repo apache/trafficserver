@@ -108,6 +108,7 @@ TEST_CASE("TSLogAddrUnmarshal reads a stored unix socket path within the field",
     REQUIRE(text_len == 7);
     CHECK(std::string_view(dest, text_len) == "/run/at");
     CHECK(dest[7] == '\0');
+    CHECK(dest[8] == 'g');
   }
   SECTION("a path as long as the destination")
   {

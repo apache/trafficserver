@@ -356,9 +356,11 @@ TEST_CASE("LogAccess unmarshals a stored unix socket path within the field", "[L
     memset(dest, 'g', sizeof(dest) - 1);
     dest[sizeof(dest) - 1] = '\0';
     int len                = LogAccess::unmarshal_ip_to_str(&src, dest, 8);
+    CHECK(src == reinterpret_cast<char *>(&stored) + INK_ALIGN_DEFAULT(sizeof(LogFieldUn)));
     REQUIRE(len == 7);
     CHECK(std::string_view(dest, len) == "/run/at");
     CHECK(dest[7] == '\0');
+    CHECK(dest[8] == 'g');
   }
   SECTION("a path as long as the destination")
   {
