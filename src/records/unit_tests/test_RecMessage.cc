@@ -677,6 +677,96 @@ TEST_CASE("RecMessageUnmarshalNext keeps a later element's strings inside that e
   std::filesystem::remove(path);
 }
 
+// The walk stops after entries elements, so a count that is too small would end it early and drop every record after
+// the last one counted, and a count of zero or less would drop them all. Each element here is otherwise valid.
+TEST_CASE("RecMessageUnmarshalNext rejects an entry count that does not cover the snapshot", "[librecords][RecMessage]")
+{
+  auto          path = snap_path("entries");
+  RecMessage   *msg  = marshal_string_records();
+  RecMessageItr itr;
+  RecRecord    *got = nullptr;
+
+  REQUIRE(msg->entries == static_cast<int>(std::size(string_stats)));
+
+  SECTION("one entry short")
+  {
+    msg->entries -= 1;
+
+    // The first element is not the last one counted, so it is read. The second is, and it ends before the snapshot.
+    RecMessage *in = write_and_read(msg, path);
+    REQUIRE(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_OKAY);
+    CHECK(std::string(got->name) == string_stats[0].name);
+    CHECK(RecMessageUnmarshalNext(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("entry count does not match the snapshot"));
+    ats_free(in);
+  }
+  SECTION("one entry for several elements")
+  {
+    msg->entries = 1;
+
+    RecMessage *in = write_and_read(msg, path);
+    CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("entry count does not match the snapshot"));
+    ats_free(in);
+  }
+  SECTION("no entries for several elements")
+  {
+    msg->entries = 0;
+
+    RecMessage *in = write_and_read(msg, path);
+    CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("entry count does not match the snapshot"));
+    ats_free(in);
+  }
+  SECTION("a negative entry count")
+  {
+    msg->entries = -1;
+
+    RecMessage *in = write_and_read(msg, path);
+    CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("entry count does not match the snapshot"));
+    ats_free(in);
+  }
+  SECTION("one entry too many")
+  {
+    msg->entries += 1;
+
+    // Every real element is read; the extra one would start where the snapshot ends.
+    RecMessage *in = write_and_read(msg, path);
+    for (size_t i = 0; i < std::size(string_stats); ++i) {
+      INFO("element " << i);
+      REQUIRE((i == 0 ? RecMessageUnmarshalFirst(in, &itr, &got) : RecMessageUnmarshalNext(in, &itr, &got)) == REC_ERR_OKAY);
+      CHECK(std::string(got->name) == string_stats[i].name);
+    }
+    CHECK(RecMessageUnmarshalNext(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("element outside the snapshot"));
+    ats_free(in);
+  }
+
+  std::filesystem::remove(path);
+}
+
+TEST_CASE("RecMessageUnmarshalFirst is quiet for a snapshot with no entries and no elements", "[librecords][RecMessage]")
+{
+  auto          path = snap_path("empty");
+  RecMessageHdr hdr{};
+  RecMessageItr itr;
+  RecRecord    *got = nullptr;
+
+  hdr.o_start = sizeof(RecMessageHdr);
+  hdr.o_write = hdr.o_end = sizeof(RecMessageHdr);
+  hdr.entries             = 0;
+  write_snap(path, &hdr, sizeof(hdr));
+
+  warnings().clear();
+  RecMessage *in = RecMessageReadFromDisk(path.c_str());
+  REQUIRE(in != nullptr);
+  CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+  CHECK(warnings().empty());
+  ats_free(in);
+  std::filesystem::remove(path);
+}
+
 TEST_CASE("RecMessageUnmarshalNext rejects a misaligned element", "[librecords][RecMessage]")
 {
   auto          path = snap_path("misaligned");
