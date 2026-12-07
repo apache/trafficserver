@@ -38,8 +38,10 @@
 
 #include "tscore/ink_config.h"
 
+#include <algorithm>
 #include <cassert>
 #include <memory.h>
+#include <cstddef>
 #include <cstdlib>
 #include <unistd.h>
 #include <sys/types.h>
@@ -139,6 +141,13 @@ void
 ink_freelist_init(InkFreeList **fl, const char *name, uint32_t type_size, uint32_t chunk_size, uint32_t alignment,
                   bool use_hugepages)
 {
+  ink_release_assert(alignment != 0);
+  ink_release_assert(type_size != 0);
+  // INK_ALIGN and get_chunk_alignment require power of two alignment
+  ink_release_assert(!(alignment & (alignment - 1)));
+  // mmap(MAP_HUGETLB) only guarantees hugepage alignment
+  ink_release_assert(!use_hugepages || ats_hugepage_size() == 0 || alignment <= ats_hugepage_size());
+
   InkFreeList       *f;
   ink_freelist_list *fll;
 
@@ -152,21 +161,14 @@ ink_freelist_init(InkFreeList **fl, const char *name, uint32_t type_size, uint32
   fll->next = freelists;
   freelists = fll;
 
-  f->name = name;
-  /* quick test for power of 2 */
-  ink_assert(!(alignment & (alignment - 1)));
+  f->name              = name;
+  f->alignment         = alignment;
   f->use_hugepages     = ats_hugepage_enabled() && use_hugepages;
   f->hugepages_failure = 0;
-  f->alignment         = get_chunk_alignment(alignment, f->use_hugepages);
-  if (f->use_hugepages) {
-    f->type_size = type_size;
-  } else {
-    // Make sure we align *all* the objects in the allocation, not just the first one
-    f->type_size = INK_ALIGN(type_size, f->alignment);
-  }
+  // Make sure we align *all* the objects in the allocation, not just the first one
+  f->type_size = INK_ALIGN(type_size, f->alignment);
   Dbg(dbg_ctl_freelist_init, "<%s> Alignment request/actual (%" PRIu32 "/%" PRIu32 ")", name, alignment, f->alignment);
   Dbg(dbg_ctl_freelist_init, "<%s> Type Size request/actual (%" PRIu32 "/%" PRIu32 ")", name, type_size, f->type_size);
-  ink_assert(f->type_size != 0);
   if (f->use_hugepages) {
     f->chunk_size = INK_ALIGN(chunk_size * f->type_size, ats_hugepage_size()) / f->type_size;
   } else {
@@ -184,16 +186,8 @@ namespace
 std::size_t
 get_chunk_alignment(std::size_t cell_alignment, bool use_hugepages)
 {
-  if (use_hugepages) {
-    // for hugepages, always make the allocation alignment on a hugepage boundary
-    return ats_hugepage_size();
-  } else if (cell_alignment > ats_pagesize()) {
-    // It is never useful to have alignment requirement looser than a page size
-    // so clip it. This makes the item alignment checks in the actual allocator simpler.
-    return ats_pagesize();
-  } else {
-    return cell_alignment;
-  }
+  std::size_t const base_alignment{use_hugepages ? ats_hugepage_size() : ats_pagesize()};
+  return std::max(base_alignment, cell_alignment);
 }
 
 } // end anonymous namespace
@@ -245,19 +239,17 @@ freelist_new(InkFreeList *f)
       uint32_t i;
       void    *newp       = nullptr;
       size_t   alloc_size = static_cast<size_t>(f->chunk_size) * f->type_size;
-      size_t   alignment  = 0;
+      size_t   alignment  = get_chunk_alignment(f->alignment, f->use_hugepages);
 
       if (f->use_hugepages) {
-        alignment = ats_hugepage_size();
-        newp      = ats_alloc_hugepage(alloc_size);
+        newp = ats_alloc_hugepage(alloc_size);
         if (newp == nullptr) {
           f->hugepages_failure++;
         }
       }
 
       if (newp == nullptr) {
-        alignment = ats_pagesize();
-        newp      = ats_memalign(alignment, INK_ALIGN(alloc_size, alignment));
+        newp = ats_memalign(alignment, INK_ALIGN(alloc_size, alignment));
       }
 
       if (f->advice) {
