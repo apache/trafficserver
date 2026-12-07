@@ -533,6 +533,31 @@ test_parsing()
     END_TEST();
   }
 
+  { /* plain else clause passes */
+    ParserTest p("else");
+
+    CHECK_EQ(p.parse_succeeded, true);
+
+    END_TEST();
+  }
+
+  for (const auto *line : {"else typo", "elif extra", "if extra", "endif extra"}) {
+    ParserTest p(line);
+
+    CHECK_EQ(p.parse_succeeded, false);
+
+    END_TEST();
+  }
+
+  for (const auto *line : {"cond %{READ_RESPONSE_HDR_HOOK} [AND,]", "cond %{READ_RESPONSE_HDR_HOOK} [,AND]",
+                           "cond %{READ_RESPONSE_HDR_HOOK} [AND,,OR]"}) {
+    ParserTest p(line);
+
+    CHECK_EQ(p.parse_succeeded, false);
+
+    END_TEST();
+  }
+
   return errors;
 }
 
@@ -668,6 +693,23 @@ test_tokenizer()
     CHECK_EQ(p.get_tokens().size(), 2UL);
     CHECK_EQ(p.get_tokens()[0], "<a>");
     CHECK_EQ(p.get_tokens()[1], "%{PATH}");
+
+    END_TEST();
+  }
+
+  {
+    SimpleTokenizerTest p("%{");
+    CHECK_EQ(p.get_tokens().size(), 1UL);
+    CHECK_EQ(p.get_tokens()[0], "%{");
+
+    END_TEST();
+  }
+
+  {
+    SimpleTokenizerTest p("prefix%{");
+    CHECK_EQ(p.get_tokens().size(), 2UL);
+    CHECK_EQ(p.get_tokens()[0], "prefix");
+    CHECK_EQ(p.get_tokens()[1], "%{");
 
     END_TEST();
   }

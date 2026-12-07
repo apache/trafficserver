@@ -183,13 +183,18 @@ Parser::preprocess(std::vector<std::string> tokens)
         std::string m = flags.substr(1, flags.size() - 2);
 
         if (m.find_first_of(',') != std::string::npos) {
+          if (m.back() == ',') {
+            TSError("[%s] Empty modifier in list: %s", PLUGIN_NAME, flags.c_str());
+            return false;
+          }
           std::istringstream iss(m);
           std::string        t;
 
           while (getline(iss, t, ',')) {
             auto const start = t.find_first_not_of(" \t");
             if (start == std::string::npos) {
-              continue;
+              TSError("[%s] Empty modifier in list: %s", PLUGIN_NAME, flags.c_str());
+              return false;
             }
             auto const end = t.find_last_not_of(" \t");
             t              = t.substr(start, end - start + 1);
@@ -231,18 +236,19 @@ Parser::preprocess(std::vector<std::string> tokens)
       TSError("[%s] cond must be followed by a condition", PLUGIN_NAME);
       return false;
     }
-  } else if (tokens[0] == "else") {
-    _clause = CondClause::ELSE;
-    return validate_mods();
-  } else if (tokens[0] == "elif") {
-    _clause = CondClause::ELIF;
-    return validate_mods();
-  } else if (tokens[0] == "if") {
-    _clause = CondClause::IF;
-    return validate_mods();
-  } else if (tokens[0] == "endif") {
-    _clause = CondClause::ENDIF;
-    return validate_mods();
+  } else if (tokens[0] == "else" || tokens[0] == "elif" || tokens[0] == "if" || tokens[0] == "endif") {
+    if (tokens.size() != 1) {
+      TSError("[%s] %s takes no arguments (got unexpected token '%s')", PLUGIN_NAME, tokens[0].c_str(), tokens[1].c_str());
+      return false;
+    }
+    if (!validate_mods()) {
+      return false;
+    }
+    _clause = (tokens[0] == "else") ? CondClause::ELSE :
+              (tokens[0] == "elif") ? CondClause::ELIF :
+              (tokens[0] == "if")   ? CondClause::IF :
+                                      CondClause::ENDIF;
+    return true;
   }
 
   // Is it a condition or operator?
@@ -397,8 +403,8 @@ HRWSimpleTokenizer::HRWSimpleTokenizer(const std::string &line)
     }
   }
 
-  // take what was left behind
-  if (extracting_token) {
+  // take what was left behind (including an unclosed %{ / %< expansion at EOF)
+  if (extracting_token || state == PARSER_IN_EXPANSION) {
     _tokens.push_back(line.substr(cur_token_start));
   }
 }
