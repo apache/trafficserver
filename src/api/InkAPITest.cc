@@ -1451,6 +1451,15 @@ server_handler(TSCont contp, TSEvent event, void *data)
 {
   SDK_NetVConn_Params *params = static_cast<SDK_NetVConn_Params *>(TSContDataGet(contp));
 
+  if (params == nullptr) {
+    // The test is over, but its listener stays open for the rest of the process (an accept on a port
+    // descriptor returns no action to cancel). Keep this continuation alive and close late connections.
+    if (event == TS_EVENT_NET_ACCEPT) {
+      TSVConnClose(static_cast<TSVConn>(data));
+    }
+    return 1;
+  }
+
   if (event == TS_EVENT_NET_ACCEPT) {
     // Kick off a read so that we can receive an EOS event.
     SDK_RPRINT(params->test, params->api, "ServerEvent NET_ACCEPT", TC_PASS, "ok");
@@ -1461,7 +1470,7 @@ server_handler(TSCont contp, TSEvent event, void *data)
     // The server end of the test passes if it receives an EOF event. This means that it must have
     // connected to the endpoint. Since this always happens *after* the accept, we know that it is
     // safe to delete the params.
-    TSContDestroy(contp);
+    TSContDataSet(contp, nullptr);
 
     SDK_RPRINT(params->test, params->api, "ServerEvent EOS", TC_PASS, "ok");
     *params->pstatus = REGRESSION_TEST_PASSED;
@@ -1471,6 +1480,7 @@ server_handler(TSCont contp, TSEvent event, void *data)
   } else {
     SDK_RPRINT(params->test, params->api, "ServerEvent", TC_FAIL, "received unexpected event %d", event);
     *params->pstatus = REGRESSION_TEST_FAILED;
+    TSContDataSet(contp, nullptr);
     delete params;
   }
 
