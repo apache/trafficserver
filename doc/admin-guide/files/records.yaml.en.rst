@@ -3085,6 +3085,7 @@ Cache Control
 
 .. ts:cv:: CONFIG proxy.config.cache.enable_read_while_writer INT 1
    :reloadable:
+   :overridable:
 
    Specifies when to enable the ability to read a cached object while another
    connection is completing the write to cache for that same object. The goal
@@ -3103,11 +3104,16 @@ Cache Control
    The ``2`` option is useful to avoid delaying requests which can not easily
    be satisfied by the partially written response.
 
+   When overridden per transaction, :ts:cv:`proxy.config.http.background_fill_completed_threshold`
+   must be ``0.0`` for the transaction and :ts:cv:`proxy.config.cache.max_doc_size`
+   must be ``0``, otherwise read while writing stays disabled.
+
    Several other configuration values need to be set for this to be
    usable. See :ref:`admin-configuration-reducing-origin-requests`.
 
 .. ts:cv:: CONFIG proxy.config.cache.read_while_writer.max_retries INT 10
    :reloadable:
+   :overridable:
 
    Specifies how many retries trafficserver attempts to trigger read_while_writer on failing
    to obtain the write VC mutex or until the first fragment is downloaded for the
@@ -3116,6 +3122,7 @@ Cache Control
 
 .. ts:cv:: CONFIG proxy.config.cache.read_while_writer_retry.delay INT 50
    :reloadable:
+   :overridable:
 
    Specifies the delay in msec, trafficserver waits to reattempt read_while_writer
    on failing to obtain the write VC mutex or until the first fragment is downloaded

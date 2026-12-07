@@ -49,6 +49,25 @@ private:
     Body_Factory body_factory;
 
   private:
+    class Cache
+    {
+    private:
+      class RWW
+      {
+      public:
+        cripts::IntConfig enable{"proxy.config.cache.enable_read_while_writer"};
+        cripts::IntConfig max_retries{"proxy.config.cache.read_while_writer.max_retries"};
+        cripts::IntConfig retry_delay{"proxy.config.cache.read_while_writer_retry.delay"};
+      }; // End class RWW
+
+    public:
+      RWW rww;
+    }; // End class Cache
+
+  public:
+    Cache cache;
+
+  private:
     class Hostdb
     {
     public:

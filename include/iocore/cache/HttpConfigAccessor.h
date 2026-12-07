@@ -31,6 +31,9 @@ public:
   virtual int8_t      get_ignore_accept_encoding_mismatch() const = 0;
   virtual int8_t      get_ignore_accept_language_mismatch() const = 0;
   virtual const char *get_global_user_agent_header() const        = 0;
+  virtual int8_t      get_read_while_writer() const               = 0;
+  virtual int         get_read_while_writer_max_retries() const   = 0;
+  virtual int         get_read_while_writer_retry_delay() const   = 0;
 
 protected:
   HttpConfigAccessor() {}
