@@ -738,6 +738,8 @@ def test_stek_share_reload_falls_back_to_old_config(ats_factory: ATSFactory, ser
     assert most_in_one_log(logs, running) == 2, "stek_share did not restart raft with the old config"
     assert most_in_one_log(logs, f"Endpoint: 127.0.0.1:{held_port}\n") == 0, "stek_share logged the failed config as running"
     assert most_in_one_log(logs, retrying) == 1, "stek_share did not fall back to the old config exactly once"
+    # One key at start and one after the restart; a flag the updater failed to clear would keep restarting its loop.
+    assert most_in_one_log(logs, "Generating initial STEK...") == 2, "the updater did not restart its key loop exactly once"
 
 
 def test_stek_share_unexpected_msg_logged(ats_factory: ATSFactory, services: ServiceFactory) -> None:
