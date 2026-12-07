@@ -678,8 +678,9 @@ TEST_CASE("RecMessageUnmarshalNext keeps a later element's strings inside that e
 }
 
 // The walk stops after entries elements, so a count that is too small would end it early and drop every record after
-// the last one counted, and a count of zero or less would drop them all. Each element here is otherwise valid.
-TEST_CASE("RecMessageUnmarshalNext rejects an entry count that does not cover the snapshot", "[librecords][RecMessage]")
+// the last one counted. A count of zero would drop them all, and a negative one every record after the first. Each
+// element here is otherwise valid.
+TEST_CASE("RecMessageUnmarshalNext rejects an entry count that does not match the snapshot", "[librecords][RecMessage]")
 {
   auto          path = snap_path("entries");
   RecMessage   *msg  = marshal_string_records();
@@ -692,7 +693,8 @@ TEST_CASE("RecMessageUnmarshalNext rejects an entry count that does not cover th
   {
     msg->entries -= 1;
 
-    // The first element is not the last one counted, so it is read. The second is, and it ends before the snapshot.
+    // The first element is not the last one counted, so it is read, and the restore would already have applied it. The
+    // second is the last one counted, and it ends before the snapshot does.
     RecMessage *in = write_and_read(msg, path);
     REQUIRE(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_OKAY);
     CHECK(std::string(got->name) == string_stats[0].name);
@@ -746,7 +748,9 @@ TEST_CASE("RecMessageUnmarshalNext rejects an entry count that does not cover th
   std::filesystem::remove(path);
 }
 
-TEST_CASE("RecMessageUnmarshalFirst is quiet for a snapshot with no entries and no elements", "[librecords][RecMessage]")
+// RecSyncStatsFile() writes no snapshot when there is no persistent stat, so the writer never produces a message with no
+// elements. One is still read quietly when its count says it has none.
+TEST_CASE("RecMessageUnmarshalFirst reads a snapshot with no elements", "[librecords][RecMessage]")
 {
   auto          path = snap_path("empty");
   RecMessageHdr hdr{};
@@ -755,15 +759,32 @@ TEST_CASE("RecMessageUnmarshalFirst is quiet for a snapshot with no entries and 
 
   hdr.o_start = sizeof(RecMessageHdr);
   hdr.o_write = hdr.o_end = sizeof(RecMessageHdr);
-  hdr.entries             = 0;
-  write_snap(path, &hdr, sizeof(hdr));
 
-  warnings().clear();
-  RecMessage *in = RecMessageReadFromDisk(path.c_str());
-  REQUIRE(in != nullptr);
-  CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
-  CHECK(warnings().empty());
-  ats_free(in);
+  SECTION("no entries")
+  {
+    hdr.entries = 0;
+    write_snap(path, &hdr, sizeof(hdr));
+
+    warnings().clear();
+    RecMessage *in = RecMessageReadFromDisk(path.c_str());
+    REQUIRE(in != nullptr);
+    CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK(warnings().empty());
+    ats_free(in);
+  }
+  SECTION("a negative entry count")
+  {
+    hdr.entries = -1;
+    write_snap(path, &hdr, sizeof(hdr));
+
+    warnings().clear();
+    RecMessage *in = RecMessageReadFromDisk(path.c_str());
+    REQUIRE(in != nullptr);
+    CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
+    CHECK_THAT(only_warning(), gives_reason("entry count does not match the snapshot"));
+    ats_free(in);
+  }
+
   std::filesystem::remove(path);
 }
 

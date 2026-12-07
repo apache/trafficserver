@@ -161,6 +161,8 @@ RecMessageMarshal_Realloc(RecMessage *msg, const RecRecord *record)
 // RecMessageUnmarshalFirst
 //-------------------------------------------------------------------------
 
+// The unmarshal functions take a message from RecMessageReadFromDisk(), whose o_end is where the last element ends. A
+// message still being built has o_end at the end of its buffer, so its last element would be rejected.
 int
 RecMessageUnmarshalFirst(RecMessage *msg, RecMessageItr *itr, RecRecord **record)
 {
@@ -247,7 +249,8 @@ RecMessageUnmarshalNext(RecMessage *msg, RecMessageItr *itr, RecRecord **record)
   };
 
   if (itr == nullptr) {
-    // The writer counts every element it stores, so only a message with no elements has no entries.
+    // RecMessageMarshal_Realloc() counts every element it stores, so a count of zero belongs to a message with no
+    // elements, and no count is negative.
     if (msg->entries <= 0) {
       if (msg->entries == 0 && msg->o_end == msg->o_start) {
         return REC_ERR_FAIL;
@@ -285,9 +288,9 @@ RecMessageUnmarshalNext(RecMessage *msg, RecMessageItr *itr, RecRecord **record)
   if (ele_end < offset + ele_size || ele_end > msg->o_end) {
     return corrupt("bad element end");
   }
-  // RecMessageWriteToDisk() ends the message where the last element it wrote ends, so the last element counted must
-  // end there too. One that ends earlier means the count is too small, and the walk would stop at it without reading
-  // the records after it.
+  // RecMessageMarshal_Realloc() ends each element at o_write, and RecMessageWriteToDisk() sets o_end to o_write, so the
+  // last element counted must end at o_end. One that ends earlier means the count is too small, and the walk would
+  // stop at it without reading the records after it.
   int const index = itr == nullptr ? 0 : itr->next;
   if (index + 1 == msg->entries && ele_end != msg->o_end) {
     return corrupt("entry count does not match the snapshot");
