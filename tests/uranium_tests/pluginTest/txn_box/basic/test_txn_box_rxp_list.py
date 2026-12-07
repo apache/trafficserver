@@ -17,9 +17,10 @@
 
 A list with an element that is not a literal, such as an extractor, is kept
 as a list of expressions. Its literal elements are compiled while the
-configuration loads and its other elements are compiled per transaction. The
-comparison matches when any element matches the active feature. A literal that
-does not compile is a configuration error that stops the configuration load.
+configuration loads and its other elements are compiled each time the
+comparison runs. The comparison matches when any element matches the active
+feature. A literal that does not compile is a configuration error that stops the
+configuration load.
 """
 
 import pytest
@@ -110,6 +111,27 @@ def test_txn_box_rxp_list_matches(ats_factory: ATSFactory, services: ServiceFact
     # The extractor element supplies the matching pattern.
     output = request(ats, curl, "/nope", "^nope$")
     assert "X-Rxp-Match: yes" in output, output
+
+
+def test_txn_box_rxp_list_many_groups(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    """A literal with more capture groups than the default match data still matches.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param curl: Transport-aware curl command runner.
+    """
+
+    origin = configure_origin(services)
+    # Eight capture groups need nine match pairs, more than a transaction gets
+    # unless the configuration asks for them.
+    ats = configure_ats(ats_factory, origin, '"^(o)()()()()()()(k)$"')
+
+    origin.start()
+    ats.start()
+    output = request(ats, curl, "/ok", "^zzz$")
+    assert "X-Rxp-Match: yes" in output, output
+    output = request(ats, curl, "/nope", "^zzz$")
+    assert "X-Rxp-Match" not in output, output
 
 
 def test_txn_box_rxp_list_invalid_pattern(ats_factory: ATSFactory, services: ServiceFactory) -> None:

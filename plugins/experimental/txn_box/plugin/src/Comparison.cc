@@ -754,6 +754,7 @@ protected:
       return Errata(S_ERROR, "Invalid type");
     }
 
+    Config            &_cfg; ///< Configuration being loaded.
     Rxp::Options       _rxp_opt;
     std::vector<Item> &_rxp;
   };
@@ -777,6 +778,7 @@ Cmp_RxpList::expr_visitor::operator()(Feature &f)
     rxp_errata.note(R"(While parsing feature expression for "{}" comparison.)", KEY);
     return std::move(rxp_errata);
   }
+  _cfg.require_rxp_group_count(rxp.capture_count());
   _rxp.emplace_back(std::move(rxp));
   return {};
 }
@@ -848,7 +850,7 @@ Rv<Comparison::Handle>
 Cmp_Rxp::expr_visitor::operator()(Expr::List &l)
 {
   auto                      rxm = std::make_unique<Cmp_RxpList>(_rxp_opt);
-  Cmp_RxpList::expr_visitor ev{_rxp_opt, rxm->_rxp};
+  Cmp_RxpList::expr_visitor ev{_cfg, _rxp_opt, rxm->_rxp};
   for (Expr &elt : l._exprs) {
     if (!elt.result_type().can_satisfy(STRING)) {
       return Errata(S_ERROR, R"("{}" literal must be a string.)", KEY);
