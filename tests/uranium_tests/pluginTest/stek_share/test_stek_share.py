@@ -586,7 +586,8 @@ def test_stek_share_reload_after_failed_start(ats_factory: ATSFactory, services:
     wait_for_cluster(_ats_nodes=[ats])
     logs = stop_and_check_one_updater(ats)
     assert most_in_one_log(logs, "Server ID:") == 1, "stek_share did not start raft exactly once"
-    # The updater thread logs its own start line, so order it against the reload that started raft.
+    # The updater logs its start line when it runs, so its absence after the first reload would prove nothing;
+    # require it after the second reload, the one that started raft.
     traffic = ats.traffic_out.read_text(errors="replace")
     reloads = [match.start() for match in re.finditer(re.escape(STEK_SHARE__RELOADING), traffic)]
     assert len(reloads) == 2, f"expected two reloads in traffic.out, found {len(reloads)}"
@@ -757,6 +758,7 @@ def test_stek_share_unexpected_msg_logged(ats_factory: ATSFactory, services: Ser
     wait_for_cluster(_ats_nodes=[ats])
     result = ats.traffic_ctl("plugin", "msg", "stek_share", "bogus", timeout=20)
     assert result.returncode == 0, result.output
+    # The text catches padding printed in place of the message; the end-of-line anchor catches bytes read past its size.
     wait_for_file_lines(ats.diags_log, re.escape(unexpected) + "$", 1, timeout=10)
 
     logs = stop_and_check_one_updater(ats)
