@@ -9913,8 +9913,7 @@ TSLogAddrUnmarshal(char **buf, char *dest, int len)
   } else if (AF_UNIX == raw->_family) {
     LogFieldUn *un = static_cast<LogFieldUn *>(raw);
     ats_unix_set(&endpoint, un->_path, TS_UNIX_SIZE);
-    // Do not trust the stored field to hold a terminator: older writers filled all TS_UNIX_SIZE bytes. Keep sun_path a
-    // terminated string, as the marshalers keep the field, so such a path loses its last byte.
+    // The stored field may lack a terminator; keep sun_path terminated.
     endpoint.sun.sun_path[TS_UNIX_SIZE - 1] = '\0';
     read_len                                = sizeof(*un);
   } else {
