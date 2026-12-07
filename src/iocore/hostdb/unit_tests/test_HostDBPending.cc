@@ -83,6 +83,23 @@ queue_lookup(Client *client)
   return c;
 }
 
+// A client that runs the lookup timeout of another waiter from its callback, as a timeout on a different thread can.
+struct TimeoutClient : Client {
+  HostDBContinuation *other = nullptr;
+
+  TimeoutClient() { SET_HANDLER(&TimeoutClient::run_timeout); }
+
+  int
+  run_timeout(int event, void *data)
+  {
+    Event timeout;
+    timeout.ethread = this_ethread();
+    SCOPED_MUTEX_LOCK(lock, other->mutex, this_ethread());
+    other->dnsPendingEvent(EVENT_INTERVAL, &timeout);
+    return lookup_done(event, data);
+  }
+};
+
 void
 cancel_and_free(HostDBContinuation *c)
 {
@@ -123,4 +140,63 @@ TEST_CASE("A pending DNS waiter calls back one time on a timeout", "[hostdb]")
 
   REQUIRE(hostDB.remove_from_pending_dns_for_hash(owner->hash.hash, owner));
   cancel_and_free(owner);
+}
+
+TEST_CASE("The DNS owner frees a cancelled pending DNS waiter", "[hostdb]")
+{
+  Client              owner_client;
+  Client              client;
+  HostDBContinuation *owner  = queue_lookup(&owner_client);
+  HostDBContinuation *waiter = queue_lookup(&client);
+  int                 refs   = client.mutex->refcount();
+
+  {
+    SCOPED_MUTEX_LOCK(lock, client.mutex, this_ethread());
+    waiter->action.cancel();
+  }
+  owner->remove_and_trigger_pending_dns();
+
+  // A freed waiter releases its reference to the mutex of the client.
+  CHECK(client.mutex->refcount() == refs - 1);
+  CHECK(client.callbacks == 0);
+
+  cancel_and_free(owner);
+}
+
+TEST_CASE("A waiter that the DNS owner took is not freed by its timeout", "[hostdb]")
+{
+  int const enabled = hostdb_enable;
+  hostdb_enable     = 0;
+
+  Client              owner_client;
+  TimeoutClient       first_client;
+  Client              second_client;
+  Client              third_client;
+  HostDBContinuation *owner = queue_lookup(&owner_client);
+  queue_lookup(&first_client);
+  HostDBContinuation *second = queue_lookup(&second_client);
+  queue_lookup(&third_client);
+  first_client.other = second;
+
+  SECTION("the second waiter is live")
+  {
+    owner->remove_and_trigger_pending_dns();
+    CHECK(second_client.callbacks == 1);
+  }
+
+  SECTION("the second waiter is cancelled")
+  {
+    {
+      SCOPED_MUTEX_LOCK(lock, second_client.mutex, this_ethread());
+      second->action.cancel();
+    }
+    owner->remove_and_trigger_pending_dns();
+    CHECK(second_client.callbacks == 0);
+  }
+
+  CHECK(first_client.callbacks == 1);
+  CHECK(third_client.callbacks == 1);
+
+  cancel_and_free(owner);
+  hostdb_enable = enabled;
 }
