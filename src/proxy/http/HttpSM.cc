@@ -2471,7 +2471,7 @@ HttpSM::add_to_existing_request()
 
   IpEndpoint ip;
   ip.assign(&s.current.server->dst_addr.sa);
-  std::string_view proposed_sni      = this->get_outbound_sni();
+  std::string_view proposed_sni      = this->get_outbound_wire_sni();
   std::string_view proposed_cert     = this->get_outbound_cert();
   std::string_view proposed_hostname = this->t_state.current.server->name;
   auto [iter_start, iter_end]        = ethread->connecting_pool->m_ip_pool.equal_range(ip);
@@ -5779,18 +5779,23 @@ HttpSM::get_outbound_sni() const
 }
 
 std::string_view
-HttpSM::get_outbound_sni_for_cert_verification() const
+HttpSM::get_outbound_sni_hostname() const
 {
-  auto zret = this->get_outbound_sni();
-  if (zret.empty()) {
-    zret = t_state.hdr_info.server_request.host_get();
+  if (t_state.txn_conf->ssl_client_sni_policy != nullptr &&
+      !strcmp(t_state.txn_conf->ssl_client_sni_policy, "verify_with_name_source")) {
+    return t_state.hdr_info.server_request.host_get();
   }
-  if (zret.empty()) {
-    if (t_state.current.server != nullptr && t_state.current.server->name != nullptr) {
-      zret = t_state.current.server->name;
-    }
+  return {};
+}
+
+std::string_view
+HttpSM::get_outbound_wire_sni() const
+{
+  // A connection sends sni_hostname if it has one and sni_servername otherwise, and neither holds an IP literal.
+  if (auto const hostname = NetVCOptions::get_sendable_sni(this->get_outbound_sni_hostname()); !hostname.empty()) {
+    return hostname;
   }
-  return zret;
+  return NetVCOptions::get_sendable_sni(this->get_outbound_sni());
 }
 
 bool
@@ -6265,7 +6270,7 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
       SET_CONTINUATION_HANDLER(new_entry, &ConnectingEntry::state_http_server_open);
       new_entry->ipaddr.assign(&t_state.current.server->dst_addr.sa);
       new_entry->hostname            = t_state.current.server->name;
-      new_entry->sni                 = this->get_outbound_sni();
+      new_entry->sni                 = this->get_outbound_wire_sni();
       new_entry->cert_name           = this->get_outbound_cert();
       new_entry->is_no_plugin_tunnel = plugin_tunnel_type == HttpPluginTunnel_t::NONE;
       if (t_state.outbound_conn_track_state.is_active()) {
@@ -6288,13 +6293,8 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
     if (sni_name.length() > 0) {
       opt.set_sni_servername(sni_name.data(), sni_name.length());
     }
-    if (t_state.txn_conf->ssl_client_sni_policy != nullptr &&
-        !strcmp(t_state.txn_conf->ssl_client_sni_policy, "verify_with_name_source")) {
-      // also set sni_hostname with host header from server request in this policy
-      auto host{t_state.hdr_info.server_request.host_get()};
-      if (!host.empty()) {
-        opt.set_sni_hostname(host.data(), static_cast<int>(host.length()));
-      }
+    if (auto const host = this->get_outbound_sni_hostname(); !host.empty()) {
+      opt.set_sni_hostname(host.data(), host.length());
     }
     if (t_state.server_info.name) {
       opt.set_ssl_servername(t_state.server_info.name);

@@ -74,8 +74,6 @@ public:
   /** @return true if a session established with @a session_sni may carry a request whose outbound
       SNI is @a proposed_sni.
 
-      The comparison is against the SNI a new connection for the request would send, so an IP
-      literal @a proposed_sni, which is never sent, matches a session established without an SNI.
       @a session_sni comes from TLSSNISupport and is "" rather than nullptr when the connection sent
       no name, so a session established without an SNI matches an empty @a proposed_sni.
       A nullptr @a session_sni is treated the same as "".

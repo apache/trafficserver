@@ -269,14 +269,9 @@ struct NetVCOptions {
   self &
   set_sni_hostname(const char *name, size_t len)
   {
-    IpEndpoint ip;
+    std::string_view const sni = name != nullptr ? get_sendable_sni({name, len}) : std::string_view{};
 
-    // Literal IPv4 and IPv6 addresses are not permitted in "HostName".(rfc6066#section-3)
-    if (name && len && ats_ip_pton(std::string_view(name, len), &ip) != 0) {
-      sni_hostname = ats_strndup(name, len);
-    } else {
-      sni_hostname = nullptr;
-    }
+    sni_hostname = sni.empty() ? nullptr : ats_strndup(sni.data(), sni.size());
     return *this;
   }
 

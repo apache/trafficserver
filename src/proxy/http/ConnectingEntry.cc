@@ -135,10 +135,9 @@ ConnectingEntry::state_http_server_open(int event, void *data)
         for (HttpSM *sm : connect_sms) {
           // Only a pinned key set can vouch for a raw public key origin, so a transaction joins this session only if
           // validate_pinned_origin() accepts it for the transaction's own set and policy.
-          bool const verified = raw_public_key ?
-                                  ServerSessionPool::validate_pinned_origin(sm, session_netvc) :
-                                  validate_server_certificate_hostname(session_netvc, sm->get_outbound_sni_for_cert_verification(),
-                                                                       &sm->t_state.current.server->dst_addr.sa);
+          bool const verified = raw_public_key ? ServerSessionPool::validate_pinned_origin(sm, session_netvc) :
+                                                 validate_server_certificate_hostname(session_netvc, sm->get_outbound_sni(),
+                                                                                      &sm->t_state.current.server->dst_addr.sa);
           handoffs.emplace_back(sm, verified);
           session_handed_off = session_handed_off || verified;
         }

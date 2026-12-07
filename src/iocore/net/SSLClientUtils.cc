@@ -330,9 +330,10 @@ is_cert_for_origin(NetVConnection *netvc, X509 *cert, bool enforce_mode)
   return verified;
 }
 
-// Matches the identity a fresh handshake for a transaction would check: identity, the transaction's name for the
-// origin, as a DNS-ID if a connection would send it as SNI, and otherwise destination, the address the transaction
-// would connect to, since a connection sends no SNI for an IP literal and the handshake then checks the address.
+// Matches the identity a fresh handshake for a transaction would check: identity, the transaction's verification name
+// for the origin, as a DNS-ID if a connection would send it as SNI, and otherwise destination, the address the
+// transaction would connect to, since a connection given an empty name or an IP literal sends no SNI and the handshake
+// then checks the address.
 bool
 is_cert_for_reference_identity(X509 *cert, std::string_view identity, sockaddr const *destination, char **matched_name)
 {
@@ -647,7 +648,7 @@ origin_rpk_pin_matches([[maybe_unused]] NetVConnection *netvc, [[maybe_unused]] 
 bool
 validate_server_certificate_hostname(NetVConnection *netvc, std::string_view hostname, sockaddr const *destination)
 {
-  if (netvc == nullptr || hostname.empty() || netvc->options.verifyServerPolicy == YamlSNIConfig::Policy::DISABLED) {
+  if (netvc == nullptr || netvc->options.verifyServerPolicy == YamlSNIConfig::Policy::DISABLED) {
     return true;
   }
 

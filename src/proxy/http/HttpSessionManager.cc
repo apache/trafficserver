@@ -62,8 +62,7 @@ validate_session_origin_cert(HttpSM *sm, PoolableSession *session)
   if (!session->is_multiplexing()) {
     return true;
   }
-  return validate_server_certificate_hostname(netvc, sm->get_outbound_sni_for_cert_verification(),
-                                              &sm->t_state.current.server->dst_addr.sa);
+  return validate_server_certificate_hostname(netvc, sm->get_outbound_sni(), &sm->t_state.current.server->dst_addr.sa);
 }
 
 } // end anonymous namespace
@@ -172,7 +171,7 @@ ServerSessionPool::validate_sni(HttpSM *sm, NetVConnection *netvc)
   if (sm->t_state.scheme == URL_WKSIDX_HTTPS) {
     if (auto snis = netvc->get_service<TLSSNISupport>(); snis) {
       const char      *session_sni  = snis->get_sni_server_name();
-      std::string_view proposed_sni = sm->get_outbound_sni();
+      std::string_view proposed_sni = sm->get_outbound_wire_sni();
       Dbg(dbg_ctl_http_ss, "validate_sni proposed_sni=%.*s, sni=%s", static_cast<int>(proposed_sni.length()), proposed_sni.data(),
           session_sni);
       retval = sni_matches(proposed_sni, session_sni);
@@ -186,9 +185,10 @@ ServerSessionPool::validate_sni(HttpSM *sm, NetVConnection *netvc)
 bool
 ServerSessionPool::sni_matches(std::string_view proposed_sni, const char *session_sni)
 {
-  // get_sni_server_name() yields "" rather than nullptr when the connection sent no name, and a
-  // session that sent none must be reusable by a request whose new connection would send none.
-  return NetVCOptions::get_sendable_sni(proposed_sni) == std::string_view{session_sni != nullptr ? session_sni : ""};
+  // A plain comparison, because get_sni_server_name() yields "" rather than nullptr when the
+  // connection sent no name, and a session that sent none must be reusable by a request whose
+  // outbound SNI is empty.
+  return proposed_sni == std::string_view{session_sni != nullptr ? session_sni : ""};
 }
 
 bool
