@@ -1130,7 +1130,9 @@ ats_unix_set(IpEndpoint *dst, const char *path, int len)
 }
 
 /** Write a null terminated string for @a addr to @a dst.
-    A buffer of size INET6_ADDRSTRLEN suffices, including a terminating nul.
+    For an IP address, a buffer of size INET6_ADDRSTRLEN suffices, including a terminating nul.
+    For AF_UNIX the path is copied with strncpy bounded only by @a size, so @a dst is terminated only if the path is
+    shorter than @a size, and sun_path must be terminated if @a size is larger than TS_UNIX_SIZE.
  */
 const char *ats_ip_ntop(const sockaddr *addr, ///< Address.
                         char           *dst,  ///< Output buffer.
@@ -1138,7 +1140,9 @@ const char *ats_ip_ntop(const sockaddr *addr, ///< Address.
 );
 
 /** Write a null terminated string for @a addr to @a dst.
-    A buffer of size INET6_ADDRSTRLEN suffices, including a terminating nul.
+    For an IP address, a buffer of size INET6_ADDRSTRLEN suffices, including a terminating nul.
+    For AF_UNIX the path is copied with strncpy bounded only by @a size, so @a dst is terminated only if the path is
+    shorter than @a size, and sun_path must be terminated if @a size is larger than TS_UNIX_SIZE.
  */
 inline const char *
 ats_ip_ntop(IpEndpoint const *addr, ///< Address.
@@ -1157,7 +1161,9 @@ using ip_text_buffer = char[INET6_ADDRSTRLEN];
 using ip_port_text_buffer = char[INET6_ADDRPORTSTRLEN];
 
 /** Write a null terminated string for @a addr to @a dst with port.
-    A buffer of size INET6_ADDRPORTSTRLEN suffices, including a terminating nul.
+    For an IP address, a buffer of size INET6_ADDRPORTSTRLEN suffices, including a terminating nul.
+    The address goes through ats_ip_ntop into a buffer of INET6_ADDRPORTSTRLEN bytes, so an AF_UNIX path must be
+    shorter than INET6_ADDRPORTSTRLEN.
  */
 const char *ats_ip_nptop(const sockaddr *addr, ///< Address.
                          char           *dst,  ///< Output buffer.
@@ -1165,7 +1171,9 @@ const char *ats_ip_nptop(const sockaddr *addr, ///< Address.
 );
 
 /** Write a null terminated string for @a addr to @a dst with port.
-    A buffer of size INET6_ADDRPORTSTRLEN suffices, including a terminating nul.
+    For an IP address, a buffer of size INET6_ADDRPORTSTRLEN suffices, including a terminating nul.
+    The address goes through ats_ip_ntop into a buffer of INET6_ADDRPORTSTRLEN bytes, so an AF_UNIX path must be
+    shorter than INET6_ADDRPORTSTRLEN.
  */
 inline const char *
 ats_ip_nptop(IpEndpoint const *addr, ///< Address.
