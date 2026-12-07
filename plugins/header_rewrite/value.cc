@@ -57,6 +57,9 @@ Value::set_value(const std::string &val, Statement *owner)
       std::unique_ptr<Condition> tcond_val;
 
       if (token.substr(0, 2) == "%{") {
+        if (token.size() < 3 || token.back() != '}') {
+          throw std::runtime_error("unterminated condition in value: " + token);
+        }
         std::string    cond_token = token.substr(2, token.size() - 3);
         swoc::TextView cond_name{cond_token};
 
