@@ -92,6 +92,8 @@ void *malloc_new(InkFreeList *f);
 void  malloc_free(InkFreeList *f, void *item);
 void  malloc_bulkfree(InkFreeList *f, void *head, void *tail, size_t num_item);
 
+std::size_t get_chunk_alignment(std::size_t cell_alignment, bool use_hugepages);
+
 const ink_freelist_ops  malloc_ops   = {malloc_new, malloc_free, malloc_bulkfree};
 const ink_freelist_ops  freelist_ops = {freelist_new, freelist_free, freelist_bulkfree};
 const ink_freelist_ops *default_ops  = &freelist_ops;
@@ -153,19 +155,12 @@ ink_freelist_init(InkFreeList **fl, const char *name, uint32_t type_size, uint32
   f->name = name;
   /* quick test for power of 2 */
   ink_assert(!(alignment & (alignment - 1)));
-  // It is never useful to have alignment requirement looser than a page size
-  // so clip it. This makes the item alignment checks in the actual allocator simpler.
-  f->alignment         = alignment;
   f->use_hugepages     = ats_hugepage_enabled() && use_hugepages;
   f->hugepages_failure = 0;
+  f->alignment         = get_chunk_alignment(alignment, f->use_hugepages);
   if (f->use_hugepages) {
-    // for hugepages, always make the allocation alignment on a hugepage boundary
-    f->alignment = ats_hugepage_size();
     f->type_size = type_size;
   } else {
-    if (f->alignment > ats_pagesize()) {
-      f->alignment = ats_pagesize();
-    }
     // Make sure we align *all* the objects in the allocation, not just the first one
     f->type_size = INK_ALIGN(type_size, f->alignment);
   }
@@ -182,6 +177,26 @@ ink_freelist_init(InkFreeList **fl, const char *name, uint32_t type_size, uint32
 
   *fl = f;
 }
+
+namespace
+{
+
+std::size_t
+get_chunk_alignment(std::size_t cell_alignment, bool use_hugepages)
+{
+  if (use_hugepages) {
+    // for hugepages, always make the allocation alignment on a hugepage boundary
+    return ats_hugepage_size();
+  } else if (cell_alignment > ats_pagesize()) {
+    // It is never useful to have alignment requirement looser than a page size
+    // so clip it. This makes the item alignment checks in the actual allocator simpler.
+    return ats_pagesize();
+  } else {
+    return cell_alignment;
+  }
+}
+
+} // end anonymous namespace
 
 void
 ink_freelist_madvise_init(InkFreeList **fl, const char *name, uint32_t type_size, uint32_t chunk_size, uint32_t alignment,
