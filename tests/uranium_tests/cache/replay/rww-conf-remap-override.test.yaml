@@ -43,6 +43,8 @@ urtest:
       proxy.config.diags.debug.enabled: 1
       proxy.config.diags.debug.tags: 'http|cache|http_cache'
       proxy.config.cache.enable_read_while_writer: 0
+      # Positive background fill conflicts with read-while-writer, so rules that want it must override this to zero.
+      proxy.config.http.background_fill_completed_threshold: 0.5
       proxy.config.cache.read_while_writer.max_retries: 30
       proxy.config.http.cache.open_write_fail_action: 5
       proxy.config.http.cache.max_open_write_retries: 1
@@ -57,6 +59,7 @@ urtest:
           - name: "conf_remap.so"
             args:
               - "proxy.config.cache.enable_read_while_writer=1"
+              - "proxy.config.http.background_fill_completed_threshold=0"
 
       - from: "http://rww-off.example.com/"
         to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
@@ -67,7 +70,15 @@ urtest:
           - name: "conf_remap.so"
             args:
               - "proxy.config.cache.enable_read_while_writer=1"
+              - "proxy.config.http.background_fill_completed_threshold=0"
               - "proxy.config.cache.read_while_writer.max_retries=0"
+
+      - from: "http://rww-background-fill.example.com/"
+        to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
+        plugins:
+          - name: "conf_remap.so"
+            args:
+              - "proxy.config.cache.enable_read_while_writer=1"
 
 sessions:
   # Override on: the second request waits for the first fill.
@@ -213,6 +224,59 @@ sessions:
             fields:
               - [uuid, no-retries-second]
               - [Host, rww-no-retries.example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 100]
+              - [Cache-Control, "max-age=300"]
+              - [X-Response, second-origin]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, {value: 'second-origin', as: equal}]
+
+  # Override on but the inherited background fill threshold is positive: read-while-writer stays off.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /slowfile-background-fill
+          headers:
+            fields:
+              - [uuid, background-fill-first]
+              - [Host, rww-background-fill.example.com]
+
+        server-response:
+          delay: 1s
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 100]
+              - [Cache-Control, "max-age=300"]
+              - [X-Response, first-origin]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, {value: 'first-origin', as: equal}]
+
+  - transactions:
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /slowfile-background-fill
+          headers:
+            fields:
+              - [uuid, background-fill-second]
+              - [Host, rww-background-fill.example.com]
 
         server-response:
           status: 200
