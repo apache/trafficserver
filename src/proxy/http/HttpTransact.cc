@@ -941,6 +941,17 @@ how_to_open_connection(HttpTransact::State *s)
   // the URL and key its late lock will use.
   if (s->cache_open_write_deferred) {
     save_uncacheable_memo_write_key(s);
+    // With a cache open write fail action of 5 or 6, a miss that does not defer runs the held-back
+    // cache lookup complete hook once the lock it issues here returns, so a plugin that rewrites
+    // the URL in that hook moves neither its key nor its origin request. A deferred miss runs the
+    // hook at the same point, after the save above, and goes on to the origin the same way.
+    if (s->cache_lookup_complete_deferred) {
+      TxnDbg(dbg_ctl_http_trans, "Firing deferred CACHE_LOOKUP_COMPLETE with MISS for a deferred cache write");
+      s->cache_lookup_complete_deferred = false;
+      s->cache_lookup_result            = HttpTransact::CacheLookupResult_t::MISS;
+      s->transact_return_point          = HttpTransact::handle_cache_write_lock_go_to_origin_continue;
+      return HttpTransact::StateMachineAction_t::API_CACHE_LOOKUP_COMPLETE;
+    }
   }
 
   // Originally we returned which type of server to open
@@ -3616,12 +3627,10 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
 /** Save the URL and key a deferred miss's late write lock uses. They are taken in
     how_to_open_connection(), where a miss that does not defer issues its lock, so they reflect any
     origin DNS hook just as that lock would. Saved once per leg, so an origin retry that passes
-    through there again keeps them, as it keeps a lock taken there.
-
-    One hook does see the two apart: with a cache open write fail action of 5 or 6, a miss that
-    does not defer runs the cache lookup complete hook after its lock, while a deferred miss runs it
-    before this save, so a plugin that rewrites the URL or changes the ignore_query or generation
-    setting in that hook moves only the deferred write.
+    through there again keeps them, as it keeps a lock taken there. With a cache open write fail
+    action of 5 or 6, how_to_open_connection() runs the held-back cache lookup complete hook just
+    after this save, as a miss that does not defer runs it just after its lock, so a plugin that
+    rewrites the URL or changes the ignore_query or generation setting in that hook moves neither.
  */
 static void
 save_uncacheable_memo_write_key(HttpTransact::State *s)
@@ -3980,7 +3989,9 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
   // In that case, the hook will fire later:
   // - If READ_RETRY finds HIT: handle_cache_write_lock fires CACHE_LOOKUP_COMPLETE with HIT
   // - If READ_RETRY finds MISS: We come back here with write_lock_state == READ_RETRY
-  if (s->cache_lookup_complete_deferred) {
+  // A deferred miss has no lock to wait for, but holds the hook until how_to_open_connection(), where
+  // a miss that does not defer issues its lock, so that the hook runs after its write key is saved.
+  if (s->cache_lookup_complete_deferred && !s->cache_open_write_deferred) {
     if (s->cache_info.action == CacheAction_t::NO_ACTION || s->cache_info.write_lock_state == CacheWriteLock_t::READ_RETRY) {
       TxnDbg(dbg_ctl_http_trans, "Firing deferred CACHE_LOOKUP_COMPLETE with MISS (action=%d, write_lock_state=%d)",
              static_cast<int>(s->cache_info.action), static_cast<int>(s->cache_info.write_lock_state));

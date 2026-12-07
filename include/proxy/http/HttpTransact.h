@@ -719,12 +719,11 @@ public:
 
     /// The URL a deferred miss takes its late write lock under: normally the one its lock would have
     /// used had the miss not deferred. Saved where that lock would have been issued, as the request
-    /// goes to the origin and so after any origin DNS hook, and kept until a redirect starts a new
-    /// leg; only a write under uncacheable_memo_late_lock uses it. In two cases it can differ from
-    /// the URL a lock that did not defer would use: with a cache open write fail action of 5 or 6,
-    /// the cache lookup complete hook runs before the save but after that lock (see
-    /// save_uncacheable_memo_write_key()); and with a transform that caches its transformed copy
-    /// beside the untransformed one, the transform's second lock is taken later, as described at
+    /// goes to the origin and so after any origin DNS hook but before a held-back cache lookup
+    /// complete hook (see save_uncacheable_memo_write_key()), and kept until a redirect starts a new
+    /// leg; only a write under uncacheable_memo_late_lock uses it. With a transform that caches its
+    /// transformed copy beside the untransformed one, it can differ from the URL a lock that did not
+    /// defer would use: the transform's second lock is taken later, as described at
     /// uncacheable_memo_late_lock.
     URL uncacheable_memo_write_url;
 
