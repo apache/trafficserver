@@ -31,7 +31,8 @@
 # nothing under /memo/o-rw. Then two no-store answers remember /memo/t, and the
 # sixth request, a deferred miss, must take its transform's lock under
 # /memo/t-rw, which no other request here locks, while its untransformed copy
-# is stored under /memo/t, which the seventh request hits.
+# is stored under /memo/t, which the seventh request hits, and nothing under
+# /memo/t-rw, which the eighth request misses.
 
 meta:
   version: "1.0"
@@ -268,5 +269,31 @@ sessions:
       headers:
         fields:
         - [X-Which, {value: t3, as: equal}]
+      content:
+        verify: {value: xxx, as: equal}
+  - client-request:
+      method: GET
+      url: /memo/t-rw
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, t5]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, t5]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: t5, as: equal}]
       content:
         verify: {value: xxx, as: equal}
