@@ -15,8 +15,9 @@
 --  limitations under the License.
 
 -- Rewrites the request path at the cache lookup complete hook when the request
--- carries X-Rewrite-At-Clc, and names in an X-Clc response header the lookup
--- status each run of that hook saw, in order, or "none" if it did not run.
+-- carries X-Rewrite-At-Clc. On every request it also names, in an X-Clc response
+-- header, the lookup status each run of that hook saw, in order, or "none" if
+-- it did not run.
 function status_name(status)
   if status == TS_LUA_CACHE_LOOKUP_MISS then
     return 'MISS'

@@ -33,8 +33,10 @@
 # ran exactly once, with MISS on a miss whether it deferred or not. The last two
 # check a miss that ends before the origin. Once the eighth and ninth no-store
 # answers remember /memo/c-rw, the tenth, an only-if-cached request for it,
-# defers and must not run the held-back hook, just as the eleventh, an
-# only-if-cached miss that would wait for its lock, does not.
+# defers and does not run the held-back hook, as the eleventh, an
+# only-if-cached miss that would wait for its lock, does not. These two pin
+# that the two misses match, not that skipping the hook is right: a change that
+# runs it for one should run it for both and update both checks.
 
 meta:
   version: "1.0"
@@ -62,8 +64,9 @@ urtest:
     remap_config:
       - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/remember_uncacheable_late_clc_rewrite.lua"
 
-    # The sixth and the tenth requests defer their write locks; the second and the seventh
-    # are the only hits.
+    # The fifth and the ninth answers remember /memo/c and /memo/c-rw (admits), the sixth and
+    # the tenth requests defer their write locks (hits), and the second and the seventh are the
+    # only cache hits.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.hits
         value: 2
@@ -80,6 +83,8 @@ urtest:
             description: 'The Lua script rewrote the first request at the cache lookup complete hook'
           - expression: 'cache lookup complete hook rewrote the request path to /memo/c-rw'
             description: 'The Lua script rewrote the deferred miss at the cache lookup complete hook'
+          - expression: '\[9\] deferring the cache write until the response arrives'
+            description: 'The tenth request, only-if-cached on a remembered URL, deferred its write lock'
           - expression: 'saved the late write URL http://127\.0\.0\.1:[0-9]+/memo/c\s'
             description: 'The deferred miss saved its late write URL before the hook rewrote it'
           - expression: 'late write lock: the saved write URL replaces http://127\.0\.0\.1:[0-9]+/memo/c-rw'
@@ -87,6 +92,14 @@ urtest:
         excludes:
           - expression: 'saved the late write URL .*/memo/c-rw'
             description: 'The late write URL was saved before the hook rewrote it'
+
+  # A cache open write fail action of 6 holds the hook back the same way, and a miss has no
+  # stale copy to fall back on, so every check holds unchanged.
+  variants:
+    - name: read-retry-stale
+      ats:
+        records_config:
+          proxy.config.http.cache.open_write_fail_action: 6
 
 sessions:
 - transactions:
