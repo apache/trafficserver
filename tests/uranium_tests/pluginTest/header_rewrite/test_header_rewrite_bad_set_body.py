@@ -104,6 +104,22 @@ def test_header_rewrite_bad_set_body(ats_factory: ATSFactory) -> None:
             None,
             None,
         ),
+        ("duplicate-expansion-mod", [hook, "set-header X-Path %{CLIENT-URL:PATH [NORM,NORM]}"], r"Duplicate modifier", None, None),
+        ("unknown-expansion", [hook, "set-header X-Test %{NO-SUCH-CONDITION}"], r"unknown condition in value", None, None),
+        (
+            "conflicting-connectives",
+            [hook, "cond %{CLIENT-HEADER:foo} =bar [OR,AND]", "set-header X-Test yes"],
+            r"Can't have both AND and OR",
+            None,
+            None,
+        ),
+        (
+            "modified-else",
+            [hook, "cond %{CLIENT-HEADER:foo} =bar", "set-header X-Test yes", "else [AD]", "set-header X-Test no"],
+            r"Unknown modifier",
+            None,
+            None,
+        ),
         (
             "duplicate-hook-modifiers",
             ["cond %{READ_RESPONSE_HDR_HOOK} [AND,AND]", "  set-header X-Test yes"],
