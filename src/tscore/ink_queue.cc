@@ -249,7 +249,10 @@ freelist_new(InkFreeList *f)
       }
 
       if (newp == nullptr) {
-        newp = ats_memalign(alignment, INK_ALIGN(alloc_size, alignment));
+        // Regular pages back this chunk even if huge pages were requested, so
+        // hugepage alignment would only inflate the mapping and risk ENOMEM.
+        alignment = get_chunk_alignment(f->alignment, false);
+        newp      = ats_memalign(alignment, INK_ALIGN(alloc_size, alignment));
       }
 
       if (f->advice) {
