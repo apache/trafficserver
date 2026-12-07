@@ -15,8 +15,12 @@
 #  limitations under the License.
 """Each certificate of an RSA+EC line is served with its own ssl_ca_name chain and OCSP response."""
 
+import errno
 import re
+import select
+import socket
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,6 +63,67 @@ class LineCertificate:
 
     ocsp_response: Path
     """The certificate's prefetched OCSP response."""
+
+
+def s_client_uses_quic() -> bool:
+    """Return whether openssl s_client speaks QUIC.
+
+    An s_client built without QUIC can still list and accept -quic, and it then connects over TCP. So rather
+    than trusting the option, this listens on UDP and TCP at one port and sees which one ``s_client -quic``
+    uses.
+
+    :raises RuntimeError: If s_client sent nothing to either listener, so a probe that went wrong can't pass
+        for a missing feature, or if no port was free for both protocols.
+    """
+
+    help_result = subprocess.run(("openssl", "s_client", "-help"), capture_output=True, text=True, check=False)
+    # An s_client that doesn't know -quic rejects it without connecting, so the probe below can't tell it apart from a
+    # probe that went wrong.
+    if "-quic" not in help_result.stdout + help_result.stderr:
+        return False
+    for _ in range(10):
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            udp.bind(("127.0.0.1", 0))
+            port = udp.getsockname()[1]
+            try:
+                tcp.bind(("127.0.0.1", port))
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                continue
+            tcp.listen(1)
+            client = subprocess.Popen(
+                ("openssl", "s_client", "-quic", "-alpn", "h3", "-connect", f"127.0.0.1:{port}"),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            # Matches the 30 seconds the harness gives each command, so the probe never gives up where the test's own
+            # s_client would still have had time.
+            deadline = time.monotonic() + 30
+            ready: list[socket.socket] = []
+            try:
+                while not ready and time.monotonic() < deadline:
+                    exited = client.poll() is not None
+                    # After the client exits, one last look still finds what it sent before exiting.
+                    ready, _, _ = select.select([udp, tcp], [], [], 0 if exited else 0.2)
+                    if exited:
+                        break
+            finally:
+                client.kill()
+                _, client_errors = client.communicate()
+            if udp in ready:
+                return True
+            if tcp in ready:
+                return False
+            raise RuntimeError(f"openssl s_client -quic sent nothing to the UDP or TCP listener:\n{client_errors}")
+        finally:
+            udp.close()
+            tcp.close()
+    raise RuntimeError("no port on 127.0.0.1 was free for both UDP and TCP")
 
 
 def run_openssl(*arguments: str | Path) -> None:
@@ -159,17 +224,7 @@ def start_ats(ats_factory: ATSFactory, version: str) -> tuple[ATS, dict[str, Lin
         openssl_version = re.search(r"\d+(?:\.\d+)+", subprocess.check_output(("openssl", "version"), text=True))
         if openssl_version is None or tuple(int(part) for part in openssl_version.group().split(".")) < (3, 5, 0):
             pytest.skip("s_client needs OpenSSL 3.5 or later for QUIC")
-        # s_client can accept -quic even when built without QUIC, and it then connects over TCP. Only a build with QUIC
-        # requires ALPN, so this refusal identifies one without connecting.
-        probe = subprocess.run(
-            ("openssl", "s_client", "-quic", "-connect", "127.0.0.1:1"),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if "QUIC requires ALPN" not in probe.stderr:
+        if not s_client_uses_quic():
             pytest.skip("s_client lacks QUIC support")
 
     certificates = {
