@@ -63,8 +63,8 @@ constexpr int FALLBACK_SETUP_ERROR = 2;
 constexpr int FALLBACK_MISALIGNED  = 3;
 constexpr int FALLBACK_UNSUPPORTED = 77;
 
-int                        run_in_child(int (*body)());
-int                        check_hugepage_fallback();
+[[maybe_unused]] int       run_in_child(int (*body)());
+[[maybe_unused]] int       check_hugepage_fallback();
 std::optional<std::size_t> arrange_detectable_fallback();
 void                       prepare_for_expected_abort();
 void                       cap_address_space(std::size_t headroom);
