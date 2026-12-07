@@ -16,7 +16,7 @@
 
 
 # With a cache open write fail action of 5 or 6, a miss that does not defer runs
-# the cache lookup complete hook only once its write lock is issued, after the
+# the cache lookup complete hook only once its write lock returns, after the
 # request to the origin is built and the lock's key is taken, so a plugin that
 # rewrites the request URL in that hook moves neither. A deferred miss must keep
 # that order. The first three requests show it for a miss that does not defer:
@@ -71,8 +71,10 @@ urtest:
             description: 'The Lua script rewrote the first request at the cache lookup complete hook'
           - expression: 'cache lookup complete hook rewrote the request path to /memo/c-rw'
             description: 'The Lua script rewrote the deferred miss at the cache lookup complete hook'
-          - expression: 'late write lock: the saved write URL replaces'
-            description: 'The sixth answer issued its late write lock'
+          - expression: 'saved the late write URL http://127\.0\.0\.1:[0-9]+/memo/c\s'
+            description: 'The deferred miss saved its late write URL before the hook rewrote it'
+          - expression: 'late write lock: the saved write URL replaces http://127\.0\.0\.1:[0-9]+/memo/c-rw'
+            description: 'The sixth answer took its late write lock under the saved URL, not the rewritten one'
         excludes:
           - expression: 'saved the late write URL .*/memo/c-rw'
             description: 'The late write URL was saved before the hook rewrote it'

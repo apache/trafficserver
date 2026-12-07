@@ -717,8 +717,8 @@ public:
     /// Only a redirect leg reads it.
     std::optional<CryptoHash> uncacheable_memo_first_leg_key;
 
-    /// The URL a deferred miss takes its late write lock under: normally the one its lock would have
-    /// used had the miss not deferred. Saved where that lock would have been issued, as the request
+    /// The URL a deferred miss takes its late write lock under: the one its lock would have used had
+    /// the miss not deferred. Saved where that lock would have been issued, as the request
     /// goes to the origin and so after any origin DNS hook but before a held-back cache lookup
     /// complete hook (see save_uncacheable_memo_write_key()), and kept until a redirect starts a new
     /// leg; only the lock taken under uncacheable_memo_late_lock uses it.

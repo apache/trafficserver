@@ -22,7 +22,8 @@
 # arrives, that lock is on the rewritten URL. A deferred miss's saved URL and key
 # are for its own late lock only, so its transform's second lock must be taken
 # the same way. That lock stores nothing: ATS writes the transformed copy only
-# when it does not cache the untransformed one, and then through the first lock.
+# when it does not cache the untransformed one, and then, for an origin
+# response, through the first lock.
 # The Lua script upper-cases the body of a request that carries X-Transform,
 # asks to cache both copies, and rewrites the request path to the one the
 # response names in X-Rewrite. The first three requests show it for a miss that
@@ -74,6 +75,8 @@ urtest:
             description: 'The Lua script rewrote the first request once its response arrived'
           - expression: 'read response hook rewrote the request path to /memo/t-rw'
             description: 'The Lua script rewrote the deferred miss once its response arrived'
+          - expression: 'writing to cache with URL http://127\.0\.0\.1:[0-9]+/memo/o-rw'
+            description: 'The miss that did not defer took its transform second lock under the rewritten URL'
           - expression: 'late write lock: the saved write URL replaces'
             description: 'The sixth answer issued its late write lock under the saved URL'
           - expression: 'writing to cache with URL http://127\.0\.0\.1:[0-9]+/memo/t-rw'
