@@ -292,8 +292,8 @@ Display the current value of a configuration record.
    Use the token to:
 
    - **Monitor** a reload in real-time: ``traffic_ctl config reload -t <token> -m``
-   - **Query** the final status: ``traffic_ctl config status -t <token>``
-   - **Get detailed logs**: ``traffic_ctl config status -t <token>``
+   - **Query** the reload status and per-handler logs: ``traffic_ctl config status -t <token>``
+     This command reads the reload record without starting another reload.
 
    The timestamp of the last reconfiguration event (in seconds since epoch) is published in the
    ``proxy.process.proxy.reconfigure_time`` metric.
