@@ -20,7 +20,7 @@
 # Two no-store answers make /lost remembered. The third miss goes to the origin
 # without the lock, gets a cacheable answer and is denied the late lock by the
 # X-Fail-Cache-Write rule, which reports the loss without going to the cache,
-# so both variants reach the same lost-lock case. Nothing was stored, so /lost
+# so every variant reaches the same lost-lock case. Nothing was stored, so /lost
 # stays remembered: the fourth miss also skips the lock and stores the answer,
 # which drops /lost from the memory, and the fifth request hits.
 
