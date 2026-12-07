@@ -64,6 +64,7 @@ std::shared_mutex             plugin_config_old_mutex;
 int          load_config_from_file();
 int          init_raft(nuraft::ptr<nuraft::state_machine> sm_instance, std::shared_ptr<PluginConfig> config);
 static void *stek_updater(void *arg);
+static void  start_stek_updater();
 
 std::shared_ptr<PluginConfig>
 get_scoped_config(bool backup = false)
@@ -132,12 +133,16 @@ message_handler(TSCont /* contp ATS_UNUSED */, TSEvent event, void *edata)
             if (init_raft(nuraft::cs_new<STEKShareSM>(), config) == 0) {
               backup_config(config);
               Dbg(dbg_ctl, "Server ID: %d, Endpoint: %s", config->server_id, config->endpoint.c_str());
+              start_stek_updater();
+            } else if (auto config_old = get_scoped_config(true); !config_old) {
+              // Only a config that started raft is backed up, so after a failed startup there is none to go back to.
+              TSError("[%s] Raft initialization failed with new config, and no earlier config started Raft.", PLUGIN_NAME);
             } else {
               TSError("[%s] Raft initialization failed with new config, retrying with old config.", PLUGIN_NAME);
-              auto config_old = get_scoped_config(true);
               restore_config(config_old);
-              if (init_raft(nuraft::cs_new<STEKShareSM>(), std::move(config_old)) == 0) {
-                Dbg(dbg_ctl, "Server ID: %d, Endpoint: %s", config->server_id, config->endpoint.c_str());
+              if (init_raft(nuraft::cs_new<STEKShareSM>(), config_old) == 0) {
+                Dbg(dbg_ctl, "Server ID: %d, Endpoint: %s", config_old->server_id, config_old->endpoint.c_str());
+                start_stek_updater();
               } else {
                 TSEmergency("[%s] Raft initialization failed with old config.", PLUGIN_NAME);
               }
@@ -562,6 +567,24 @@ stek_updater(void * /* arg ATS_UNUSED */)
   return nullptr;
 }
 
+// Starts the STEK updater unless one was already started. Startup starts it once raft is up. If startup could not start
+// raft, the first reload that does starts it instead, so the node still installs shared keys. Callers hold
+// lifecycle_mutex.
+static void
+start_stek_updater()
+{
+  static bool was_updater_started = false;
+  if (was_updater_started) {
+    return;
+  }
+  if (TSThread updater = TSThreadCreate(stek_updater, nullptr); updater != nullptr) {
+    plugin_threads.store(updater);
+    was_updater_started = true;
+  } else {
+    TSError("[%s] Failed to create the STEK updater thread.", PLUGIN_NAME);
+  }
+}
+
 void
 TSPluginInit(int argc, const char *argv[])
 {
@@ -606,11 +629,7 @@ TSPluginInit(int argc, const char *argv[])
       } else if (auto config = get_scoped_config(); init_raft(nuraft::cs_new<STEKShareSM>(), config) == 0) {
         backup_config(config);
         Dbg(dbg_ctl, "Server ID: %d, Endpoint: %s", config->server_id, config->endpoint.c_str());
-        if (TSThread updater = TSThreadCreate(stek_updater, nullptr); updater != nullptr) {
-          plugin_threads.store(updater);
-        } else {
-          TSError("[%s] Failed to create the STEK updater thread.", PLUGIN_NAME);
-        }
+        start_stek_updater();
       } else {
         TSError("[%s] Raft initialization failed.", PLUGIN_NAME);
       }
