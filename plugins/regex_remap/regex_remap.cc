@@ -317,17 +317,22 @@ RemapRegex::initialize(const std::string &reg, const std::string &sub, const std
   memset(_sub_ix, 0, sizeof(_sub_ix));
 
   // Parse options
-  std::string::size_type start         = opt.find_first_of('@');
+  constexpr char const  *WHITESPACE    = " \t\r\n";
+  std::string::size_type start         = opt.find_first_not_of(WHITESPACE);
   Override              *last_override = nullptr;
 
   while (start != std::string::npos) {
-    ++start;
-    std::string::size_type token_end = opt.find_first_of(" \t\r\n", start);
+    std::string::size_type token_end = opt.find_first_of(WHITESPACE, start);
     if (token_end == std::string::npos) {
       token_end = opt.length();
     }
 
-    std::string token = opt.substr(start, token_end - start);
+    if (opt[start] != '@') {
+      TSError("[%s] Option missing '@' prefix: %s", PLUGIN_NAME, opt.substr(start, token_end - start).c_str());
+      return false;
+    }
+
+    std::string token = opt.substr(start + 1, token_end - start - 1);
     std::string opt_name;
     std::string opt_val;
 
@@ -412,7 +417,7 @@ RemapRegex::initialize(const std::string &reg, const std::string &sub, const std
         return false;
       }
     }
-    start = opt.find_first_of('@', token_end);
+    start = opt.find_first_not_of(WHITESPACE, token_end);
   }
 
   return true;

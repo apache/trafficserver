@@ -309,6 +309,10 @@ RulesConfig::parse_config(const std::string &fname, TSHttpHookID default_hook, c
           TSError("[%s] you can not use cond %%{%s} in a remap rule, lineno: %d", PLUGIN_NAME, p.get_op().c_str(), lineno);
           return false;
         }
+        p.consume_mod("AND");
+        if (!p.validate_mods()) {
+          return false;
+        }
         continue;
       }
     } else {

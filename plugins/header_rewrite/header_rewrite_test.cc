@@ -493,6 +493,18 @@ test_parsing()
     ParserTest p("cond %{READ_RESPONSE_HDR_HOOK} [AND]");
 
     CHECK_EQ(p.parse_succeeded, true);
+    CHECK_EQ(p.consume_mod("AND"), true);
+    CHECK_EQ(p.validate_mods(), true);
+
+    END_TEST();
+  }
+
+  { /* misspelled modifier on hook declaration */
+    ParserTest p("cond %{READ_RESPONSE_HDR_HOOK} [AD]");
+
+    CHECK_EQ(p.parse_succeeded, true);
+    CHECK_EQ(p.consume_mod("AND"), false);
+    CHECK_EQ(p.validate_mods(), false);
 
     END_TEST();
   }
