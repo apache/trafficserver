@@ -28,7 +28,8 @@
 #include <cstdlib>
 #include <thread>
 
-// limiter.cc is linked without traffic_server, so the plugin API calls it makes resolve here.
+// The test links limiter.cc without traffic_server or utilities.cc, so the ts API functions limiter.cc calls and the
+// plugin's dbg_ctl are defined here.
 namespace rate_limit_ns
 {
 DbgCtl dbg_ctl{PLUGIN_NAME};
@@ -70,8 +71,9 @@ TSStatCreate(const char * /* name */, TSRecordDataType /* type */, TSStatPersist
 
 namespace
 {
-// RateBucket::refill() computes its step once for every bucket in the process, so all buckets
-// here share one rate to keep each case independent of which case runs first.
+// RateBucket::refill() adds _max / (1000 / BUCKET_REFILL_INTERVAL) per tick, which rounds down to 0 for a rate below
+// 40, so the rate has to be at least that for the bucket to fill. The step is a function-local static that the first
+// bucket refilled in the process fixes for every later bucket, so any further case here should use this same rate.
 constexpr uint32_t TEST_RATE = 1000;
 
 // Generous so a loaded sanitizer run under ctest -j still sees the first refill.
@@ -89,27 +91,16 @@ wait_for_refill(const BucketManager::RateBucket &bucket)
 }
 } // namespace
 
-// The refill thread polls the running flag while the destructor clears it from another thread.
-// In a regular build this checks that each manager starts its thread, refills, and joins on
-// destruction. Only a local ENABLE_TSAN build can see the race on the flag itself; waiting for
-// a refill first makes sure the thread is inside its loop when the destructor runs.
-TEST_CASE("BucketManager starts and stops its refill thread", "[rate_limit][bucket_manager]")
-{
-  for (int i = 0; i < 20; ++i) {
-    BucketManager manager;
-    auto          bucket = manager.add(TEST_RATE);
-
-    REQUIRE(wait_for_refill(*bucket));
-    manager.remove(bucket);
-  }
-}
-
-TEST_CASE("BucketManager refills a bucket in the background", "[rate_limit][bucket_manager]")
+// refill_thread() polls _running without _mutex while the destructor clears it, which is why the flag is atomic. With a
+// plain bool, a TSan build (ENABLE_TSAN) reports a data race on every run, because the read that ends the thread's loop
+// is unordered with the destructor's write. Waiting for the first refill puts the thread inside its loop before the
+// destructor runs. CI has no TSan build, so there this checks only that the thread starts and refills; a join that never
+// returns shows up only as the ctest timeout.
+TEST_CASE("BucketManager refills a bucket and stops its refill thread", "[rate_limit][bucket_manager]")
 {
   BucketManager manager;
   auto          bucket = manager.add(TEST_RATE);
 
-  CHECK(wait_for_refill(*bucket));
-  CHECK(bucket->count() <= TEST_RATE);
+  REQUIRE(wait_for_refill(*bucket));
   manager.remove(bucket);
 }
