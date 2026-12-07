@@ -1,0 +1,281 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+
+# With a cache open write fail action of 5 or 6, a miss that does not defer runs
+# the cache lookup complete hook only once its write lock is issued, after the
+# request to the origin is built and the lock's key is taken, so a plugin that
+# rewrites the request URL in that hook moves neither. A deferred miss must keep
+# that order. The first three requests show it for a miss that does not defer:
+# /memo/o is rewritten to /memo/o-rw at the hook, yet the origin is asked for
+# /memo/o and the answer is stored under /memo/o, which the second request hits
+# and the third, for /memo/o-rw, misses. Then two no-store answers remember
+# /memo/c, and the sixth request, a deferred miss rewritten to /memo/c-rw at the
+# hook, must also ask the origin for /memo/c and store under /memo/c: the
+# seventh request, for /memo/c, is served the sixth answer from the cache, and
+# the eighth, for /memo/c-rw, goes to the origin.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'With fail action 5, a deferred miss runs the cache lookup complete hook after its key is saved'
+  requires: {plugins: [tslua.so]}
+
+  server:
+    name: 'server'
+
+  client:
+    name: 'client'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache|http_cache_write|ts_lua'
+      proxy.config.http.cache.remember_uncacheable: 60
+      proxy.config.http.cache.open_write_fail_action: 5
+    copy_to_config_dir: ["remember_uncacheable_late_clc_rewrite.lua"]
+    remap_config:
+      - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/remember_uncacheable_late_clc_rewrite.lua"
+
+    # The sixth request defers its write lock; the second and the seventh are the only hits.
+    metric_checks:
+      - metric: proxy.process.http.cache.remember_uncacheable.hits
+        value: 1
+      - metric: proxy.process.http.cache.remember_uncacheable.admits
+        value: 1
+        delay: 0
+      - metric: proxy.process.http.cache_hit_fresh
+        value: 2
+        delay: 0
+    log_validation:
+      traffic_out:
+        contains:
+          - expression: 'cache lookup complete hook rewrote the request path to /memo/o-rw'
+            description: 'The Lua script rewrote the first request at the cache lookup complete hook'
+          - expression: 'cache lookup complete hook rewrote the request path to /memo/c-rw'
+            description: 'The Lua script rewrote the deferred miss at the cache lookup complete hook'
+          - expression: 'late write lock: the saved write URL replaces'
+            description: 'The sixth answer issued its late write lock'
+        excludes:
+          - expression: 'saved the late write URL .*/memo/c-rw'
+            description: 'The late write URL was saved before the hook rewrote it'
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /memo/o
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, o1]
+        - [X-Rewrite-At-Clc, /memo/o-rw]
+    proxy-request:
+      url:
+      - [path, {value: /memo/o, as: equal}]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Which, o1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: o1, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/o
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, o2]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, o2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: o1, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/o-rw
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, o3]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, o3]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: o3, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/c
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, c1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, c1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: c1, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/c
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, c2]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, c2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: c2, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/c
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, c3]
+        - [X-Rewrite-At-Clc, /memo/c-rw]
+    proxy-request:
+      url:
+      - [path, {value: /memo/c, as: equal}]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Which, c3]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: c3, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/c
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, n4]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, n4]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: c3, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/c-rw
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, r5]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, r5]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: r5, as: equal}]
