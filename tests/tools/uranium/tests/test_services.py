@@ -248,80 +248,6 @@ def test_port_counter_rejects_missing_or_corrupt_state(tmp_path: Path, content: 
         runtime.allocate_port()
 
 
-def test_port_counter_wraps_to_released_ports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Reuse ports of finished tests instead of exhausting the range.
-
-    :param tmp_path: Isolated session root.
-    :param monkeypatch: Treat every probed port as free.
-    """
-
-    monkeypatch.setattr(socket.socket, "bind", lambda *_args: None)
-    finished = UraniumRuntime(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, {}, {})
-    running = UraniumRuntime(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, {}, {})
-    (tmp_path / ".port-counter").write_text("29997")
-
-    assert finished.allocate_port() == 29998
-    finished.release_ports()
-    assert running.allocate_port() == 29999
-    assert running.allocate_port() == 10001
-    (tmp_path / ".port-counter").write_text("29997")
-    assert running.allocate_port() == 29998
-
-
-def test_port_counter_never_reuses_held_ports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Exhaust the range only when running tests hold every port.
-
-    :param tmp_path: Isolated session root.
-    :param monkeypatch: Treat every probed port as free.
-    """
-
-    monkeypatch.setattr(socket.socket, "bind", lambda *_args: None)
-    runtime = UraniumRuntime(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, {}, {})
-    counter = tmp_path / ".port-counter"
-    counter.write_text("10000")
-    (tmp_path / ".port-reservations").write_text("".join(f"{port}\n" for port in range(10001, 29999)))
-
-    assert runtime.allocate_port() == 29999
-    with pytest.raises(RuntimeConfigError, match="Exhausted") as exhausted:
-        runtime.allocate_port()
-    assert f"19999 are reserved by running tests and failed ones in {tmp_path / '.port-reservations'}" in str(exhausted.value)
-    runtime.release_ports()
-    assert runtime.allocate_port() == 29999
-
-
-@pytest.mark.parametrize("error_number", [errno.EADDRINUSE, errno.EADDRNOTAVAIL, errno.ENOBUFS])
-def test_port_probe_retries_only_occupied_ports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_number: int) -> None:
-    """Report environmental errors instead of treating them as occupied ports.
-
-    :param tmp_path: Isolated session root.
-    :param monkeypatch: Replace socket binding with a deterministic failure.
-    :param error_number: Operating-system error raised by the first bind.
-    """
-
-    runtime = UraniumRuntime(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, {}, {})
-    (tmp_path / ".port-counter").write_text("10000")
-    attempted = []
-
-    def bind(probe: socket.socket, address: tuple[str, int]) -> None:
-        """Fail the initial probe without binding an actual port.
-
-        :param probe: Unbound socket under test.
-        :param address: Requested loopback address and port.
-        """
-
-        attempted.append(address)
-        if len(attempted) == 1:
-            raise OSError(error_number, os.strerror(error_number))
-
-    monkeypatch.setattr(socket.socket, "bind", bind)
-    if error_number == errno.EADDRINUSE:
-        assert runtime.allocate_port() == 10002
-    else:
-        with pytest.raises(RuntimeConfigError, match="127.0.0.1:10001"):
-            runtime.allocate_port()
-        assert len(attempted) == 1
-
-
 class FakeProbe:
     """Stand in for a port probe socket, so a synthetic probe test runs the same on a host without IPv6.
 
@@ -356,7 +282,10 @@ class FakeProbe:
         self._bind(self, address)
 
 
-def fake_probe_sockets(monkeypatch: pytest.MonkeyPatch, bind: Callable[[FakeProbe, tuple[str, int]], None]) -> None:
+ProbeBind = Callable[[FakeProbe, tuple[str, int]], None]
+
+
+def fake_probe_sockets(monkeypatch: pytest.MonkeyPatch, bind: ProbeBind) -> None:
     """Make every socket.socket() call return a FakeProbe that binds through @a bind.
 
     :param monkeypatch: Replace socket construction for the rest of the test.
@@ -373,6 +302,80 @@ def fake_probe_sockets(monkeypatch: pytest.MonkeyPatch, bind: Callable[[FakeProb
         return FakeProbe(bind, family, socket_type)
 
     monkeypatch.setattr(socket, "socket", create)
+
+
+def test_port_counter_wraps_to_released_ports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reuse ports of finished tests instead of exhausting the range.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Treat every probed port as free.
+    """
+
+    fake_probe_sockets(monkeypatch, lambda *_args: None)
+    finished = UraniumRuntime(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, {}, {})
+    running = UraniumRuntime(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, {}, {})
+    (tmp_path / ".port-counter").write_text("29997")
+
+    assert finished.allocate_port() == 29998
+    finished.release_ports()
+    assert running.allocate_port() == 29999
+    assert running.allocate_port() == 10001
+    (tmp_path / ".port-counter").write_text("29997")
+    assert running.allocate_port() == 29998
+
+
+def test_port_counter_never_reuses_held_ports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exhaust the range only when running tests hold every port.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Treat every probed port as free.
+    """
+
+    fake_probe_sockets(monkeypatch, lambda *_args: None)
+    runtime = UraniumRuntime(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, {}, {})
+    counter = tmp_path / ".port-counter"
+    counter.write_text("10000")
+    (tmp_path / ".port-reservations").write_text("".join(f"{port}\n" for port in range(10001, 29999)))
+
+    assert runtime.allocate_port() == 29999
+    with pytest.raises(RuntimeConfigError, match="Exhausted") as exhausted:
+        runtime.allocate_port()
+    assert f"19999 are reserved by running tests and failed ones in {tmp_path / '.port-reservations'}" in str(exhausted.value)
+    runtime.release_ports()
+    assert runtime.allocate_port() == 29999
+
+
+@pytest.mark.parametrize("error_number", [errno.EADDRINUSE, errno.EADDRNOTAVAIL, errno.ENOBUFS])
+def test_port_probe_retries_only_occupied_ports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_number: int) -> None:
+    """Report environmental errors instead of treating them as occupied ports.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Replace socket binding with a deterministic failure.
+    :param error_number: Operating-system error raised by the first bind.
+    """
+
+    runtime = UraniumRuntime(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, {}, {})
+    (tmp_path / ".port-counter").write_text("10000")
+    attempted = []
+
+    def bind(probe: FakeProbe, address: tuple[str, int]) -> None:
+        """Fail the initial probe.
+
+        :param probe: Fake probe under test.
+        :param address: Requested loopback address and port.
+        """
+
+        attempted.append(address)
+        if len(attempted) == 1:
+            raise OSError(error_number, os.strerror(error_number))
+
+    fake_probe_sockets(monkeypatch, bind)
+    if error_number == errno.EADDRINUSE:
+        assert runtime.allocate_port() == 10002
+    else:
+        with pytest.raises(RuntimeConfigError, match="127.0.0.1:10001"):
+            runtime.allocate_port()
+        assert len(attempted) == 1
 
 
 @pytest.mark.parametrize(
@@ -481,14 +484,14 @@ def test_port_counter_probes_tcp_by_default(tmp_path: Path, monkeypatch: pytest.
     assert attempted == [(socket.AF_INET, socket.SOCK_STREAM, 10001), (socket.AF_INET6, socket.SOCK_STREAM, 10001)]
 
 
-def refuse_ipv6_binds(error_number: int) -> Callable[[FakeProbe, tuple[str, int]], None]:
-    """Return a bind replacement that binds nothing and fails every IPv6 bind with @a error_number.
+def refuse_ipv6_binds(error_number: int) -> ProbeBind:
+    """Return a bind that accepts every IPv4 bind and fails every IPv6 bind with @a error_number.
 
     :param error_number: Operating-system error raised by each IPv6 bind.
     """
 
     def bind(probe: FakeProbe, address: tuple[str, int]) -> None:
-        """Bind nothing, and refuse IPv6.
+        """Accept IPv4 and refuse IPv6.
 
         :param probe: Fake probe under test.
         :param address: Requested loopback address and port.
@@ -498,6 +501,36 @@ def refuse_ipv6_binds(error_number: int) -> Callable[[FakeProbe, tuple[str, int]
             raise OSError(error_number, os.strerror(error_number))
 
     return bind
+
+
+@pytest.mark.parametrize("busy_type", [socket.SOCK_DGRAM, socket.SOCK_STREAM], ids=["udp", "tcp"])
+def test_port_probe_skips_a_port_busy_only_on_ipv6_loopback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy_type: int
+) -> None:
+    """Skip a port whose ::1 bind reports it in use, even when 127.0.0.1 is free.
+
+    test_port_counter_skips_a_port_held_only_on_ipv6 checks this with a real
+    listener, but it skips on a host without IPv6.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Make 10001 busy on ::1 only.
+    :param busy_type: Socket type 10001 is busy for on ::1.
+    """
+
+    runtime = make_runtime(tmp_path)
+
+    def bind(probe: FakeProbe, address: tuple[str, int]) -> None:
+        """Report 10001 as in use on ::1 for the busy type only.
+
+        :param probe: Fake probe under test.
+        :param address: Requested loopback address and port.
+        """
+
+        if probe.family == socket.AF_INET6 and probe.type == busy_type and address[1] == 10001:
+            raise OSError(errno.EADDRINUSE, os.strerror(errno.EADDRINUSE))
+
+    fake_probe_sockets(monkeypatch, bind)
+    assert runtime.allocate_port(*MICRODNS_SOCKET_TYPES) == 10002
 
 
 @pytest.mark.parametrize("error_number", [errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT], ids=["EADDRNOTAVAIL", "EAFNOSUPPORT"])
@@ -1283,7 +1316,7 @@ def test_replay_and_factory_write_the_same_dns_zone(tmp_path: Path, monkeypatch:
     assert "otherwise" not in json.loads((factory.dns("refusing").run_directory / "dns_file.json").read_text())
 
 
-def busy_on(socket_type: int, port: int) -> Any:
+def busy_on(socket_type: int, port: int) -> ProbeBind:
     """Return a bind replacement that reports one port as in use for one socket type only.
 
     :param socket_type: Socket type the replacement refuses the port for.
@@ -1292,7 +1325,7 @@ def busy_on(socket_type: int, port: int) -> Any:
     """
 
     def bind(probe: FakeProbe, address: tuple[str, int]) -> None:
-        """Refuse the given port for the given socket type without binding anything.
+        """Refuse the given port for the given socket type.
 
         :param probe: Fake probe under test.
         :param address: Requested loopback address and port.
