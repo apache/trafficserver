@@ -25,17 +25,16 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <csignal>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
 
-#if defined(__linux__)
-#include <csignal>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 TEST_CASE("MallocAllocator preserves size and alignment", "[libts][allocator]")
 {
@@ -63,9 +62,11 @@ TEST_CASE("MallocAllocator preserves size and alignment", "[libts][allocator]")
   allocator.free_void(ptr);
 }
 
-#if defined(__linux__)
 TEST_CASE("MallocAllocator aborts on allocation failure", "[libts][allocator]")
 {
+#ifndef RLIMIT_AS
+  SKIP("Address-space limits are unavailable on this platform");
+#else
   struct AllocationCase {
     char const  *description;
     unsigned int alignment;
@@ -76,7 +77,8 @@ TEST_CASE("MallocAllocator aborts on allocation failure", "[libts][allocator]")
   }));
   CAPTURE(test.description, test.alignment);
 
-  pid_t const child = fork();
+  constexpr int unsupported_limit = 77;
+  pid_t const   child             = fork();
 
   REQUIRE(child >= 0);
   if (child == 0) {
@@ -85,11 +87,19 @@ TEST_CASE("MallocAllocator aborts on allocation failure", "[libts][allocator]")
     // exhaust the machine's memory or leave a core file behind. A large
     // request cannot be satisfied from the heap inherited at fork.
     rlimit const limit{0, 0};
-    if (setrlimit(RLIMIT_CORE, &limit) != 0 || setrlimit(RLIMIT_AS, &limit) != 0) {
+    if (setrlimit(RLIMIT_CORE, &limit) != 0) {
       _exit(2);
     }
+    if (setrlimit(RLIMIT_AS, &limit) != 0) {
+      _exit(unsupported_limit);
+    }
     constexpr unsigned int allocation_size = 1U << 30;
-    MallocAllocator        allocator("test_malloc_failure", allocation_size, 1, test.alignment);
+    // Some systems accept RLIMIT_AS without enforcing it.
+    if (void *probe = std::malloc(allocation_size); probe != nullptr) {
+      std::free(probe);
+      _exit(unsupported_limit);
+    }
+    MallocAllocator allocator("test_malloc_failure", allocation_size, 1, test.alignment);
     _exit(allocator.alloc_void() == nullptr ? 0 : 3);
   }
 
@@ -97,10 +107,13 @@ TEST_CASE("MallocAllocator aborts on allocation failure", "[libts][allocator]")
 
   REQUIRE(waitpid(child, &status, 0) == child);
   CAPTURE(status);
+  if (WIFEXITED(status) && WEXITSTATUS(status) == unsupported_limit) {
+    SKIP("Address-space limits cannot force allocation failure on this platform");
+  }
   REQUIRE(WIFSIGNALED(status));
   CHECK(WTERMSIG(status) == SIGABRT);
-}
 #endif
+}
 
 // Counter to track constructor/destructor calls
 static int g_construct_count = 0;
