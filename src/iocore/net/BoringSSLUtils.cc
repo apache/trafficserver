@@ -26,6 +26,8 @@
 
 #ifdef OPENSSL_IS_BORINGSSL
 #include <openssl/bytestring.h>
+#include <openssl/digest.h>
+#include <openssl/evp.h>
 #include <openssl/nid.h>
 
 #include <algorithm>
@@ -157,14 +159,27 @@ namespace
     SSL_SIGN_RSA_PKCS1_SHA384,    SSL_SIGN_RSA_PKCS1_SHA512,    SSL_SIGN_RSA_PKCS1_SHA1,
   };
 
-  // Whether the signature_algorithms list, which holds a whole number of schemes, holds one of the schemes.
+  // Whether the RSA key is large enough for the scheme, one of the RSA schemes that TLS 1.2 or 1.3 allows. The library
+  // skips an RSA-PSS scheme unless the key's size in bytes is at least twice the hash's plus two, the room for the hash and
+  // a salt as long as it; a 1024-bit key is too small for SHA-512. It checks no size for PKCS#1 schemes.
   bool
-  lists_any(CBS signature_algorithms, std::span<const uint16_t> schemes)
+  can_sign(const EVP_PKEY *rsa_key, uint16_t scheme)
+  {
+    if (!SSL_is_signature_algorithm_rsa_pss(scheme)) {
+      return true;
+    }
+    return static_cast<size_t>(EVP_PKEY_size(rsa_key)) >= 2 * EVP_MD_size(SSL_get_signature_algorithm_digest(scheme)) + 2;
+  }
+
+  // Whether the signature_algorithms list, which holds a whole number of schemes, holds one of the schemes that the RSA
+  // key, if there is one, can sign with.
+  bool
+  lists_any(CBS signature_algorithms, std::span<const uint16_t> schemes, const EVP_PKEY *rsa_key)
   {
     uint16_t scheme;
 
     while (CBS_get_u16(&signature_algorithms, &scheme)) {
-      if (std::find(schemes.begin(), schemes.end(), scheme) != schemes.end()) {
+      if (std::find(schemes.begin(), schemes.end(), scheme) != schemes.end() && (rsa_key == nullptr || can_sign(rsa_key, scheme))) {
         return true;
       }
     }
@@ -284,7 +299,13 @@ namespace
 } // namespace
 
 bool
-isClientRsaCapable(const SSL_CLIENT_HELLO *ssl_client_hello)
+isRsaKeyTooSmallForSomeScheme(const EVP_PKEY *rsa_key)
+{
+  return std::ranges::any_of(TLS12_RSA_SCHEMES, [rsa_key](uint16_t scheme) { return !can_sign(rsa_key, scheme); });
+}
+
+bool
+isClientRsaCapable(const SSL_CLIENT_HELLO *ssl_client_hello, const EVP_PKEY *rsa_key)
 {
   uint16_t const version = negotiated_version(ssl_client_hello);
 
@@ -316,14 +337,14 @@ isClientRsaCapable(const SSL_CLIENT_HELLO *ssl_client_hello)
   // Over TLS 1.3, the cipher suite doesn't name the key, and the server signs its handshake with an RSA key only by
   // RSA-PSS. Answering yes for a client without signature_algorithms leaves the classification to isClientEcdsaCapable.
   if (version >= TLS1_3_VERSION) {
-    return !listed || lists_any(signature_algorithms, TLS13_RSA_SCHEMES);
+    return !listed || lists_any(signature_algorithms, TLS13_RSA_SCHEMES, rsa_key);
   }
 
   // Before TLS 1.3, an RSA key needs a cipher suite with RSA authentication: one with RSA key exchange, where the server
   // signs nothing, or one whose key exchange the server signs. Over TLS 1.2 the signature needs an RSA scheme the client
   // accepts; a client that sends no signature_algorithms accepts RSA with SHA-1 (RFC 5246 section 7.4.1.4.1). Before TLS
   // 1.2, the scheme is fixed, whatever the client lists.
-  bool const signature_ok = version < TLS1_2_VERSION || !listed || lists_any(signature_algorithms, TLS12_RSA_SCHEMES);
+  bool const signature_ok = version < TLS1_2_VERSION || !listed || lists_any(signature_algorithms, TLS12_RSA_SCHEMES, rsa_key);
   CBS        cipher_suites;
 
   CBS_init(&cipher_suites, ssl_client_hello->cipher_suites, ssl_client_hello->cipher_suites_len);

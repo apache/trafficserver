@@ -24,8 +24,10 @@
 #include "../BoringSSLUtils.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #ifdef OPENSSL_IS_BORINGSSL
+#include <openssl/evp.h>
 #include <openssl/ssl.h>
 
 #include <cstdint>
@@ -67,6 +69,38 @@ struct SslDeleter {
     SSL_free(ssl);
   }
 };
+
+struct EvpPkeyDeleter {
+  void
+  operator()(EVP_PKEY *key) const
+  {
+    EVP_PKEY_free(key);
+  }
+};
+
+struct EvpPkeyCtxDeleter {
+  void
+  operator()(EVP_PKEY_CTX *ctx) const
+  {
+    EVP_PKEY_CTX_free(ctx);
+  }
+};
+
+using RsaKey = std::unique_ptr<EVP_PKEY, EvpPkeyDeleter>;
+
+// Returns a new RSA key with the number of bits.
+RsaKey
+generate_rsa_key(int bits)
+{
+  std::unique_ptr<EVP_PKEY_CTX, EvpPkeyCtxDeleter> ctx{EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr)};
+  EVP_PKEY                                        *key = nullptr;
+
+  REQUIRE(ctx != nullptr);
+  REQUIRE(EVP_PKEY_keygen_init(ctx.get()) == 1);
+  REQUIRE(EVP_PKEY_CTX_set_rsa_keygen_bits(ctx.get(), bits) == 1);
+  REQUIRE(EVP_PKEY_keygen(ctx.get(), &key) == 1);
+  return RsaKey{key};
+}
 
 // Appends a 16-bit big-endian value.
 void
@@ -144,9 +178,10 @@ struct Server {
   uint32_t    options            = 0;       ///< SSL_OP_NO_* options that disable versions.
 };
 
-// Whether the server can use an RSA certificate with the client, as isClientRsaCapable tells.
+// Whether the server can use an RSA certificate with the client, with the RSA key if there is one, as isClientRsaCapable
+// tells.
 bool
-rsa_capable(ClientHello const &hello, Server const &server = {})
+rsa_capable(ClientHello const &hello, Server const &server = {}, const EVP_PKEY *rsa_key = nullptr)
 {
   std::unique_ptr<SSL_CTX, SslCtxDeleter> ctx{SSL_CTX_new(TLS_method())};
 
@@ -179,7 +214,37 @@ rsa_capable(ClientHello const &hello, Server const &server = {})
   client_hello.cipher_suites_len = cipher_suites.size();
   client_hello.extensions        = hello.extensions.data();
   client_hello.extensions_len    = hello.extensions.size();
-  return BoringSSLUtils::isClientRsaCapable(&client_hello);
+  return BoringSSLUtils::isClientRsaCapable(&client_hello, rsa_key);
+}
+
+constexpr bool CAN_USE_RSA  = true;  ///< The server may complete a handshake with the client on an RSA certificate.
+constexpr bool CANT_USE_RSA = false; ///< The server can't complete a handshake with the client on an RSA certificate.
+constexpr bool TOO_SMALL    = true;  ///< The key is too small for some RSA scheme.
+constexpr bool LARGE_ENOUGH = false; ///< The key is large enough for every RSA scheme.
+
+// The RSA key of the certificate chosen for the client.
+enum class Key {
+  NONE,      ///< No key chosen: RSA keys in general.
+  BITS_1024, ///< Too small for RSA-PSS with SHA-512, which needs 130 bytes, but not with SHA-384, which needs 98.
+  BITS_2048, ///< Large enough for every RSA scheme.
+};
+
+// Returns the key, generated once per run.
+const EVP_PKEY *
+rsa_key(Key key)
+{
+  static RsaKey const bits_1024 = generate_rsa_key(1024);
+  static RsaKey const bits_2048 = generate_rsa_key(2048);
+
+  switch (key) {
+  case Key::NONE:
+    return nullptr;
+  case Key::BITS_1024:
+    return bits_1024.get();
+  case Key::BITS_2048:
+    return bits_2048.get();
+  }
+  return nullptr;
 }
 } // namespace
 
@@ -265,6 +330,53 @@ TEST_CASE("With supported_versions, the ClientHello's legacy version doesn't lim
   hello.version = TLS1_1_VERSION;
   hello.offers({TLS1_2_VERSION}).schemes({SSL_SIGN_RSA_PKCS1_SHA256});
   CHECK(rsa_capable(hello));
+}
+
+TEST_CASE("A 1024-bit RSA key is too small for some RSA scheme, and a 2048-bit key for none", "[ssl][boringssl]")
+{
+  auto const [description, key, is_too_small] = GENERATE(table<char const *, Key, bool>({
+    {"1024-bit key", Key::BITS_1024, TOO_SMALL   },
+    {"2048-bit key", Key::BITS_2048, LARGE_ENOUGH},
+  }));
+  CAPTURE(description);
+
+  CHECK(BoringSSLUtils::isRsaKeyTooSmallForSomeScheme(rsa_key(key)) == is_too_small);
+}
+
+struct KeySizeCase {
+  char const *description; ///< What the case exercises.
+  ClientHello hello;       ///< The client's ClientHello.
+  Key         key;         ///< The RSA key chosen for the client.
+  bool        can_use_rsa; ///< Whether the server may complete a handshake with the client on that key.
+};
+
+TEST_CASE("With the RSA key given, only the RSA-PSS schemes it is large enough for count", "[ssl][boringssl]")
+{
+  ClientHello const tls13_sha512 =
+    ClientHello{TLS13_AES_128_GCM}.tls13().schemes({SSL_SIGN_ECDSA_SECP384R1_SHA384, SSL_SIGN_RSA_PSS_RSAE_SHA512});
+  ClientHello const tls13_sha512_or_sha384 =
+    ClientHello{TLS13_AES_128_GCM}.tls13().schemes({SSL_SIGN_RSA_PSS_RSAE_SHA512, SSL_SIGN_RSA_PSS_RSAE_SHA384});
+  ClientHello const ecdhe_sha512 =
+    ClientHello{ECDHE_RSA_AES128_GCM}.schemes({SSL_SIGN_ECDSA_SECP384R1_SHA384, SSL_SIGN_RSA_PSS_RSAE_SHA512});
+  // The library checks the key's size only for RSA-PSS.
+  ClientHello const ecdhe_pss_or_pkcs1 =
+    ClientHello{ECDHE_RSA_AES128_GCM}.schemes({SSL_SIGN_RSA_PSS_RSAE_SHA512, SSL_SIGN_RSA_PKCS1_SHA512});
+  // With RSA key exchange, the server signs nothing.
+  ClientHello const rsa_key_exchange = ClientHello{RSA_AES128_GCM}.schemes({SSL_SIGN_RSA_PSS_RSAE_SHA512});
+
+  auto const test = GENERATE_COPY(values<KeySizeCase>({
+    {"TLS 1.3, RSA-PSS only with SHA-512, no key",                         tls13_sha512,           Key::NONE,      CAN_USE_RSA },
+    {"TLS 1.3, RSA-PSS only with SHA-512, 2048-bit key",                   tls13_sha512,           Key::BITS_2048, CAN_USE_RSA },
+    {"TLS 1.3, RSA-PSS only with SHA-512, 1024-bit key",                   tls13_sha512,           Key::BITS_1024, CANT_USE_RSA},
+    {"TLS 1.3, RSA-PSS with SHA-512 or SHA-384, 1024-bit key",             tls13_sha512_or_sha384, Key::BITS_1024, CAN_USE_RSA },
+    {"TLS 1.2, ECDHE, RSA-PSS only with SHA-512, 2048-bit key",            ecdhe_sha512,           Key::BITS_2048, CAN_USE_RSA },
+    {"TLS 1.2, ECDHE, RSA-PSS only with SHA-512, 1024-bit key",            ecdhe_sha512,           Key::BITS_1024, CANT_USE_RSA},
+    {"TLS 1.2, ECDHE, RSA-PSS or PKCS#1 with SHA-512, 1024-bit key",       ecdhe_pss_or_pkcs1,     Key::BITS_1024, CAN_USE_RSA },
+    {"TLS 1.2, RSA key exchange, RSA-PSS only with SHA-512, 1024-bit key", rsa_key_exchange,       Key::BITS_1024, CAN_USE_RSA },
+  }));
+  CAPTURE(test.description, test.key);
+
+  CHECK(rsa_capable(test.hello, {}, rsa_key(test.key)) == test.can_use_rsa);
 }
 
 TEST_CASE("Over TLS 1.3, a client can use RSA only if it accepts RSA-PSS, whatever TLS 1.2 suites it offers", "[ssl][boringssl]")

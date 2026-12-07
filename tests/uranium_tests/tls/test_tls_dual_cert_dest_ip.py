@@ -47,18 +47,38 @@ CLIENT_OPTIONS = {
         "tls1_2": "-sigalgs rsa_pss_rsae_sha256 -cipher ECDHE-RSA-AES128-GCM-SHA256",
         "tls1_3": "-sigalgs rsa_pss_rsae_sha256",
     },
+    # A client that accepts a P-384 certificate, or an RSA one only with RSA-PSS and SHA-512.
+    "p384_or_pss_sha512": {
+        "tls1_2": "-sigalgs ecdsa_secp384r1_sha384:rsa_pss_rsae_sha512 -groups P-384 "
+        "-cipher ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256",
+        "tls1_3": "-sigalgs ecdsa_secp384r1_sha384:rsa_pss_rsae_sha512",
+    },
+    # An RSA-only client that accepts RSA-PSS with SHA-512 or SHA-256.
+    "pss_sha512_or_sha256": {
+        "tls1_2": "-sigalgs rsa_pss_rsae_sha512:rsa_pss_rsae_sha256 -cipher ECDHE-RSA-AES128-GCM-SHA256",
+        "tls1_3": "-sigalgs rsa_pss_rsae_sha512:rsa_pss_rsae_sha256",
+    },
     "any": {"tls1_2": "", "tls1_3": ""},
 }
 
 
-def generate_p384_certificate(ats_factory: ATSFactory, common_name: str = "p384.example.com") -> Path:
-    """Generate a self-signed P-384 certificate, with its key beside it, in the test's sandbox.
+# openssl req -newkey arguments for the keys of the generated certificates.
+NEW_KEYS = {
+    "p384": ["ec", "-pkeyopt", "ec_paramgen_curve:P-384"],
+    # Too small for RSA-PSS with SHA-512, which needs 130 bytes (RFC 8017 section 9.1.1).
+    "rsa1024": ["rsa:1024"],
+}
+
+
+def generate_certificate(ats_factory: ATSFactory, key: str = "p384", common_name: str = "p384.example.com") -> Path:
+    """Generate a self-signed certificate, with its key beside it, in the test's sandbox.
 
     :param ats_factory: Factory whose sandbox holds the generated files.
+    :param key: Key in NEW_KEYS naming the certificate's key.
     :param common_name: The name the certificate is for.
     """
 
-    certificate = ats_factory.run_directory / "p384.pem"
+    certificate = ats_factory.run_directory / f"{key}.pem"
     certificate.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
@@ -66,9 +86,7 @@ def generate_p384_certificate(ats_factory: ATSFactory, common_name: str = "p384.
             "req",
             "-x509",
             "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:P-384",
+            *NEW_KEYS[key],
             "-nodes",
             "-keyout",
             str(certificate.with_suffix(".key")),
@@ -201,7 +219,7 @@ def test_ec_address_line_serves_p384_client(ats_factory: ATSFactory, version: st
     :param version: s_client protocol option, without the leading dash.
     """
 
-    p384 = generate_p384_certificate(ats_factory)
+    p384 = generate_certificate(ats_factory)
     ats = start_ats(ats_factory, [("127.0.0.1", (p384,))])
     assert_served(ats, version, "ecdsa_p384", p384)
 
@@ -217,7 +235,7 @@ def test_ec_port_line_serves_p384_client(ats_factory: ATSFactory, version: str) 
     :param version: s_client protocol option, without the leading dash.
     """
 
-    p384 = generate_p384_certificate(ats_factory)
+    p384 = generate_certificate(ats_factory)
     ats = start_ats(ats_factory, [("127.0.0.1:{port}", (p384,)), ("127.0.0.1", (FOO_RSA,))])
     assert_served(ats, version, "ecdsa_p384", p384)
 
@@ -237,7 +255,7 @@ def test_dual_rsa_p384_line_serves_each_key_type(ats_factory: ATSFactory, versio
     :param line: dest_ip of the line, where "{port}" stands for the TLS port.
     """
 
-    p384 = generate_p384_certificate(ats_factory)
+    p384 = generate_certificate(ats_factory)
     ats = start_ats(ats_factory, [(line, (p384, FOO_RSA))])
     assert_served(ats, version, client, FOO_RSA if client == "rsa" else p384)
 
@@ -255,6 +273,33 @@ def test_dual_rsa_p384_name_serves_each_key_type(ats_factory: ATSFactory, versio
     :param client: Key in CLIENT_OPTIONS.
     """
 
-    p384 = generate_p384_certificate(ats_factory, "foo.com")
+    p384 = generate_certificate(ats_factory, "p384", "foo.com")
     ats = start_ats(ats_factory, [("127.0.0.2", (p384, FOO_RSA))])
     assert_served(ats, version, client, FOO_RSA if client == "rsa" else p384, "foo.com")
+
+
+@pytest.mark.parametrize("servername", (None, "foo.com"))
+@pytest.mark.parametrize("client", ("p384_or_pss_sha512", "pss_sha512_or_sha256"))
+@pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
+def test_dual_small_rsa_p384_serves_rsa_only_if_its_key_can_sign(
+    ats_factory: ATSFactory, version: str, client: str, servername: str | None
+) -> None:
+    """On a line with a 1024-bit RSA certificate and a P-384 one, a client that accepts either gets the P-384
+    certificate when the RSA key is too small for every RSA scheme it lists. An RSA-only client that also lists a scheme
+    the key can sign with still gets the RSA certificate. Both the address lookup and the server name lookup are
+    covered: with a server name, the line is for an address the client doesn't connect to.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param version: s_client protocol option, without the leading dash.
+    :param client: Key in CLIENT_OPTIONS.
+    :param servername: The server name the client asks for, if any.
+    """
+
+    # Traffic Server classifies clients only on BoringSSL builds; OpenSSL chooses between the two certificates itself.
+    # OpenSSL 3.2 and later also refuse to load a 1024-bit certificate at their default security level.
+    if "BoringSSL" not in ats_factory.tls_library():
+        pytest.skip("only BoringSSL builds choose the key type of the certificate in Traffic Server")
+    p384 = generate_certificate(ats_factory, "p384", "foo.com")
+    rsa1024 = generate_certificate(ats_factory, "rsa1024", "foo.com")
+    ats = start_ats(ats_factory, [("127.0.0.1" if servername is None else "127.0.0.2", (p384, rsa1024))])
+    assert_served(ats, version, client, rsa1024 if client == "pss_sha512_or_sha256" else p384, servername)
