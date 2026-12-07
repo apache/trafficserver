@@ -3707,6 +3707,7 @@ HttpTransact::start_uncacheable_memo_leg(State *s)
   // HttpSM::do_cache_prepare_action() clears this as it opens the late lock, so it is already clear
   // here. It is cleared with the URL and hash above anyway: a set flag with no saved URL fails the
   // release assert there.
+  ink_assert(!s->uncacheable_memo_late_lock);
   s->uncacheable_memo_late_lock = false;
 }
 
@@ -5470,6 +5471,8 @@ HttpTransact::handle_no_cache_operation_on_forward_server_response(State *s)
     TxnDbg(dbg_ctl_http_trans, "[hncoofsr] deferred cache write, response %s cacheable", cacheable ? "is" : "is not");
 
     if (cacheable) {
+      // how_to_open_connection() saved these, or cleared cache_open_write_deferred.
+      ink_assert(s->uncacheable_memo_write_url.valid() && s->uncacheable_memo_write_hash);
       s->cache_info.action           = CacheAction_t::PREPARE_TO_WRITE;
       s->cache_info.write_lock_state = CacheWriteLock_t::INIT;
       s->uncacheable_memo_late_lock  = true;
