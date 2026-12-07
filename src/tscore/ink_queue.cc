@@ -332,7 +332,7 @@ freelist_free(InkFreeList *f, void *item)
   head_p item_pair;
   int    result = 0;
 
-  // ink_assert(!((long)item&(f->alignment-1))); XXX - why is this no longer working? -bcall
+  ink_assert(!(reinterpret_cast<uintptr_t>(item) & (static_cast<uintptr_t>(f->alignment) - 1)));
 
 #ifdef DEADBEEF
   {
@@ -397,7 +397,8 @@ freelist_bulkfree(InkFreeList *f, void *head, void *tail, [[maybe_unused]] size_
   head_p item_pair;
   int    result = 0;
 
-  // ink_assert(!((long)item&(f->alignment-1))); XXX - why is this no longer working? -bcall
+  ink_assert(!(reinterpret_cast<uintptr_t>(head) & (static_cast<uintptr_t>(f->alignment) - 1)));
+  ink_assert(!(reinterpret_cast<uintptr_t>(tail) & (static_cast<uintptr_t>(f->alignment) - 1)));
 
 #ifdef DEADBEEF
   {
