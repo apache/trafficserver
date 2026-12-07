@@ -580,7 +580,7 @@ OpenReadStartHeadTest::add_cases()
       *failure = read_failures();
       start_head(*reader, *key, *entry, make_http_doc(foreign));
     });
-    wait_for([=, this] { return (*reader)->calls > 0; }, "the read to fail");
+    wait_for([=] { return (*reader)->calls > 0; }, "the read to fail");
     then([=, this] {
       EXPECT((*reader)->calls == 1);
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
@@ -604,7 +604,7 @@ OpenReadStartHeadTest::add_cases()
       *failure    = read_failures();
       start_head(*reader, *key, entry, make_zero_vector_doc(*key));
     });
-    wait_for([=, this] { return (*reader)->calls > 0; }, "the read to fail");
+    wait_for([=] { return (*reader)->calls > 0; }, "the read to fail");
     then([=, this] {
       EXPECT((*reader)->calls == 1);
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
@@ -662,7 +662,7 @@ OpenReadStartHeadTest::add_cases()
         *new_offset = dir_offset(&to);
       }
     });
-    wait_for([=, this] { return (*reader)->calls > 0; }, "the retried removal to fail the read");
+    wait_for([=] { return (*reader)->calls > 0; }, "the retried removal to fail the read");
     then([=, this] {
       EXPECT((*reader)->calls == 1);
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
@@ -713,7 +713,7 @@ OpenReadStartHeadTest::add_cases()
       *reader = new_reader(_stripe);
       start_head(*reader, *key, entry, make_http_doc(*key));
     });
-    wait_for([=, this] { return (*reader)->calls > 0; }, "the read to open");
+    wait_for([=] { return (*reader)->calls > 0; }, "the read to open");
     then([=, this] {
       _stripe->hit_evacuate_window         = saved->first;
       cache_config_hit_evacuate_size_limit = saved->second;
@@ -738,7 +738,7 @@ OpenReadStartHeadTest::add_cases()
                   ts::Metrics::Counter::load(_stripe->cache_vol->vol_rsb.read_invalid)};
       start_head(*reader, *key, *entry, make_http_doc(*key, BODY_LEN - 1));
     });
-    wait_for([=, this] { return (*reader)->calls > 0; }, "the read to fail");
+    wait_for([=] { return (*reader)->calls > 0; }, "the read to fail");
     then([=, this] {
       EXPECT((*reader)->calls == 1);
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
@@ -797,8 +797,8 @@ OpenReadStartHeadTest::add_cases()
       EXPECT(read_gauges(stripe) == plus(*baseline, 1));
       (*holder)->release();
     });
-    wait_for([=, this] { return (*reader)->calls > 0; }, "the retried read to miss");
-    wait_for([=, this] { return read_gauges((*reader)->stripe) == *baseline; }, "the gauges to return to the baseline");
+    wait_for([=] { return (*reader)->calls > 0; }, "the retried read to miss");
+    wait_for([=] { return read_gauges((*reader)->stripe) == *baseline; }, "the gauges to return to the baseline");
     then([=, this] {
       EXPECT((*reader)->calls == 1);
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
@@ -822,7 +822,7 @@ OpenReadStartHeadTest::add_cases()
     wait_for([=, this] { return _writer->done; }, "the object to be written");
     // Wait for the writer to close and leave the open directory, so the read is a plain hit rather than a read while writing.
     wait_for(
-      [=, this] {
+      [=] {
         StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key->hash, key->hostname);
         SCOPED_MUTEX_LOCK(lock, stripe->mutex, this_ethread());
         return stripe->open_read(&key->hash) == nullptr;
@@ -835,8 +835,8 @@ OpenReadStartHeadTest::add_cases()
       *reader          = new_reader(stripe, -1);
       cacheProcessor.open_read(*reader, key.get(), _request.request_get(), &_params);
     });
-    wait_for([=, this] { return (*reader)->calls > 0; }, "the read to open");
-    wait_for([=, this] { return read_gauges((*reader)->stripe) == *baseline; }, "the gauges to return to the baseline");
+    wait_for([=] { return (*reader)->calls > 0; }, "the read to open");
+    wait_for([=] { return read_gauges((*reader)->stripe) == *baseline; }, "the gauges to return to the baseline");
     then([=, this] {
       EXPECT((*reader)->calls == 1);
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ);
@@ -864,7 +864,7 @@ OpenReadStartHeadTest::add_cases()
       start_head(*reader, *key, *entry, make_http_doc(*key, -1, vary_on_two_lines),
                  matches ? _variant_request.request_get() : nullptr);
     });
-    wait_for([=, this] { return (*reader)->calls > 0; }, matches ? "the read to open" : "the read to fail");
+    wait_for([=] { return (*reader)->calls > 0; }, matches ? "the read to open" : "the read to fail");
     then([=, this] {
       cache_config_select_alternate = *saved;
       EXPECT((*reader)->calls == 1);
@@ -893,7 +893,7 @@ OpenReadStartHeadTest::add_cases()
       *invalid    = ts::Metrics::Counter::load(cache_rsb.read_invalid);
       start_head(*reader, *key, entry, make_http_doc(*key, BODY_LEN));
     });
-    wait_for([=, this] { return (*reader)->calls > 0; }, "the read to open");
+    wait_for([=] { return (*reader)->calls > 0; }, "the read to open");
     then([=, this] {
       EXPECT((*reader)->calls == 1);
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ);
@@ -931,7 +931,7 @@ OpenReadStartHeadTest::add_cases()
     });
     // The buffer's write to disk is done once the stripe's write position has moved past the object's entry.
     wait_for(
-      [=, this] {
+      [=] {
         StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key->hash, key->hostname);
         SCOPED_MUTEX_LOCK(lock, stripe->mutex, this_ethread());
         Dir  dir;
@@ -961,7 +961,7 @@ OpenReadStartHeadTest::add_cases()
       },
       "a read served from the RAM cache");
     // Cache threads take the stripe too, so wait for it to be free rather than expect it free at once.
-    wait_for([=, this] { return mutex_free((*reader)->stripe->mutex.get()); }, "the stripe mutex to be free");
+    wait_for([=] { return mutex_free((*reader)->stripe->mutex.get()); }, "the stripe mutex to be free");
     then([=, this] {
       EXPECT(*ram_hit);
       EXPECT((*reader)->calls == 1);
