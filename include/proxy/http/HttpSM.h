@@ -31,6 +31,7 @@
  ****************************************************************************/
 #pragma once
 
+#include <string>
 #include <string_view>
 #include <optional>
 #include <memory>
@@ -593,6 +594,13 @@ public:
   std::optional<bool> mptcp_state; // Don't initialize, that marks it as "not defined".
   const char         *server_protocol       = "-";
   int                 server_transact_count = 0;
+
+  // TLS version, cipher suite and key exchange group negotiated with the origin, captured when a
+  // TLS origin session is attached, new or reused; "-" otherwise. The version and cipher name
+  // point at static TLS library strings, so they outlive the origin connection.
+  const char *server_sec_protocol   = "-";
+  const char *server_cipher_suite   = "-";
+  std::string server_security_group = "-";
 
   TransactionMilestones milestones;
   ink_hrtime            api_timer = 0;

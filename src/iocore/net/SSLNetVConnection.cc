@@ -1735,6 +1735,7 @@ SSLNetVConnection::sslClientHandShakeEvent(int &err)
     }
 
     Metrics::Counter::increment(ssl_rsb.total_success_handshake_count_out);
+    this->_update_end_of_outbound_handshake_stats();
 
     sslHandshakeStatus = SSLHandshakeStatus::SSL_HANDSHAKE_DONE;
 

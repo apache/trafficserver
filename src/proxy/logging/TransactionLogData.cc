@@ -834,6 +834,33 @@ TransactionLogData::get_server_ssl_reused() const
   return false;
 }
 
+const char *
+TransactionLogData::get_server_sec_protocol() const
+{
+  if (likely(m_http_sm != nullptr)) {
+    return m_http_sm->server_sec_protocol;
+  }
+  return nullptr;
+}
+
+const char *
+TransactionLogData::get_server_cipher_suite() const
+{
+  if (likely(m_http_sm != nullptr)) {
+    return m_http_sm->server_cipher_suite;
+  }
+  return nullptr;
+}
+
+const char *
+TransactionLogData::get_server_security_group() const
+{
+  if (likely(m_http_sm != nullptr)) {
+    return m_http_sm->server_security_group.c_str();
+  }
+  return nullptr;
+}
+
 int
 TransactionLogData::get_server_connection_provided_cert() const
 {
