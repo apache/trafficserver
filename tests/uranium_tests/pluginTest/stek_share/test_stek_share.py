@@ -24,6 +24,7 @@ import re
 import shlex
 import signal
 import socket
+import subprocess
 import sys
 import time
 
@@ -157,6 +158,7 @@ def configure_ats(
     :param pass_plugin_conf: Whether the plugin.config line passes a configuration path at all.
     """
 
+    assert pass_plugin_conf or plugin_conf_path is None, "plugin_conf_path needs pass_plugin_conf"
     server_id = index + 1
     ats = ats_factory.create(f"ats-{server_id}", enable_tls=True)
     if not ats.plugin_exists("stek_share.so"):
@@ -471,7 +473,10 @@ def test_stek_share_loaded_twice(ats_factory: ATSFactory, services: ServiceFacto
     conf_path = ats.config_directory / "stek_share_conf.yaml"
     duplicate_conf_path = ats.config_directory / "stek_share_duplicate_conf.yaml"
     ats.plugin_config.add_line(f"stek_share.so {duplicate_conf_path}")
-    ignored = f"Only the first plugin entry (config '{conf_path}') is used; ignoring the duplicate entry with config '{duplicate_conf_path}'."
+    ignored = (
+        f"Only the first plugin entry (config '{conf_path}') is used; "
+        f"ignoring the duplicate entry with config '{duplicate_conf_path}'."
+    )
     ats.allow_errors(re.escape(ignored))
 
     _origin.start()
@@ -573,7 +578,6 @@ def test_stek_share_reload_after_failed_start(ats_factory: ATSFactory, services:
         wait_for_file_lines(ats.diags_log, re.escape("[stek_share] Raft initialization failed."), 1, timeout=30)
         send_reload(ats)
         wait_for_file_lines(ats.diags_log, re.escape(no_earlier_config), 1, timeout=10)
-        assert most_in_one_log(read_stek_logs(ats), STEK_SHARE__UPDATER_STARTED) == 0, "an updater started without raft"
     finally:
         holder.close()
 
@@ -581,6 +585,13 @@ def test_stek_share_reload_after_failed_start(ats_factory: ATSFactory, services:
     wait_for_cluster(_ats_nodes=[ats])
     logs = stop_and_check_one_updater(ats)
     assert most_in_one_log(logs, "Server ID:") == 1, "stek_share did not start raft exactly once"
+    # The updater writes its start line itself, so check its order against the reloads rather than its absence early on.
+    traffic = ats.traffic_out.read_text(errors="replace")
+    reloads = [match.start() for match in re.finditer(re.escape(STEK_SHARE__RELOADING), traffic)]
+    assert len(reloads) == 2, f"expected two reloads in traffic.out, found {len(reloads)}"
+    assert traffic.find(STEK_SHARE__UPDATER_STARTED) > reloads[1], "the updater started before the reload that started raft"
+    # A reload marks the updater's loop for restart; a new updater must not inherit that and replace its first key.
+    assert most_in_one_log(logs, "Generating initial STEK...") == 1, "the new updater replaced its initial key at once"
 
 
 def test_stek_share_duplicate_after_missing_config(ats_factory: ATSFactory, services: ServiceFactory) -> None:
@@ -623,7 +634,11 @@ def test_stek_share_reload_during_init(ats_factory: ATSFactory, services: Servic
     The plugin adds its message hook at the end of TSPluginInit(). The JSON-RPC
     server is already up, so a reload can arrive while init is held reading
     its config from a FIFO. That reload must not run: it would start a raft
-    server that startup then replaces without stopping.
+    server that startup then replaces without stopping. A reload that did
+    reach the plugin would block reading the same FIFO, which the test only
+    writes after the reload returns, so it shows up as a reload that times
+    out. This pins the hook after the config load, not the narrower window
+    between the config load and the startup lock.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
@@ -651,7 +666,10 @@ def test_stek_share_reload_during_init(ats_factory: ATSFactory, services: Servic
                     raise
                 time.sleep(0.05)
         try:
-            send_reload(ats)
+            try:
+                send_reload(ats)
+            except subprocess.TimeoutExpired:
+                raise AssertionError("a reload sent during plugin init reached stek_share and blocked reading the config FIFO")
             os.write(fifo, conf_text.encode())
         finally:
             os.close(fifo)
@@ -678,3 +696,42 @@ def test_stek_share_reload_during_init(ats_factory: ATSFactory, services: Servic
     wait_for_file_lines(ats.traffic_out, re.escape(STEK_SHARE__RELOADING), 1, timeout=10)
     logs = stop_and_check_one_updater(ats)
     assert most_in_one_log(logs, "Server ID:") == 2, "the reload after startup did not restart raft"
+
+
+def test_stek_share_reload_falls_back_to_old_config(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """A reload whose new config cannot start raft goes back to the running config.
+
+    The new config names a raft port that another socket holds, so its raft
+    server cannot start. The plugin must restart raft with the config it was
+    running, log that config's endpoint, and keep its one updater.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+
+    _origin = configure_origin(services)
+    _cluster_ports = [services.allocate_port()]
+    ats = configure_ats(ats_factory, 0, _cluster_ports=_cluster_ports, _origin=_origin)
+    retrying = "Raft initialization failed with new config, retrying with old config."
+    ats.allow_errors(re.escape(retrying))
+
+    _origin.start()
+    ats.start()
+    wait_for_cluster(_ats_nodes=[ats])
+    held_port = services.allocate_port()
+    holder = hold_port(held_port)
+    try:
+        conf_path = ats.config_directory / "stek_share_conf.yaml"
+        conf_path.write_text(plugin_config(ats, 1, _cluster_ports=[held_port]))
+        send_reload(ats)
+        wait_for_file_lines(ats.diags_log, re.escape(retrying), 1, timeout=10)
+    finally:
+        holder.close()
+    # The restarted updater loop makes and shares a fresh initial key once raft is back.
+    wait_for_file_lines(ats.traffic_out, r"Using initial STEK", 2, timeout=30)
+
+    logs = stop_and_check_one_updater(ats)
+    running = f"Server ID: 1, Endpoint: 127.0.0.1:{_cluster_ports[0]}"
+    assert most_in_one_log(logs, running) == 2, "stek_share did not restart raft with the old config"
+    assert most_in_one_log(logs, f"127.0.0.1:{held_port}") == 0, "stek_share logged the failed config as running"
+    assert most_in_one_log(logs, retrying) == 1, "stek_share did not fall back to the old config exactly once"
