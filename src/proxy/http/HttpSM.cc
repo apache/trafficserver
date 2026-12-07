@@ -2712,7 +2712,10 @@ HttpSM::state_cache_open_write(int event, void *data)
     if (!t_state.cache_info.object_read) {
       t_state.cache_open_write_fail_action = t_state.txn_conf->cache_open_write_fail_action;
       // READ_RETRY mode: write lock failed, no stale object available.
-      // CACHE_LOOKUP_COMPLETE will fire from HandleCacheOpenReadMiss with MISS result.
+      // A miss that took this lock before going to the origin still holds back
+      // CACHE_LOOKUP_COMPLETE, and HandleCacheOpenReadMiss fires it with the final
+      // result. A deferred miss's late lock comes after the hook has run, and
+      // handle_deferred_cache_write_complete serves the response it already has.
       ink_assert(t_state.cache_open_write_fail_action == static_cast<MgmtByte>(CacheOpenWriteFailAction_t::READ_RETRY) ||
                  t_state.cache_open_write_fail_action ==
                    static_cast<MgmtByte>(CacheOpenWriteFailAction_t::READ_RETRY_STALE_ON_REVALIDATE));
@@ -2859,9 +2862,14 @@ HttpSM::state_cache_open_read(int event, void *data)
     t_state.transact_return_point = HttpTransact::HandleCacheOpenRead;
 
     // For READ_RETRY actions (5 and 6), skip the CACHE_LOOKUP_COMPLETE hook now.
-    // The hook will fire later with the final result: HIT if stale content is found
-    // during retry, or MISS if nothing is found (from HandleCacheOpenReadMiss).
-    // This ensures plugins see only the final cache lookup result, avoiding issues
+    // The hook will fire later with the final result: HIT if content is found during
+    // retry, or MISS as the miss goes on to the origin. That MISS fires from
+    // HandleCacheOpenReadMiss when no write lock is tried or a retry still misses,
+    // from handle_cache_write_lock_go_to_origin once a write lock is won or lost
+    // without a retry, and from how_to_open_connection for a miss that defers its
+    // write lock, after it saves the key that lock will use. A miss that waits for
+    // its write lock, or defers it, and ends before the origin, as an only-if-cached
+    // request does, never fires it. This ensures plugins see only the final cache lookup result, avoiding issues
     // like stats double-counting and duplicate hook registrations.
     if (t_state.txn_conf->cache_open_write_fail_action == static_cast<MgmtByte>(CacheOpenWriteFailAction_t::READ_RETRY) ||
         t_state.txn_conf->cache_open_write_fail_action ==
