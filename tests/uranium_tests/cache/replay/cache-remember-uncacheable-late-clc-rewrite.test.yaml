@@ -42,7 +42,7 @@ meta:
   version: "1.0"
 
 urtest:
-  description: 'With fail action 5, a deferred miss runs the cache lookup complete hook after its key is saved'
+  description: 'With fail action 5 or 6, a deferred miss runs the cache lookup complete hook after its key is saved'
   requires: {plugins: [tslua.so]}
 
   server:
@@ -64,9 +64,9 @@ urtest:
     remap_config:
       - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/remember_uncacheable_late_clc_rewrite.lua"
 
-    # The fifth and the ninth answers remember /memo/c and /memo/c-rw (admits), the sixth and
-    # the tenth requests defer their write locks (hits), and the second and the seventh are the
-    # only cache hits.
+    # The fifth and the ninth answers remember /memo/c and /memo/c-rw, the two admits. The sixth
+    # and the tenth requests defer their write locks, the two remember_uncacheable hits. The
+    # second and the seventh are the only cache hits.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.hits
         value: 2
@@ -94,8 +94,10 @@ urtest:
             description: 'The late write URL was saved before the hook rewrote it'
 
   # A cache open write fail action of 6 holds the hook back the same way, and a miss has no
-  # stale copy to fall back on, so every check holds unchanged.
+  # stale copy to fall back on, so every check holds unchanged. Variants replace the base run,
+  # so the first one runs the base settings as they are.
   variants:
+    - name: read-retry
     - name: read-retry-stale
       ats:
         records_config:

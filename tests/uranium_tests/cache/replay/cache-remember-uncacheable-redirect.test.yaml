@@ -67,9 +67,11 @@ urtest:
         value: 1
 
   # With a cache open write fail action of 5, each leg's miss holds the cache lookup complete
-  # hook back, and a deferred leg runs it once it has saved its write key, so the two legs
-  # must still note, forget and store under the same keys.
+  # hook back, and a deferred leg runs it once it has saved its write key, so each leg must
+  # still note, forget and store under the same keys as with the default fail action. Variants
+  # replace the base run, so the first one runs the base settings as they are.
   variants:
+    - name: default
     - name: read-retry
       ats:
         records_config:

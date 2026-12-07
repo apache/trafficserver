@@ -75,7 +75,9 @@ urtest:
           - expression: 'the key is being stored, so the uncacheable memo forgot it'
             description: 'The next miss on the remembered URL stored it and dropped it from the memo'
 
+  # Variants replace the base run, so the first one runs the default fail action.
   variants:
+    - name: default
     - name: error-on-miss
       ats:
         records_config:
