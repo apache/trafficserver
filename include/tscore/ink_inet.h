@@ -1129,20 +1129,26 @@ ats_unix_set(IpEndpoint *dst, const char *path, int len)
   return ats_ip_sa_cast(&dst->sun);
 }
 
-/** Write a null terminated string for @a addr to @a dst.
-    For an IP address, a buffer of size INET6_ADDRSTRLEN suffices, including a terminating nul.
-    For AF_UNIX the path is copied with strncpy bounded only by @a size, so @a dst is terminated only if the path is
-    shorter than @a size, and sun_path must be terminated if @a size is larger than TS_UNIX_SIZE.
+/** Write a string for @a addr to @a dst.
+    For an IP address the string is nul terminated, a buffer of size INET6_ADDRSTRLEN suffices, and nullptr is returned
+    if @a size is too small.
+    That size does not hold for AF_UNIX. The path is copied with strncpy bounded only by @a size and @a dst is always
+    returned, so @a dst is nul terminated only if the path is shorter than @a size. If @a size is larger than
+    TS_UNIX_SIZE, sun_path must be terminated or the copy reads past it. A buffer of TS_UNIX_SIZE bytes holds any path
+    terminated within sun_path.
  */
 const char *ats_ip_ntop(const sockaddr *addr, ///< Address.
                         char           *dst,  ///< Output buffer.
                         size_t          size  ///< Length of buffer.
 );
 
-/** Write a null terminated string for @a addr to @a dst.
-    For an IP address, a buffer of size INET6_ADDRSTRLEN suffices, including a terminating nul.
-    For AF_UNIX the path is copied with strncpy bounded only by @a size, so @a dst is terminated only if the path is
-    shorter than @a size, and sun_path must be terminated if @a size is larger than TS_UNIX_SIZE.
+/** Write a string for @a addr to @a dst.
+    For an IP address the string is nul terminated, a buffer of size INET6_ADDRSTRLEN suffices, and nullptr is returned
+    if @a size is too small.
+    That size does not hold for AF_UNIX. The path is copied with strncpy bounded only by @a size and @a dst is always
+    returned, so @a dst is nul terminated only if the path is shorter than @a size. If @a size is larger than
+    TS_UNIX_SIZE, sun_path must be terminated or the copy reads past it. A buffer of TS_UNIX_SIZE bytes holds any path
+    terminated within sun_path.
  */
 inline const char *
 ats_ip_ntop(IpEndpoint const *addr, ///< Address.
@@ -1155,15 +1161,16 @@ ats_ip_ntop(IpEndpoint const *addr, ///< Address.
 
 /// Buffer size sufficient for IPv6 address and port.
 static size_t const INET6_ADDRPORTSTRLEN = INET6_ADDRSTRLEN + 6;
-/// Convenience type for address formatting.
+/// Convenience type for IP address formatting. Too small for an AF_UNIX path; see ats_ip_ntop.
 using ip_text_buffer = char[INET6_ADDRSTRLEN];
-/// Convenience type for address formatting.
+/// Convenience type for IP address and port formatting. Too small for an AF_UNIX path; see ats_ip_nptop.
 using ip_port_text_buffer = char[INET6_ADDRPORTSTRLEN];
 
 /** Write a null terminated string for @a addr to @a dst with port.
     For an IP address, a buffer of size INET6_ADDRPORTSTRLEN suffices, including a terminating nul.
-    The address goes through ats_ip_ntop into a buffer of INET6_ADDRPORTSTRLEN bytes, so an AF_UNIX path must be
-    shorter than INET6_ADDRPORTSTRLEN.
+    The address is formatted through ats_ip_ntop into an internal buffer of INET6_ADDRPORTSTRLEN bytes, so an AF_UNIX
+    path must be shorter than INET6_ADDRPORTSTRLEN or the formatting reads past that buffer. An AF_UNIX address is
+    written with port 0.
  */
 const char *ats_ip_nptop(const sockaddr *addr, ///< Address.
                          char           *dst,  ///< Output buffer.
@@ -1172,8 +1179,9 @@ const char *ats_ip_nptop(const sockaddr *addr, ///< Address.
 
 /** Write a null terminated string for @a addr to @a dst with port.
     For an IP address, a buffer of size INET6_ADDRPORTSTRLEN suffices, including a terminating nul.
-    The address goes through ats_ip_ntop into a buffer of INET6_ADDRPORTSTRLEN bytes, so an AF_UNIX path must be
-    shorter than INET6_ADDRPORTSTRLEN.
+    The address is formatted through ats_ip_ntop into an internal buffer of INET6_ADDRPORTSTRLEN bytes, so an AF_UNIX
+    path must be shorter than INET6_ADDRPORTSTRLEN or the formatting reads past that buffer. An AF_UNIX address is
+    written with port 0.
  */
 inline const char *
 ats_ip_nptop(IpEndpoint const *addr, ///< Address.
