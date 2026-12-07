@@ -486,10 +486,16 @@ from the JA3 that ``jax_fingerprint`` logs for the same client.
 Deprecated Features
 -------------------
 
-* SOCKS support (``socks.config`` and ``proxy.config.socks.*``) and Split
-  DNS (:file:`splitdns.config` and :ts:cv:`proxy.config.dns.splitDNS.enabled`)
-  are deprecated in 11.0.0 with no replacement and will be removed in 12.0.0.
-  Both keep working in 11.0.0. Anyone who relies on SOCKS parent rules or
+* SOCKS support (:ts:cv:`proxy.config.socks.socks_needed` for outbound SOCKS
+  connections, :ts:cv:`proxy.config.socks.accept_enabled` for inbound SOCKS
+  proxying, ``socks.config``, and the remaining ``proxy.config.socks.*``
+  settings) and Split DNS (:file:`splitdns.config`,
+  :ts:cv:`proxy.config.dns.splitDNS.enabled`, and
+  :ts:cv:`proxy.config.dns.splitdns.filename`) are deprecated in 11.0.0 with no
+  replacement and will be removed in 12.0.0. Both keep working in 11.0.0,
+  though 11.0.0 no longer installs default ``socks.config`` or
+  ``splitdns.config`` files (enabling either feature requires creating its file).
+  Anyone who relies on SOCKS parent rules, inbound SOCKS proxying, or
   per-domain DNS server selection should comment on `issue #14242
   <https://github.com/apache/trafficserver/issues/14242>`__ or write to
   ``dev@trafficserver.apache.org``.

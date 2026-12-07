@@ -4081,10 +4081,12 @@ DNS
       Split DNS (:ts:cv:`proxy.config.dns.splitDNS.enabled`,
       :ts:cv:`proxy.config.dns.splitdns.filename`, and :file:`splitdns.config`)
       is deprecated in 11.0.0 with no replacement and will be removed in
-      12.0.0. Anyone who relies on per-domain DNS server selection should
-      comment on `issue #14242
-      <https://github.com/apache/trafficserver/issues/14242>`__ or write to
-      ``dev@trafficserver.apache.org``.
+      12.0.0. Starting in 11.0.0, |TS| no longer installs a default
+      :file:`splitdns.config` file; enabling Split DNS requires creating the
+      file (if the file is missing, |TS| logs an error and disables Split DNS).
+      Anyone who relies on per-domain DNS server selection should comment on
+      `issue #14242 <https://github.com/apache/trafficserver/issues/14242>`__ or
+      write to ``dev@trafficserver.apache.org``.
 
    Enables (``1``) or disables (``0``) DNS server selection. When enabled, |TS| refers to the :file:`splitdns.config` file for
    the selection specification. Refer to :ref:`Configuring DNS Server Selection <admin-split-dns>`.
@@ -6667,12 +6669,17 @@ SOCKS Processor
 
 .. deprecated:: 11.0.0
 
-   SOCKS proxy support (:ts:cv:`proxy.config.socks.socks_needed`, the other
-   ``proxy.config.socks.*`` settings, and ``socks.config``) is deprecated in
-   11.0.0 with no replacement and will be removed in 12.0.0. Anyone who relies
-   on SOCKS parent rules should comment on `issue #14242
-   <https://github.com/apache/trafficserver/issues/14242>`__ or write to
-   ``dev@trafficserver.apache.org``.
+   SOCKS proxy support (:ts:cv:`proxy.config.socks.socks_needed` for outbound
+   connections through SOCKS servers, :ts:cv:`proxy.config.socks.accept_enabled`
+   to accept incoming SOCKS client connections on
+   :ts:cv:`proxy.config.socks.accept_port`, the other ``proxy.config.socks.*``
+   settings, and ``socks.config``) is deprecated in 11.0.0 with no replacement
+   and will be removed in 12.0.0. Starting in 11.0.0, |TS| no longer installs
+   a default ``socks.config`` file; enabling SOCKS requires creating the file
+   (if the file is missing, |TS| logs an error and disables SOCKS). Anyone who
+   relies on SOCKS parent rules or inbound SOCKS proxying should comment on
+   `issue #14242 <https://github.com/apache/trafficserver/issues/14242>`__ or
+   write to ``dev@trafficserver.apache.org``.
 
 .. ts:cv::  CONFIG proxy.config.socks.socks_needed INT 0
    :deprecated:
@@ -6759,6 +6766,29 @@ SOCKS Processor
 
    Specifies the port on which |TS| accepts HTTP proxy requests
    over SOCKS connections..
+
+``socks.config`` Format
+-----------------------
+
+Each line in ``socks.config`` can be up to 400 characters long and configures
+SOCKS bypass rules, SOCKSv5 authentication, or upstream SOCKS parent servers.
+
+* **Bypassing SOCKS (``no_socks``):** Specify comma-separated IPv4 addresses or
+  ``x1.x2.x3.x4 - y1.y2.y3.y4`` address ranges that should bypass SOCKS::
+
+      no_socks 123.14.15.1 - 123.14.17.4, 113.14.18.2
+
+* **SOCKSv5 username/password authentication (``auth u``):** Specify credentials
+  used when connecting to a SOCKSv5 server::
+
+      auth u <user_name> <password>
+
+* **Selecting upstream SOCKS servers:** Follows the :file:`parent.config`
+  format, supporting only ``dest_ip`` as the primary specifier and ``parent``
+  and ``round_robin`` as secondary specifiers::
+
+      dest_ip=10.0.0.0-10.255.255.255 parent="internal.example.com:1080"
+      dest_ip=216.32.0.0-216.32.255.255 parent="socks1:4080; socks2:1080" round_robin=strict
 
 Sockets
 =======

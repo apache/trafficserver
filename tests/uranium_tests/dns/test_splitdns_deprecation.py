@@ -17,7 +17,10 @@
 import pytest
 from tools.uranium.services import ATS
 
-_SPLITDNS_DEPRECATION = "Split DNS (proxy.config.dns.splitDNS.enabled and splitdns.config) is deprecated in ATS 11.0.0"
+_SPLITDNS_DEPRECATION = (
+    "Split DNS (proxy.config.dns.splitDNS.enabled, proxy.config.dns.splitdns.filename, and splitdns.config) is deprecated in ATS "
+    "11.0.0"
+)
 _NO_NAMEDS_ERROR = "No NAMEDs provided! Disabling SplitDNS"
 _MISSING_NAMED_ERROR = "No server specified in splitdns.config"
 
@@ -36,14 +39,14 @@ _MISSING_NAMED_ERROR = "No server specified in splitdns.config"
             {"proxy.config.dns.splitDNS.enabled": 1},
             ["# comments only", ""],
             _NO_NAMEDS_ERROR,
-            False,
+            True,
             id="enabled_comments_only",
         ),
         pytest.param(
             {"proxy.config.dns.splitDNS.enabled": 1},
             ["dest_domain=example.com"],
             _MISSING_NAMED_ERROR,
-            False,
+            True,
             id="enabled_invalid_no_named",
         ),
         pytest.param(
@@ -62,7 +65,7 @@ def test_splitdns_deprecation_warning(
     allowed_error: str | None,
     expect_deprecation: bool,
 ) -> None:
-    """Split DNS warns on startup only when enabled and splitdns.config has rules.
+    """Split DNS warns once on startup whenever proxy.config.dns.splitDNS.enabled is enabled.
 
     :param ats: Unstarted ATS instance with fixture-owned teardown.
     :param records: Record overrides applied to ``records.yaml``.

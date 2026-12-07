@@ -24,8 +24,11 @@ splitdns.config
 .. deprecated:: 11.0.0
 
    :file:`splitdns.config` and Split DNS are deprecated in 11.0.0 with no
-   replacement and will be removed in 12.0.0. Anyone who relies on per-domain
-   DNS server selection should comment on `issue #14242
+   replacement and will be removed in 12.0.0. Starting in 11.0.0, Traffic Server
+   no longer installs a default :file:`splitdns.config` file; enabling Split DNS
+   requires creating the file (if the file is missing, Traffic Server logs an
+   error and disables Split DNS). Anyone who relies on per-domain DNS server
+   selection should comment on `issue #14242
    <https://github.com/apache/trafficserver/issues/14242>`__ or write to
    ``dev@trafficserver.apache.org``.
 

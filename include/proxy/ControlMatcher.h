@@ -320,28 +320,6 @@ public:
     return m_numEntries;
   }
 
-  int
-  getInstalledEntryCount() const
-  {
-    int count = 0;
-    if (reMatch && reMatch->num_el > 0) {
-      count += reMatch->num_el;
-    }
-    if (urlMatch && urlMatch->num_el > 0) {
-      count += urlMatch->num_el;
-    }
-    if (hostMatch && hostMatch->num_el > 0) {
-      count += hostMatch->num_el;
-    }
-    if (ipMatch && ipMatch->num_el > 0) {
-      count += ipMatch->num_el;
-    }
-    if (hrMatch && hrMatch->num_el > 0) {
-      count += hrMatch->num_el;
-    }
-    return count;
-  }
-
   HostMatcher<Data, MatchResult> *
   getHostMatcher()
   {

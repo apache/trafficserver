@@ -17,7 +17,10 @@
 import pytest
 from tools.uranium.services import ATS
 
-_SOCKS_DEPRECATION = "SOCKS proxy support and socks.config are deprecated in ATS 11.0.0"
+_SOCKS_DEPRECATION = (
+    "SOCKS proxy support (proxy.config.socks.socks_needed, proxy.config.socks.accept_enabled, and socks.config) is deprecated in "
+    "ATS 11.0.0"
+)
 _MISSING_FILE_ERROR = "Disabled, could not open config file"
 
 
@@ -35,8 +38,18 @@ _MISSING_FILE_ERROR = "Disabled, could not open config file"
             {"proxy.config.socks.socks_needed": 1},
             "# comments only\n\n",
             None,
-            False,
+            True,
             id="enabled_comments_only",
+        ),
+        pytest.param(
+            {
+                "proxy.config.socks.socks_needed": 1,
+                "proxy.config.socks.default_servers": "127.0.0.1:1080",
+            },
+            "# comments only\n\n",
+            None,
+            True,
+            id="enabled_default_servers_only",
         ),
         pytest.param(
             {
@@ -45,7 +58,7 @@ _MISSING_FILE_ERROR = "Disabled, could not open config file"
             },
             None,
             _MISSING_FILE_ERROR,
-            False,
+            True,
             id="enabled_missing_file",
         ),
         pytest.param(
@@ -78,7 +91,7 @@ def test_socks_deprecation_warning(
     allowed_error: str | None,
     expect_deprecation: bool,
 ) -> None:
-    """SOCKS warns on startup only when enabled and socks.config holds rules.
+    """SOCKS warns on startup whenever proxy.config.socks.socks_needed is enabled.
 
     :param ats: Unstarted ATS instance with fixture-owned teardown.
     :param records: Record overrides applied to ``records.yaml``.

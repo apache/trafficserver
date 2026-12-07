@@ -79,7 +79,7 @@ Configuration Files
    Defines mapping rules used by |TS| to properly route all incoming requests in YAML format
 
 :doc:`splitdns.config.en`
-   Configures DNS servers to use under specific conditions.
+   Configures DNS servers to use under specific conditions. Deprecated in 11.0.0 with no replacement; will be removed in 12.0.0.
 
 :doc:`ssl_multicert.yaml.en`
    Configures |TS| to use different server certificates for SSL termination

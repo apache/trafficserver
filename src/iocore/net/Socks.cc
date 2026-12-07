@@ -461,6 +461,10 @@ loadSocksConfiguration(socks_conf_struct *socks_conf_stuff)
     return;
   }
 
+  Warning("SOCKS proxy support (proxy.config.socks.socks_needed, proxy.config.socks.accept_enabled, and socks.config) is "
+          "deprecated in ATS 11.0.0 with no replacement and will be removed in 12.0.0. Anyone who relies on SOCKS parent rules "
+          "or inbound SOCKS proxying should comment on issue #14242 or write to dev@trafficserver.apache.org.");
+
   socks_conf_stuff->default_version = RecGetRecordInt("proxy.config.socks.socks_version").value_or(0);
   Dbg(dbg_ctl_Socks, "Socks Version %d", socks_conf_stuff->default_version);
 
@@ -514,19 +518,6 @@ loadSocksConfiguration(socks_conf_struct *socks_conf_stuff)
   if (loadSocksAuthInfo(config_text, socks_conf_stuff) != 0) {
     Error("SOCKS Config: Error while reading Socks auth info");
     goto error;
-  }
-
-  {
-    ParentConfigParams *server_params = SocksServerConfig::acquire();
-    bool const          has_parent_rules =
-      server_params && server_params->parent_table && server_params->parent_table->getInstalledEntryCount() > 0;
-    SocksServerConfig::release(server_params);
-
-    if (!socks_conf_stuff->ip_addrs.empty() || !socks_conf_stuff->user_name_n_passwd.empty() || has_parent_rules) {
-      Warning("SOCKS proxy support and socks.config are deprecated in ATS 11.0.0 with no replacement and will be removed in "
-              "12.0.0. Anyone who relies on SOCKS parent rules should comment on issue #14242 or write to "
-              "dev@trafficserver.apache.org.");
-    }
   }
   Dbg(dbg_ctl_Socks, "Socks Turned on");
 
