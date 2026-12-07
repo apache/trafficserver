@@ -71,6 +71,7 @@
 #include <openssl/ssl.h>
 #include <algorithm>
 #include <atomic>
+#include <utility>
 
 using namespace std::literals;
 
@@ -5640,8 +5641,11 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
   }
   // A deferred miss takes the lock only once the response arrives, after a plugin may have
   // rewritten the request URL in place, so it writes under the URL saved where the lock would
-  // have been issued.
-  if (t_state.uncacheable_memo_late_lock) {
+  // have been issued. Only that lock does: the flag is cleared here, so a transform's second lock,
+  // for the transformed copy, takes the URL and key as they are then, as it does when the miss
+  // did not defer.
+  bool const late_lock = std::exchange(t_state.uncacheable_memo_late_lock, false);
+  if (late_lock) {
     ink_release_assert(t_state.uncacheable_memo_write_url.valid() && t_state.uncacheable_memo_write_hash);
     SMDbg(dbg_ctl_http_cache_write, "late write lock: the saved write URL replaces %s", s_url->string_get(&t_state.arena));
     s_url = &t_state.uncacheable_memo_write_url;
@@ -5654,7 +5658,7 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
   generate_cache_key(&key, s_url);
   // The hash also depends on the transaction's ignore_query and generation settings, which a
   // plugin may have changed since the URL was saved, so a late lock uses the hash saved with it.
-  if (t_state.uncacheable_memo_late_lock) {
+  if (late_lock) {
     key.hash = *t_state.uncacheable_memo_write_hash;
   }
 

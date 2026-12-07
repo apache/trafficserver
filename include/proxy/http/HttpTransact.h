@@ -721,10 +721,7 @@ public:
     /// used had the miss not deferred. Saved where that lock would have been issued, as the request
     /// goes to the origin and so after any origin DNS hook but before a held-back cache lookup
     /// complete hook (see save_uncacheable_memo_write_key()), and kept until a redirect starts a new
-    /// leg; only a write under uncacheable_memo_late_lock uses it. With a transform that caches its
-    /// transformed copy beside the untransformed one, it can differ from the URL a lock that did not
-    /// defer would use: the transform's second lock is taken later, as described at
-    /// uncacheable_memo_late_lock.
+    /// leg; only the lock taken under uncacheable_memo_late_lock uses it.
     URL uncacheable_memo_write_url;
 
     /// The cache key hash of uncacheable_memo_write_url, computed when it is saved. The hash also
@@ -733,13 +730,13 @@ public:
     /// then. Saved and cleared with uncacheable_memo_write_url.
     std::optional<CryptoHash> uncacheable_memo_write_hash;
 
-    /// Set when this leg's deferred miss issues its late write lock, whether or not it gets it, and
-    /// kept until a redirect starts a new leg, so that every write HttpSM::do_cache_prepare_action()
-    /// opens in the leg, the transform's included, uses uncacheable_memo_write_url and
-    /// uncacheable_memo_write_hash. When the untransformed copy is cached too, the transform opens a
-    /// second lock, for the transformed copy, once its response headers are ready. In a leg that
-    /// issued the late lock, that lock uses them as well; in a leg that did not defer, it uses the
-    /// URL and key as they are then.
+    /// Set when this leg's deferred miss issues its late write lock, and cleared by
+    /// HttpSM::do_cache_prepare_action() as it opens that lock, so that only that lock uses
+    /// uncacheable_memo_write_url and uncacheable_memo_write_hash. A transform that caches only its
+    /// transformed copy writes it under that lock. One asked to cache the untransformed copy too
+    /// opens a second lock, for the transformed copy, once its response headers are ready, and takes
+    /// it under the URL and key as they are then, as it does in a leg that did not defer. That lock
+    /// stores nothing: the transformed copy is written only when the untransformed one is not.
     bool uncacheable_memo_late_lock = false;
 
     /// True if the response is cacheable because of negative caching configuration.
