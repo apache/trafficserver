@@ -759,7 +759,9 @@ public:
     /// stale content will be served or if we're going to origin. A miss
     /// that waits for its write lock or defers it, and ends before the
     /// origin (only-if-cached, parent down, failed origin DNS lookup),
-    /// never fires it.
+    /// never fires it. Neither does the leg of a followed redirect that
+    /// reuses the write lock an earlier leg won, since it attempts no
+    /// lock for the hook to wait on.
     bool cache_lookup_complete_deferred = false;
 
     MgmtByte cache_open_write_fail_action = 0;

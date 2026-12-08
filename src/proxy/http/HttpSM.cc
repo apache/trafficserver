@@ -2872,7 +2872,9 @@ HttpSM::state_cache_open_read(int event, void *data)
     // without a retry; and from how_to_open_connection for a miss that defers its
     // write lock, after it saves the key that lock will use. A miss that waits for
     // its write lock, or defers it, and ends before the origin, as an
-    // only-if-cached request does, never fires it. This ensures plugins see only
+    // only-if-cached request does, never fires it. Neither does the leg of a
+    // followed redirect that reuses the write lock an earlier leg won: it
+    // attempts no lock, so none of those sites runs. This ensures plugins see only
     // the final cache lookup result, avoiding issues like stats double-counting
     // and duplicate hook registrations.
     if (t_state.txn_conf->cache_open_write_fail_action == static_cast<MgmtByte>(CacheOpenWriteFailAction_t::READ_RETRY) ||
