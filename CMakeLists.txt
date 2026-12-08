@@ -352,6 +352,9 @@ if(TS_HAS_QUIC_BACKEND AND NOT TS_USE_QUIC AND NOT TS_USE_QMUX)
 endif()
 
 find_package(maxminddb) # Header_rewrite experimental/maxmind_acl
+if(maxminddb_FOUND)
+  set(TS_HAS_MAXMINDDB TRUE)
+endif()
 
 if(ENABLE_ASAN)
   if(ENABLE_JEMALLOC OR ENABLE_MIMALLOC)
