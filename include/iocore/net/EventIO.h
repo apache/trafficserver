@@ -51,6 +51,7 @@ using EventLoop = PollDescriptor *;
 #define EVENTIO_READ  INK_EVP_IN
 #define EVENTIO_WRITE INK_EVP_OUT
 #define EVENTIO_ERROR (0x010 | 0x002 | 0x020) // ERR PRI HUP
+#endif
 #if !(TS_USE_EPOLL || TS_USE_KQUEUE)
 #error "no event backend - define either TS_USE_EPOLL or TS_USE_KQUEUE"
 #endif
