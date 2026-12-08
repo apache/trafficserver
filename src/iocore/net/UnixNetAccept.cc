@@ -760,30 +760,39 @@ NetAccept::acceptEvent(int event, void *ep)
 
   MUTEX_TRY_LOCK(lock, m, e->ethread);
   if (lock.is_locked()) {
-    if (action_->cancelled) {
-      // Server was already closed by whoever called cancel().
-      e->cancel();
-      Metrics::Gauge::decrement(net_rsb.accepts_currently_open);
-      delete this;
-      return EVENT_DONE;
+    if (!action_->is_listening()) {
+      return retire_after_cancel(e);
     }
 
     int res;
     if ((res = net_accept(this, e, false)) < 0) {
+      // A cancel() on another thread makes accept() fail with EBADF: that is shutdown, not an accept error.
+      if (action_->is_listening()) {
+        /* INKqa11179 */
+        Warning("Accept on port %d failed with error no %d", ats_ip_port_host_order(&server.addr), res);
+        Warning("Traffic Server may be unable to accept more network"
+                "connections on %d",
+                ats_ip_port_host_order(&server.addr));
+      }
       action_->cancel();
-      Metrics::Gauge::decrement(net_rsb.accepts_currently_open);
-      /* INKqa11179 */
-      Warning("Accept on port %d failed with error no %d", ats_ip_port_host_order(&server.addr), res);
-      Warning("Traffic Server may be unable to accept more network"
-              "connections on %d",
-              ats_ip_port_host_order(&server.addr));
-      e->cancel();
-      delete this;
-      return EVENT_DONE;
+      return retire_after_cancel(e);
     }
-    //}
   }
   return EVENT_CONT;
+}
+
+int
+NetAccept::retire_after_cancel(Event *e)
+{
+  // The cancel() that closed the socket may still be running on another thread, using this->server. The periodic event
+  // brings this acceptor back here until it has returned.
+  if (!action_->close_finished()) {
+    return EVENT_CONT;
+  }
+  e->cancel();
+  Metrics::Gauge::decrement(net_rsb.accepts_currently_open);
+  delete this;
+  return EVENT_DONE;
 }
 
 int

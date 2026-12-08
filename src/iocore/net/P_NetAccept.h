@@ -70,6 +70,7 @@ struct NetAcceptAction : public Action, public RefCountObjInHeap {
       mutex = cont->mutex;
     }
     _server.store(s, std::memory_order_release);
+    _close_finished.store(s == nullptr, std::memory_order_release);
   }
 
   /** Whether this action still owns an open listening socket.
@@ -101,6 +102,24 @@ struct NetAcceptAction : public Action, public RefCountObjInHeap {
     if (!cancelled) {
       Action::cancel(cont);
     }
+    if (s != nullptr) {
+      // The last access to the server or to this action by the thread that closed the socket, see close_finished().
+      _close_finished.store(true, std::memory_order_release);
+    }
+  }
+
+  /** Whether the cancel() call that closed the listening socket has returned.
+
+    An acceptor whose action is no longer listening must wait for this before
+    deleting itself. Clearing @c _server is the first thing cancel() does, so
+    another thread can still be closing the socket embedded in the acceptor:
+    accept() reports EBADF once the descriptor is closed, before close()
+    returns. Safe to read from any thread.
+  */
+  bool
+  close_finished() const
+  {
+    return _close_finished.load(std::memory_order_acquire);
   }
 
   ~NetAcceptAction() override
@@ -113,6 +132,9 @@ private:
   /// Cleared exactly once, by cancel(). Private so the ordering above is the
   /// only way this transitions to null.
   std::atomic<Server *> _server{nullptr};
+
+  /// Set by the cancel() call that took @c _server, once it is done with the server and this action.
+  std::atomic<bool> _close_finished{true};
 };
 
 //
@@ -217,6 +239,13 @@ struct NetAccept : public Continuation {
   int do_blocking_accept(EThread *t);
 
   virtual int acceptEvent(int event, void *e);
+
+  /** Deletes this @c acceptEvent acceptor once its action is cancelled and the cancel() that closed its socket has returned.
+
+      @param[in] e The periodic accept event, cancelled along with the acceptor.
+      @return EVENT_DONE if the acceptor was deleted, EVENT_CONT if @a e should bring it back to try again.
+  */
+  int         retire_after_cancel(Event *e);
   virtual int acceptFastEvent(int event, void *e);
   virtual int accept_per_thread(int event, void *e);
   int         acceptLoopEvent(int event, Event *e);
