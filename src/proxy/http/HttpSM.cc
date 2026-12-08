@@ -53,6 +53,7 @@
 #include "proxy/ReverseProxy.h"
 #include "proxy/http/remap/RemapProcessor.h"
 #include "proxy/Transform.h"
+#include "../../iocore/net/P_SSLClientUtils.h"
 #include "../../iocore/net/P_SSLConfig.h"
 #include "iocore/net/ConnectionTracker.h"
 #include "iocore/net/TLSALPNSupport.h"
@@ -2471,15 +2472,18 @@ HttpSM::add_to_existing_request()
 
   IpEndpoint ip;
   ip.assign(&s.current.server->dst_addr.sa);
-  std::string_view proposed_sni      = this->get_outbound_wire_sni();
-  std::string_view proposed_cert     = this->get_outbound_cert();
-  std::string_view proposed_hostname = this->t_state.current.server->name;
-  auto [iter_start, iter_end]        = ethread->connecting_pool->m_ip_pool.equal_range(ip);
+  char             next_hop_key_buffer[INET6_ADDRSTRLEN];
+  std::string_view proposed_sni          = this->get_outbound_wire_sni();
+  std::string_view proposed_next_hop_key = this->get_outbound_next_hop_key(next_hop_key_buffer);
+  std::string_view proposed_cert         = this->get_outbound_cert();
+  std::string_view proposed_hostname     = this->t_state.current.server->name;
+  auto [iter_start, iter_end]            = ethread->connecting_pool->m_ip_pool.equal_range(ip);
 
   for (auto ip_iter = iter_start; ip_iter != iter_end; ++ip_iter) {
-    // Check that entry matches sni, hostname, and cert.
+    // Check that entry matches sni, next-hop key, hostname, and cert.
     if (proposed_hostname == ip_iter->second->hostname && proposed_sni == ip_iter->second->sni &&
-        proposed_cert == ip_iter->second->cert_name && ip_iter->second->connect_sms.size() < 50) {
+        proposed_next_hop_key == ip_iter->second->next_hop_key && proposed_cert == ip_iter->second->cert_name &&
+        ip_iter->second->connect_sms.size() < 50) {
       // Pre-emptively set a server connect failure that will be cleared once a
       // WRITE_READY is received from origin or bytes are received back.
       this->t_state.set_connect_fail(EIO);
@@ -5798,6 +5802,12 @@ HttpSM::get_outbound_wire_sni() const
   return NetVCOptions::get_sendable_sni(this->get_outbound_sni());
 }
 
+std::string_view
+HttpSM::get_outbound_next_hop_key(char (&buffer)[INET6_ADDRSTRLEN]) const
+{
+  return next_hop_property_key(this->get_outbound_sni(), &t_state.current.server->dst_addr.sa, buffer);
+}
+
 bool
 HttpSM::apply_ip_allow_filter()
 {
@@ -6264,6 +6274,8 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
     EThread *ethread = this_ethread();
     if (nullptr != ethread->connecting_pool) {
       SMDbg(dbg_ctl_http_ss, "Queue multiplexed request");
+      char next_hop_key_buffer[INET6_ADDRSTRLEN];
+
       new_entry         = new ConnectingEntry();
       new_entry->mutex  = this->mutex;
       new_entry->ua_txn = _ua.get_txn();
@@ -6271,6 +6283,7 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
       new_entry->ipaddr.assign(&t_state.current.server->dst_addr.sa);
       new_entry->hostname            = t_state.current.server->name;
       new_entry->sni                 = this->get_outbound_wire_sni();
+      new_entry->next_hop_key        = this->get_outbound_next_hop_key(next_hop_key_buffer);
       new_entry->cert_name           = this->get_outbound_cert();
       new_entry->is_no_plugin_tunnel = plugin_tunnel_type == HttpPluginTunnel_t::NONE;
       if (t_state.outbound_conn_track_state.is_active()) {

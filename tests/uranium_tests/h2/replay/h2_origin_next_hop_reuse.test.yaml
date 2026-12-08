@@ -1,0 +1,182 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+meta:
+  version: '1.0'
+
+# Three client sessions under the verify_with_name_source SNI policy, which
+# sends the pristine Host as the origin connection's SNI while selecting the
+# sni.yaml next-hop entry by the remapped origin name. Both remapped names
+# resolve to the same origin, and the wildcard certificate covers both, so the
+# connections are equal in address, SNI, and certificate. Only the second name
+# has an sni.yaml entry, which changes the verification policy the handshake
+# runs under. The second /a/ request reuses the first connection, but the /b/
+# request must open its own connection, since a reused connection keeps the TLS
+# settings its own handshake selected.
+
+sessions:
+  - protocol:
+      - name: http
+        version: '1.1'
+      - name: tcp
+      - name: ip
+        version: '4'
+    transactions:
+      - all: { headers: { fields: [[ uuid, next-hop-a-1 ]]}}
+        client-request:
+          version: '1.1'
+          scheme: http
+          method: GET
+          url: /a/1
+          headers:
+            fields:
+              - [ Host, wire.wild.com ]
+              - [ Connection, close ]
+              - [ uuid, next-hop-a-1 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: wire.wild.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [ Content-Length, 4 ]
+          content: { encoding: plain, data: 'one1' }
+        proxy-response:
+          status: 200
+
+  - protocol:
+      - name: http
+        version: '1.1'
+      - name: tcp
+      - name: ip
+        version: '4'
+    transactions:
+      - all: { headers: { fields: [[ uuid, next-hop-a-2 ]]}}
+        client-request:
+          # Gives the earlier origin connection time to enter the pool.
+          delay: 3s
+          version: '1.1'
+          scheme: http
+          method: GET
+          url: /a/2
+          headers:
+            fields:
+              - [ Host, wire.wild.com ]
+              - [ Connection, close ]
+              - [ uuid, next-hop-a-2 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: wire.wild.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [ Content-Length, 4 ]
+          content: { encoding: plain, data: 'two2' }
+        proxy-response:
+          status: 200
+
+  - protocol:
+      - name: http
+        version: '1.1'
+      - name: tcp
+      - name: ip
+        version: '4'
+    transactions:
+      - all: { headers: { fields: [[ uuid, next-hop-b-1 ]]}}
+        client-request:
+          # Gives the earlier origin connection time to enter the pool.
+          delay: 3s
+          version: '1.1'
+          scheme: http
+          method: GET
+          url: /b/1
+          headers:
+            fields:
+              - [ Host, wire.wild.com ]
+              - [ Connection, close ]
+              - [ uuid, next-hop-b-1 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: wire.wild.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [ Content-Length, 4 ]
+          content: { encoding: plain, data: 'thr3' }
+        proxy-response:
+          status: 200
+
+urtest:
+  description: Do not share an H2 origin connection across sni.yaml next-hop entries
+  dns:
+    name: dns
+    process_config: {default: 127.0.0.1}
+  server:
+    name: origin
+    process_config:
+      ssl_cert: ../tls/ssl/combo-signed-wild.pem
+      ca_cert: ../tls/ssl/signer.pem
+  client: {name: client, timeout: 60}
+  ats:
+    name: ts
+    process_config: {enable_tls: true, enable_cache: false}
+    copy_to_ssl_dir:
+      - ../tls/ssl/signer.pem
+    records_config:
+      proxy.config.ssl.client.CA.cert.path: '{ATS_SSL_DIR}'
+      proxy.config.ssl.client.CA.cert.filename: signer.pem
+      proxy.config.ssl.client.alpn_protocols: h2,http/1.1
+      proxy.config.ssl.client.verify.server.policy: ENFORCED
+      proxy.config.ssl.client.verify.server.properties: ALL
+      proxy.config.exec_thread.autoconfig.enabled: 0
+      proxy.config.exec_thread.limit: 1
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: http|http_ss|ssl_verify
+      proxy.config.http.server_session_sharing.pool: global
+      proxy.config.http.server_session_sharing.match: ip,sni,cert
+      proxy.config.url_remap.pristine_host_hdr: 1
+      proxy.config.ssl.client.sni_policy: verify_with_name_source
+    remap_config:
+      - "map /a/ https://a.wild.com:{SERVER_HTTPS_PORT}/a/"
+      - "map /b/ https://b.wild.com:{SERVER_HTTPS_PORT}/b/"
+    sni_yaml:
+      sni:
+        - fqdn: b.wild.com
+          verify_server_policy: PERMISSIVE
+    metric_checks:
+      - {metric: proxy.process.http2.total_server_connections, value: 2}
+      - {metric: proxy.process.http2.total_server_streams, value: 3}

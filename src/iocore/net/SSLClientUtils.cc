@@ -568,6 +568,17 @@ next_hop_property_key(std::string_view sni, sockaddr const *remote_addr, char (&
 }
 
 bool
+next_hop_properties_match(NetVConnection *netvc, std::string_view property_key)
+{
+  char                     buffer[INET6_ADDRSTRLEN];
+  char const              *sni = netvc->options.sni_servername;
+  SNIConfig::scoped_config sni_config;
+
+  return sni_config->get_property_config(next_hop_property_key(sni != nullptr ? sni : "", netvc->get_remote_addr(), buffer)) ==
+         sni_config->get_property_config(property_key);
+}
+
+bool
 origin_presented_raw_public_key([[maybe_unused]] NetVConnection *netvc)
 {
 #if TS_USE_RPK

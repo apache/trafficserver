@@ -229,6 +229,12 @@ public:
       @return the SNI, or empty if the connection sends none.
   */
   std::string_view get_outbound_wire_sni() const;
+  /** Get the key that selects the sni.yaml next-hop properties a new origin connection for this transaction uses.
+
+      @param[out] buffer Storage for the destination address text, which the returned key may refer to.
+      @return the key, as next_hop_property_key() derives it for this transaction's SNI and destination.
+  */
+  std::string_view get_outbound_next_hop_key(char (&buffer)[INET6_ADDRSTRLEN]) const;
 
   void init(bool from_early_data = false);
 
