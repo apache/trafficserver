@@ -3211,14 +3211,14 @@ HttpSM::tunnel_handler_trailer(int event, void *data)
     return tunnel_handler(event, data);
   }
 
-  if (!ua_txn->expect_send_trailer()) {
-    if (!ua_txn->can_send_h2_trailer()) {
-      server_reader->consume(server_reader->read_avail());
-      SMDbg(dbg_ctl_http, "User agent transaction cannot send HTTP/2 trailers; dropping the origin trailer");
-      return tunnel_handler(event, data);
-    }
-    ua_txn->set_expect_send_trailer();
+  if (!ua_txn->can_send_h2_trailer()) {
+    server_reader->consume(server_reader->read_avail());
+    SMDbg(dbg_ctl_http, "User agent transaction cannot send HTTP/2 trailers; dropping the origin trailer");
+    return tunnel_handler(event, data);
   }
+  // The body has gone out, so this makes the trailer the next header block even if the client
+  // was told that a trailer follows before its response header or all of its body went out.
+  ua_txn->set_expect_send_trailer();
 
   MIOBuffer      *trailer_buffer = new_MIOBuffer(HTTP_HEADER_BUFFER_SIZE_INDEX);
   IOBufferReader *buf_start      = trailer_buffer->alloc_reader();
@@ -7769,10 +7769,21 @@ HttpSM::server_transfer_init(MIOBuffer *buf, int hdr_size)
 
   ink_assert(t_state.current.server != nullptr); // should have been set up if we're doing a transfer.
 
-  if (server_entry->eos == true) {
+  // An HTTP/2 origin that ended the stream with a trailer before the tunnel started has buffered
+  // the trailer after the body. Leave it there for the trailer tunnel.
+  IOBufferReader *server_reader = server_txn->get_remote_reader();
+  int64_t const   trailer_bytes = std::min(server_txn->get_received_trailer_length(), server_reader->read_avail());
+
+  // A response with no length ends when the server ends it. If an HTTP/2 origin has already
+  // ended the stream, no later event will say so, since the stream has delivered or dropped
+  // its final read event, so take that like an EOS. is_read_closed() is false for every other
+  // server transaction.
+  if (server_entry->eos == true ||
+      (t_state.hdr_info.response_content_length == HTTP_UNDEFINED_CL && server_txn->is_read_closed())) {
     // The server has shutdown on us already so the only data
     //  we'll get is already in the buffer
-    nbytes = server_txn->get_remote_reader()->read_avail() + hdr_size;
+    to_copy = server_reader->read_avail() - trailer_bytes;
+    nbytes  = to_copy + hdr_size;
   } else if (t_state.hdr_info.response_content_length == HTTP_UNDEFINED_CL) {
     // Chunked or otherwise, no length is defined. Pass -1 to tell the
     // tunnel that the size is unknown.
@@ -7787,14 +7798,14 @@ HttpSM::server_transfer_init(MIOBuffer *buf, int hdr_size)
   }
 
   // Next order of business if copy the remaining data from the header buffer into new buffer.
-  int64_t server_response_pre_read_bytes = buf->write(server_txn->get_remote_reader(), to_copy);
-  server_txn->get_remote_reader()->consume(server_response_pre_read_bytes);
+  int64_t server_response_pre_read_bytes = buf->write(server_reader, to_copy);
+  server_reader->consume(server_response_pre_read_bytes);
 
   //  If we know the length & copied the entire body
   //   of the document out of the header buffer make
   //   sure the server isn't screwing us by having sent too
   //   much.  If it did, we want to close the server connection
-  if (server_response_pre_read_bytes == to_copy && server_txn->get_remote_reader()->read_avail() > 0) {
+  if (server_response_pre_read_bytes == to_copy && server_reader->read_avail() > trailer_bytes) {
     t_state.current.server->keep_alive = HTTPKeepAlive::NO_KEEPALIVE;
   }
 
@@ -7923,6 +7934,13 @@ HttpSM::setup_server_transfer()
   client_response_hdr_bytes = hdr_size = write_response_header_into_buffer(&t_state.hdr_info.client_response, buf);
 
   nbytes = server_transfer_init(buf, hdr_size);
+
+  // If an HTTP/2 origin's trailer has already ended the stream, the client write is sized to the
+  // response header and body, so an HTTP/2 client could end its stream on the last DATA frame
+  // before tunnel_handler_server() marks that a trailer follows. Mark it now.
+  if (server_txn->expect_receive_trailer() && _ua.get_txn()->can_send_h2_trailer()) {
+    _ua.get_txn()->set_expect_send_trailer();
+  }
 
   HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::tunnel_handler);
 

@@ -356,6 +356,12 @@ Http2Stream::send_headers(Http2ConnectionState & /* cstate ATS_UNUSED */)
     return;
   }
 
+  if (this->trailing_header_is_possible()) {
+    // The trailer follows any body bytes the SM has not read yet, so the SM needs its length to
+    // tell the two apart.
+    this->_received_trailer_length = num_header_bytes;
+  }
+
   if (!this->receive_end_stream && this->_receive_header.type_get() == HTTPType::REQUEST) {
     this->has_body = true;
   }
@@ -1170,6 +1176,15 @@ Http2Stream::release()
     return;
   }
 
+  // An origin stream usually stays open here only to wait for the origin's END_STREAM. HttpSM has
+  // stopped handling events for it, but may still be writing the body to the client, and _sm
+  // stays set until transaction_done(). The read VIO still points at HttpSM, so a late END_STREAM
+  // would send its final read event to HttpSM's tunnel handler, which takes it for the end of
+  // the tunnel and cuts the client off. With the read VIO disabled, signal_final_read_event()
+  // holds that event, and transaction_done() closes the stream.
+  if (this->is_outbound_connection()) {
+    read_vio.disable();
+  }
   Http2StreamDebug("Delaying do_io_close() until stream is in the closed state");
 }
 
@@ -1333,8 +1348,25 @@ void
 Http2Stream::set_expect_send_trailer()
 {
   _expect_send_trailer = true;
-  parsing_header_done  = false;
-  reset_send_headers();
+  // HttpSM may say that a trailer follows before the response header or all of the body has gone
+  // out: when the origin sent its trailer before the body tunnel started, or when the origin side
+  // of the body tunnel finishes before the client side has written the whole body. Those bytes
+  // must still go out as the response header and DATA frames, so the next header block is parsed
+  // as the trailer only once the response header has gone out and the body write is done.
+  // tunnel_handler_trailer() calls this again then.
+  if (parsing_header_done && write_vio.ntodo() == 0) {
+    _send_trailer_next  = true;
+    parsing_header_done = false;
+    reset_send_headers();
+  } else {
+    Http2StreamDebug("trailer expected; header_done=%d ntodo=%" PRId64, parsing_header_done, write_vio.ntodo());
+  }
+}
+
+bool
+Http2Stream::is_send_trailer_next() const
+{
+  return this->_send_trailer_next;
 }
 bool
 Http2Stream::expect_receive_trailer() const
@@ -1346,6 +1378,12 @@ void
 Http2Stream::set_expect_receive_trailer()
 {
   _expect_receive_trailer = true;
+}
+
+int64_t
+Http2Stream::get_received_trailer_length() const
+{
+  return this->_received_trailer_length;
 }
 
 void
