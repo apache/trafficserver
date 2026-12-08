@@ -32,7 +32,7 @@ urtest:
     name: 'client'
     process_config:
       # Sessions must overlap, or the second request is just a cache hit.
-      other_args: '--thread-limit 6'
+      other_args: '--thread-limit 8'
 
   ats:
     name: 'ts'
@@ -61,8 +61,13 @@ urtest:
               - "proxy.config.cache.enable_read_while_writer=1"
               - "proxy.config.http.background_fill_completed_threshold=0"
 
+      # Clears the background fill guard but leaves read-while-writer at its global setting.
       - from: "http://rww-off.example.com/"
         to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
+        plugins:
+          - name: "conf_remap.so"
+            args:
+              - "proxy.config.http.background_fill_completed_threshold=0"
 
       - from: "http://rww-no-retries.example.com/"
         to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
@@ -134,7 +139,7 @@ sessions:
             fields:
               - [X-Response, {value: 'first-origin', as: equal}]
 
-  # No override: the second request goes to the origin.
+  # Read-while-writer left at its global setting: the second request goes to the origin.
   - transactions:
       - client-request:
           method: "GET"
