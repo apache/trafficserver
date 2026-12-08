@@ -860,6 +860,9 @@ synserver_stop(SocketServer *s)
 {
   TSAssert(s->magic == MAGIC_ALIVE);
   if (s->accept_action && !TSActionDone(s->accept_action)) {
+    // Teardown can run on another continuation. Serialize cancellation with NetAccept::acceptEvent().
+    TSMutexLockGuard guard(TSContMutexGet(s->accept_cont));
+
     TSActionCancel(s->accept_action);
     s->accept_action = nullptr;
     Dbg(dbg_ctl_SockServer, "Had to cancel action");
