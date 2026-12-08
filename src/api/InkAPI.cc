@@ -8847,7 +8847,8 @@ TSSslClientContextFindByName(const char *ca_paths, const char *ck_paths)
     auto ca_iter = params->top_level_ctx_map.find(ca_paths);
     if (ca_iter != params->top_level_ctx_map.end()) {
       auto ctx_iter = ca_iter->second.find(ck_paths);
-      if (ctx_iter != ca_iter->second.end()) {
+      // A cached key can outlive its context during certificate rotation.
+      if (ctx_iter != ca_iter->second.end() && ctx_iter->second) {
         SSL_CTX_up_ref(ctx_iter->second.get());
         retval = reinterpret_cast<TSSslContext>(ctx_iter->second.get());
       }
