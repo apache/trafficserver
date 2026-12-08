@@ -54,6 +54,8 @@
 
 #include "tscore/MgmtDefs.h"
 
+#include <mutex>
+
 #define PERIODIC_TASKS_INTERVAL_FALLBACK 5
 
 // Log global objects
@@ -98,6 +100,11 @@ DbgCtl dbg_ctl_log_preproc{"log-preproc"};
 
 unsigned log_configid = 0;
 
+// Serializes the publish of a LogConfig with Log::acquire_config(). ConfigProcessor::get() reads the
+// config and adds its reference in two steps. Without this mutex, a reload between the two steps
+// could schedule the release of that config before the reference is there.
+std::mutex config_publish_mutex;
+
 // Downcast from a Ptr<LogFieldAliasTable> to a Ptr<LogFieldAliasMap>.
 static Ptr<LogFieldAliasMap>
 make_alias_map(Ptr<LogFieldAliasTable> &table)
@@ -127,14 +134,18 @@ Log::change_configuration()
 
   new_config->init(prev_config);
 
-  // Make the new LogConfig active.
-  ink_atomic_swap(&Log::config, new_config);
+  {
+    std::scoped_lock lock(config_publish_mutex);
 
-  // Register the new config in the config processor; the old one will now be scheduled for a
-  // future deletion. We don't need to do anything magical with refcounts, since the
-  // configProcessor will keep a reference count, and drop it when the deletion is scheduled.
-  // This is before the retire, so a caller that finds a retired manager gets the new config.
-  configProcessor.set(log_configid, new_config);
+    // Make the new LogConfig active.
+    ink_atomic_swap(&Log::config, new_config);
+
+    // Register the new config in the config processor; the old one will now be scheduled for a
+    // future deletion. We don't need to do anything magical with refcounts, since the
+    // configProcessor will keep a reference count, and drop it when the deletion is scheduled.
+    // This is before the retire, so a caller that finds a retired manager gets the new config.
+    configProcessor.set(log_configid, new_config);
+  }
 
   // TSTextLogObjectCreate() can wait for this mutex with a pointer to prev_config.
   // The retired manager makes it use the new config instead.
@@ -150,6 +161,20 @@ Log::change_configuration()
   Dbg(dbg_ctl_log_config, "... new configuration in place");
 }
 
+LogConfig *
+Log::acquire_config()
+{
+  std::scoped_lock lock(config_publish_mutex);
+
+  return static_cast<LogConfig *>(configProcessor.get(log_configid));
+}
+
+void
+Log::release_config(LogConfig *held)
+{
+  configProcessor.release(log_configid, held);
+}
+
 bool
 Log::unmanage_api_object(LogObject *object)
 {
@@ -158,13 +183,13 @@ Log::unmanage_api_object(LogObject *object)
   // A reload can retire the manager before it takes the object. Then the manager of the new config
   // has the object. The reference keeps each config until its manager returns.
   do {
-    auto *current = static_cast<LogConfig *>(configProcessor.get(log_configid));
+    LogConfig *current = acquire_config();
 
     if (current == nullptr) {
       return false;
     }
     result = current->log_object_manager.unmanage_api_object(object);
-    configProcessor.release(log_configid, current);
+    release_config(current);
   } while (result == LogObjectManager::UnmanageResult::RETIRED);
 
   return result == LogObjectManager::UnmanageResult::RELEASED;
