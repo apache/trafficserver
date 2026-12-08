@@ -99,11 +99,7 @@ class NetHandler : public Continuation, public EThread::LoopTailHandler
 {
   using self_type = NetHandler; ///< Self reference type.
 public:
-  // @a thread and @a trigger_event are redundant - you can get the former from
-  // the latter. If we don't get rid of @a trigger_event we should remove @a
-  // thread.
-  EThread *thread        = nullptr;
-  Event   *trigger_event = nullptr;
+  EThread *thread = nullptr;
   QueM(NetEvent, NetState, read, ready_link) read_ready_list;
   QueM(NetEvent, NetState, write, ready_link) write_ready_list;
   /// Every NetEvent on this thread. Not walked for timeouts any more - the
