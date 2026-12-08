@@ -13,7 +13,8 @@
 #  or implied. See the License for the specific language governing permissions and limitations under
 #  the License.
 
-# Allow anything on localhost, limit destructive and debug methods elsewhere.
+# Allow anything on localhost, limit destructive and debug methods and deny
+# CONNECT elsewhere.
 # Outbound CONNECT to unspecified, loopback, private, link-local, and
 # IPv4-mapped IPv6 destinations is denied by default. Tests that intentionally
 # use those tunnels should add an explicit outbound allow rule before the
@@ -39,6 +40,7 @@ ip_allow:
       - PUSH
       - DELETE
       - TRACE
+      - CONNECT
   - apply: in
     ip_addrs: ::/0
     action: deny
@@ -47,6 +49,7 @@ ip_allow:
       - PUSH
       - DELETE
       - TRACE
+      - CONNECT
   - apply: out
     ip_addrs:
       - 0.0.0.0/8

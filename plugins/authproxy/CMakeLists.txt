@@ -18,3 +18,9 @@
 add_atsplugin(authproxy authproxy.cc utils.cc)
 verify_global_plugin(authproxy)
 verify_remap_plugin(authproxy)
+
+if(BUILD_TESTING)
+  add_executable(authproxy_test tests/authproxy_test.cc)
+  target_link_libraries(authproxy_test PRIVATE Catch2::Catch2WithMain libswoc::libswoc)
+  add_catch2_test(NAME authproxy_test COMMAND authproxy_test)
+endif()

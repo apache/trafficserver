@@ -156,6 +156,7 @@ if(BUILD_TESTING)
     unit_tests/test_ArgParser.cc
     unit_tests/test_CryptoHash.cc
     unit_tests/test_Demangle.cc
+    unit_tests/test_Diags.cc
     unit_tests/test_Encoding.cc
     unit_tests/test_FrequencyCounter.cc
     unit_tests/test_HashAlgorithms.cc
@@ -163,6 +164,7 @@ if(BUILD_TESTING)
     unit_tests/test_Histogram.cc
     unit_tests/test_History.cc
     unit_tests/test_InkAtomicList.cc
+    unit_tests/test_InkFreelist.cc
     unit_tests/test_IntrusivePtr.cc
     unit_tests/test_List.cc
     unit_tests/test_MMH.cc
@@ -172,6 +174,7 @@ if(BUILD_TESTING)
     unit_tests/test_PriorityQueue.cc
     unit_tests/test_Ptr.cc
     unit_tests/test_Random.cc
+    unit_tests/test_SimpleTokenizer.cc
     unit_tests/test_SnowflakeID.cc
     unit_tests/test_Throttler.cc
     unit_tests/test_TimerWheel.cc
@@ -190,6 +193,7 @@ if(BUILD_TESTING)
     unit_tests/test_ArgParser_MutexGroup.cc
     unit_tests/test_ArgParser_OptionDependencies.cc
     unit_tests/test_Allocator.cc
+    unit_tests/test_X509IpSan.cc
   )
   target_link_libraries(
     test_tscore
@@ -209,6 +213,15 @@ if(BUILD_TESTING)
   endif()
 
   add_catch2_test(NAME test_tscore COMMAND $<TARGET_FILE:test_tscore>)
+
+  # Separate from test_tscore because it supplies its own main() to set up
+  # Diags and OpenSSL and to dump freelist usage after the run.
+  add_executable(test_X509HostnameValidator unit_tests/test_X509HostnameValidator.cc)
+  target_link_libraries(
+    test_X509HostnameValidator PRIVATE ts::tscore ts::tsutil libswoc::libswoc OpenSSL::Crypto OpenSSL::SSL
+                                       Catch2::Catch2
+  )
+  add_catch2_test(NAME test_X509HostnameValidator COMMAND $<TARGET_FILE:test_X509HostnameValidator>)
 endif()
 
 clang_tidy_check(tscore)

@@ -776,7 +776,7 @@ ssl_client_hello_callback(const SSL_CLIENT_HELLO *client_hello)
         }
       } while (es->resuming_client_hello_hooks());
     }
-    if (SSLNetVConnection *netvc = SSLNetVCAccess(s); netvc && netvc->getSSLHandShakeRejected()) {
+    if (es->is_handshake_rejected()) {
       return CLIENT_HELLO_ERROR;
     }
   } else {
@@ -882,7 +882,7 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
         // stop the accept processing
         if (!reenabled) {
           retval = -1; // Pause
-        } else if (sslnetvc && sslnetvc->getSSLHandShakeRejected()) {
+        } else if (tes->is_handshake_rejected()) {
           retval = 0; // A plugin rejected the handshake
         }
       }
@@ -1520,25 +1520,33 @@ SSLMultiCertConfigLoader::default_server_ssl_ctx()
   return SSL_CTX_new(SSLv23_server_method());
 }
 
-static bool
-SSLPrivateKeyHandler(SSL_CTX *ctx, const char *keyPath, const char *secret_data, int secret_data_len)
+scoped_PKEY
+TLSReadPrivateKey(SSL_CTX *ctx, std::string_view key_path, std::string_view secret)
 {
-  // SSL_CTX_use_PrivateKey() takes its own reference on the key, so this
-  // reference must be released on every exit.
-  scoped_BIO bio(BIO_new_mem_buf(secret_data, secret_data_len));
+  scoped_BIO bio(BIO_new_mem_buf(secret.data(), secret.size()));
+  if (bio == nullptr) {
+    return nullptr;
+  }
 
   pem_password_cb *password_cb = SSL_CTX_get_default_passwd_cb(ctx);
   void            *u           = SSL_CTX_get_default_passwd_cb_userdata(ctx);
 
-  scoped_PKEY const pkey{PEM_read_bio_PrivateKey(bio.get(), nullptr, password_cb, u)};
-  if (nullptr == pkey) {
-    Dbg(dbg_ctl_ssl_load, "failed to load server private key (%.*s) from %s", secret_data_len < 50 ? secret_data_len : 50,
-        secret_data, (!keyPath || keyPath[0] == '\0') ? "[empty key path]" : keyPath);
-    return false;
+  scoped_PKEY pkey{PEM_read_bio_PrivateKey(bio.get(), nullptr, password_cb, u)};
+  if (pkey == nullptr) {
+    std::string_view const source = key_path.empty() ? std::string_view{"[empty key path]"} : key_path;
+    Dbg(dbg_ctl_ssl_load, "failed to load server private key (%.*s) from %.*s",
+        static_cast<int>(std::min(secret.size(), size_t{50})), secret.data(), static_cast<int>(source.size()), source.data());
   }
-  if (!SSL_CTX_use_PrivateKey(ctx, pkey.get())) {
-    Dbg(dbg_ctl_ssl_load, "failed to attach server private key loaded from %s",
-        (!keyPath || keyPath[0] == '\0') ? "[empty key path]" : keyPath);
+  return pkey;
+}
+
+// Sets the key as the context's private key and checks that it matches the certificate already set.
+static bool
+TLSUsePrivateKey(SSL_CTX *ctx, EVP_PKEY *pkey, std::string_view key_path)
+{
+  if (!SSL_CTX_use_PrivateKey(ctx, pkey)) {
+    std::string_view const source = key_path.empty() ? std::string_view{"[empty key path]"} : key_path;
+    Dbg(dbg_ctl_ssl_load, "failed to attach server private key loaded from %.*s", static_cast<int>(source.size()), source.data());
     return false;
   }
   if (!SSL_CTX_check_private_key(ctx)) {
@@ -2006,6 +2014,34 @@ setClientCertCACerts(SSL *ssl, const char *file, const char *dir)
   }
 }
 
+#ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
+/** The entries of one certificate of a line, for a context that holds only that certificate.
+    @param data The entries of every certificate of the line.
+    @param index The position of the certificate in the line.
+    @return The certificate with its key, chain, OCSP response and key type, each where the line has one.
+*/
+static SSLMultiCertConfigLoader::CertLoadData
+certificate_load_data(SSLMultiCertConfigLoader::CertLoadData const &data, size_t index)
+{
+  SSLMultiCertConfigLoader::CertLoadData single;
+
+  single.cert_names_list.push_back(data.cert_names_list[index]);
+  if (index < data.key_list.size()) {
+    single.key_list.push_back(data.key_list[index]);
+  }
+  if (index < data.ca_list.size()) {
+    single.ca_list.push_back(data.ca_list[index]);
+  }
+  if (index < data.ocsp_list.size()) {
+    single.ocsp_list.push_back(data.ocsp_list[index]);
+  }
+  if (index < data.cert_type_list.size()) {
+    single.cert_type_list.push_back(data.cert_type_list[index]);
+  }
+  return single;
+}
+#endif
+
 /**
    Initialize SSL_CTX for server
    This is public function because of used by SSLCreateServerContext.
@@ -2013,49 +2049,39 @@ setClientCertCACerts(SSL *ssl, const char *file, const char *dir)
 std::vector<SSLLoadingContext>
 SSLMultiCertConfigLoader::init_server_ssl_ctx(CertLoadData const &data, const SSLMultiCertConfigParams *sslMultCertSettings)
 {
-  std::vector<std::vector<std::string>> cert_names;
-  std::vector<std::vector<std::string>> key_names;
-  std::vector<std::string>              key_names_list;
+  // The certificates of each context to create, with their keys, chains and OCSP responses.
+  std::vector<CertLoadData> contexts_data;
 
   bool generate_default_ctx = data.cert_names_list.empty();
   if (!generate_default_ctx) {
 #ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
-    for (auto const &name : data.cert_names_list) {
-      cert_names.emplace_back(std::vector({name}));
-    }
-    for (auto const &name : data.key_list) {
-      key_names.emplace_back(std::vector({name}));
+    for (size_t i = 0; i < data.cert_names_list.size(); i++) {
+      contexts_data.push_back(certificate_load_data(data, i));
     }
 #else
-    if (!data.cert_names_list.empty()) {
-      cert_names.emplace_back(data.cert_names_list);
-      key_names.emplace_back(data.key_list);
-    }
+    contexts_data.push_back(data);
 #endif
   } else {
     // In the case of no cert_names, we still want to create a
     // ctx with all the bells and whistles (as much as possible)
-    cert_names.emplace_back(std::vector({std::string("default")}));
-    key_names.emplace_back(std::vector({std::string("default")}));
+    CertLoadData default_data;
+
+    default_data.cert_names_list.emplace_back("default");
+    default_data.key_list.emplace_back("default");
+    contexts_data.push_back(std::move(default_data));
   }
 
   SSLCertContextType             ctx_type = SSLCertContextType::GENERIC;
   std::vector<SSLLoadingContext> ret;
-  unsigned int                   i   = 0;
   SSL_CTX                       *ctx = nullptr;
-  for (auto const &cert_names_list : cert_names) {
-    if (i < key_names.size()) {
-      key_names_list = key_names[i];
-    } else {
-      key_names_list.clear();
-    }
-
+  for (auto const &ctx_data : contexts_data) {
     ctx = this->default_server_ssl_ctx();
 
-    ctx_type = (!generate_default_ctx && i < data.cert_type_list.size()) ? data.cert_type_list[i] : SSLCertContextType::GENERIC;
+    ctx_type =
+      (!generate_default_ctx && !ctx_data.cert_type_list.empty()) ? ctx_data.cert_type_list[0] : SSLCertContextType::GENERIC;
 
-    Dbg(dbg_ctl_ssl_load, "Creating new context %p cert_count=%ld initial: %s", ctx, cert_names_list.size(),
-        cert_names_list[0].c_str());
+    Dbg(dbg_ctl_ssl_load, "Creating new context %p cert_count=%ld initial: %s", ctx, ctx_data.cert_names_list.size(),
+        ctx_data.cert_names_list[0].c_str());
 
     SSL_CTX_set_min_proto_version(ctx, TLS1_VERSION);
     SSL_CTX_set_options(ctx, _params->ssl_ctx_options);
@@ -2093,7 +2119,8 @@ SSLMultiCertConfigLoader::init_server_ssl_ctx(CertLoadData const &data, const SS
       }
 
       if (sslMultCertSettings->cert && !generate_default_ctx) {
-        if (!SSLMultiCertConfigLoader::load_certs(ctx, cert_names_list, key_names_list, data, _params, sslMultCertSettings)) {
+        if (!SSLMultiCertConfigLoader::load_certs(ctx, ctx_data.cert_names_list, ctx_data.key_list, ctx_data, _params,
+                                                  sslMultCertSettings)) {
           goto fail;
         }
       }
@@ -2181,7 +2208,6 @@ SSLMultiCertConfigLoader::init_server_ssl_ctx(CertLoadData const &data, const SS
     }
 
     ret.emplace_back(SSLLoadingContext(ctx, ctx_type));
-    i++;
   }
   return ret;
 
@@ -2423,6 +2449,16 @@ SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigPa
           ctx = nullptr;
         }
       }
+      // Stapling was set up for the line's certificates; the replaced one must not keep its response, and the new one
+      // gets its own.
+      if (ctx && SSLConfigParams::ssl_ocsp_enabled) {
+        // The certificate just loaded is the context's current one.
+        X509 *cert = SSL_CTX_get0_certificate(ctx.get());
+        ssl_stapling_remove_replaced_certs(ctx.get());
+        if (!ssl_stapling_init_cert(ctx.get(), cert, cert_path, nullptr)) {
+          Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", cert_path);
+        }
+      }
     }
   }
   return ctx.release();
@@ -2471,6 +2507,7 @@ SSLMultiCertConfigLoader::_prep_ssl_ctx(const shared_SSLMultiCertConfigParams  &
 bool
 SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSLMultiCertConfigParams &sslMultCertSettings)
 {
+  ink_assert(sslMultCertSettings);
   bool                                           retval = true;
   std::set<std::string>                          common_names;
   std::unordered_map<int, std::set<std::string>> unique_names;
@@ -2491,13 +2528,12 @@ SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSL
   // without the lock, allowing parallel cert loading across threads.
   std::lock_guard<std::mutex> lock(_loader_mutex);
 
-  if (sslMultCertSettings && sslMultCertSettings->rpk_enabled) {
+  if (sslMultCertSettings->rpk_enabled) {
     lookup->has_raw_public_keys = true;
   }
 
   for (const auto &loadingctx : ctxs) {
-    if (!sslMultCertSettings ||
-        !this->_store_single_ssl_ctx(lookup, sslMultCertSettings, shared_SSL_CTX{loadingctx.ctx, SSL_CTX_free}, loadingctx.ctx_type,
+    if (!this->_store_single_ssl_ctx(lookup, sslMultCertSettings, shared_SSL_CTX{loadingctx.ctx, SSL_CTX_free}, loadingctx.ctx_type,
                                      common_names)) {
       if (!common_names.empty()) {
         std::string names;
@@ -3225,7 +3261,8 @@ SSLMultiCertConfigLoader::load_certs(SSL_CTX *ctx, const std::vector<std::string
       Dbg(dbg_ctl_ssl_load, "empty private key for public key %s", cert_names_list[i].c_str());
       secret_key_data = std::move(secret_data);
     }
-    if (!SSLPrivateKeyHandler(ctx, keyPath.c_str(), secret_key_data.data(), secret_key_data.size())) {
+    if (scoped_PKEY const pkey = TLSReadPrivateKey(ctx, keyPath, secret_key_data);
+        pkey == nullptr || !TLSUsePrivateKey(ctx, pkey.get(), keyPath)) {
       SSLError("failed to load certificate: %s of length %ld with key path: %s", cert_names_list[i].c_str(), secret_key_data.size(),
                keyPath.empty() ? "[empty key path]" : keyPath.c_str());
       return false;

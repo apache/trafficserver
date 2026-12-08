@@ -130,11 +130,9 @@ Log::change_configuration()
   // Make the new LogConfig active.
   ink_atomic_swap(&Log::config, new_config);
 
-  // XXX There is a race condition with API objects. If TSTextLogObjectCreate()
-  // is called before the Log::config swap, then it will be blocked on the lock
-  // on the *old* LogConfig and register it's LogObject with that manager. If
-  // this happens, then the new TextLogObject will be immediately lost. Traffic
-  // Server would crash the next time the plugin referenced the freed object.
+  // TSTextLogObjectCreate() can wait for this mutex with a pointer to prev_config.
+  // The retired manager makes it use the new config instead.
+  prev_config->log_object_manager.retire();
 
   ink_mutex_release(prev_config->log_object_manager._APImutex);
   Dbg(dbg_ctl_log_api_mutex, "Log::change_configuration released api mutex");
@@ -704,6 +702,15 @@ Log::init_fields()
 
   register_field(new LogField("proxy_req_ssl_reused", "pqssr", LogField::Type::sINT, &LogAccess::marshal_proxy_req_ssl_reused,
                               &LogAccess::unmarshal_int_to_str));
+
+  register_field(new LogField("proxy_req_sec_protocol", "pqssv", LogField::Type::STRING,
+                              &LogAccess::marshal_proxy_req_security_protocol, &LogAccess::unmarshal_str));
+
+  register_field(new LogField("proxy_req_cipher_suite", "pqssc", LogField::Type::STRING, &LogAccess::marshal_proxy_req_cipher_suite,
+                              &LogAccess::unmarshal_str));
+
+  register_field(new LogField("proxy_req_group", "pqssg", LogField::Type::STRING, &LogAccess::marshal_proxy_req_security_group,
+                              &LogAccess::unmarshal_str));
 
   register_field(new LogField("proxy_request_all_header_fields", "pqah", LogField::Type::STRING,
                               &LogAccess::marshal_proxy_req_all_header_fields, &LogUtils::unmarshalMimeHdr));

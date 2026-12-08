@@ -938,6 +938,17 @@ Thread Variables
    should improve the situation. Note that this setting should only be used by expert
    system tuners, and will not be beneficial with random fiddling.
 
+.. ts:cv:: CONFIG proxy.config.stats.deferred_counters INT 1
+
+   When enabled, each event thread sums its counter increments locally and applies them to the
+   shared counter metrics once per event loop turn. Every transaction updates dozens of counters,
+   and when every thread does that directly they contend for the same cache lines. As a result, a
+   counter read through :program:`traffic_ctl` or a stats plugin can lag the true value by one
+   event loop turn of the thread that incremented it, and code that increments a counter and
+   reads it back on the same thread may not see its own increment until the turn ends. Gauges,
+   such as current connection counts, are always updated immediately. Set to ``0`` to update
+   counters directly.
+
 Network
 =======
 
@@ -1486,7 +1497,10 @@ uds-group
    This setting is not a destination host or address policy. Use outbound rules in
    :file:`ip_allow.yaml` to control which destination IP addresses may be used for ``CONNECT``
    tunnels. The default :file:`ip_allow.yaml` denies ``CONNECT`` tunnels to unspecified,
-   loopback, private, link-local, and IPv4-mapped IPv6 destination ranges.
+   loopback, private, link-local, and IPv4-mapped IPv6 destination ranges. It also denies
+   inbound ``CONNECT`` requests from clients other than ``127.0.0.1`` and ``::1``; see
+   :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>` to accept
+   ``CONNECT`` from a client network.
 
 
 .. ts:cv:: CONFIG proxy.config.http.forward_connect_method INT 0
@@ -2658,7 +2672,7 @@ Origin Server Connect Attempts
 
 .. ts:cv:: CONFIG proxy.config.http.post.check.content_length.enabled INT 1
 
-    Enables (``1``) or disables (``0``) checking the Content-Length: Header for a POST request.
+    Enables (``1``) or disables (``0``) checking the Content-Length: Header for a POST, PUT, PUSH, or QUERY request.
 
 .. ts:cv:: CONFIG proxy.config.http.reject_head_with_content INT 1
    :reloadable:
@@ -5761,7 +5775,8 @@ TLS v1.3 0-RTT Configuration
 
 .. ts:cv:: CONFIG proxy.config.ssl.server.allow_early_data_params INT 0
 
-   Set to ``1`` to allow HTTP parameters on early data requests.
+   Set to ``1`` to allow HTTP parameters on early data requests. The parameters
+   are the query string of the URL and the content of a ``QUERY`` request.
 
 SNI Routing
 -----------
@@ -5976,7 +5991,7 @@ HTTP/2 Configuration
    were initialized, including for streams opened after the reload. Close and
    reopen a connection to use the new policy.
 
-.. ts:cv:: CONFIG proxy.config.http2.flow_control.policy_out INT 0
+.. ts:cv:: CONFIG proxy.config.http2.flow_control.policy_out INT 1
    :reloadable:
 
    Specifies the mechanism |TS| uses to maintain flow control via the HTTP/2

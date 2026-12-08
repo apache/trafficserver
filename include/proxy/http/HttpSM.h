@@ -31,6 +31,7 @@
  ****************************************************************************/
 #pragma once
 
+#include <string>
 #include <string_view>
 #include <optional>
 #include <memory>
@@ -206,6 +207,7 @@ write_info(CompatibilityCacheLookup lookup, CacheHTTPInfo *object_read_info)
 class HttpSM : public Continuation, public PluginUserArgs<TS_USER_ARGS_TXN>
 {
   friend class HttpTransact;
+  friend class TestableHttpSM;
 
 public:
   HttpSM();
@@ -593,6 +595,13 @@ public:
   const char         *server_protocol       = "-";
   int                 server_transact_count = 0;
 
+  // TLS version, cipher suite and key exchange group negotiated with the origin, captured when a
+  // TLS origin session is attached, new or reused; "-" otherwise. The version and cipher name
+  // point at static TLS library strings, so they outlive the origin connection.
+  const char *server_sec_protocol   = "-";
+  const char *server_cipher_suite   = "-";
+  std::string server_security_group = "-";
+
   TransactionMilestones milestones;
   ink_hrtime            api_timer = 0;
   // The next two enable plugins to tag the state machine for
@@ -609,8 +618,11 @@ private:
   HttpVCTable vc_table;
 
   HttpUserAgent     _ua{};
-  HttpVCTableEntry *server_entry = nullptr;
-  ProxyTransaction *server_txn   = nullptr;
+  HttpVCTableEntry *server_entry                     = nullptr;
+  ProxyTransaction *server_txn                       = nullptr;
+  int64_t           server_request_hdr_bytes_written = 0; ///< Header write progress on the current origin attempt.
+
+  void update_server_request_header_bytes_written();
 
   HttpTransformInfo transform_info;
   HttpTransformInfo post_transform_info;

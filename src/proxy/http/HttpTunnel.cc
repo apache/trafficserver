@@ -659,21 +659,11 @@ HttpTunnel::HttpTunnel() : Continuation(nullptr) {}
 void
 HttpTunnel::init(HttpSM *sm_arg, Ptr<ProxyMutex> &amutex)
 {
-  HttpConfigParams *params = sm_arg->t_state.http_config_param;
-  sm                       = sm_arg;
-  active                   = false;
-  mutex                    = amutex;
+  sm     = sm_arg;
+  active = false;
+  mutex  = amutex;
   ink_release_assert(reentrancy_count == 0);
   SET_HANDLER(&HttpTunnel::main_handler);
-  flow_state.enabled_p = params->oride.flow_control_enabled;
-  if (params->oride.flow_low_water_mark > 0) {
-    flow_state.low_water = params->oride.flow_low_water_mark;
-  }
-  if (params->oride.flow_high_water_mark > 0) {
-    flow_state.high_water = params->oride.flow_high_water_mark;
-  }
-  // This should always be true, we handled default cases back in HttpConfig::reconfigure()
-  ink_assert(flow_state.low_water <= flow_state.high_water);
 }
 
 void
@@ -933,6 +923,29 @@ HttpTunnel::chain(HttpTunnelConsumer *c, HttpTunnelProducer *p)
 void
 HttpTunnel::tunnel_run(HttpTunnelProducer *p_arg)
 {
+  if (!active) {
+    // Keep the same watermarks for producers added to an active tunnel.
+    auto const *config     = sm->t_state.txn_conf;
+    auto        low_water  = config->flow_low_water_mark;
+    auto        high_water = config->flow_high_water_mark;
+
+    // An unset watermark inherits the other, or both use the tunnel defaults.
+    if (low_water <= 0 || high_water <= 0) {
+      low_water = high_water = std::max(low_water, high_water);
+    }
+
+    flow_state = {};
+    if (low_water <= high_water) {
+      flow_state.enabled_p = config->flow_control_enabled;
+      if (low_water > 0) {
+        flow_state.low_water  = low_water;
+        flow_state.high_water = high_water;
+      }
+    }
+    Dbg(dbg_ctl_http_tunnel, "[%" PRId64 "] Tunnel flow control %s, low water %" PRIu64 ", high water %" PRIu64, sm->sm_id,
+        flow_state.enabled_p ? "enabled" : "disabled", flow_state.low_water, flow_state.high_water);
+  }
+
   ++reentrancy_count;
   Dbg(dbg_ctl_http_tunnel, "tunnel_run started, p_arg is %s", p_arg ? "provided" : "NULL");
   if (p_arg) {

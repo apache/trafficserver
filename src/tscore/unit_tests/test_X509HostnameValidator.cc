@@ -192,7 +192,7 @@ main(int argc, const char **argv)
   SSL_library_init();
   ink_freelists_snap_baseline();
 
-  int status = Catch::Session().run();
+  int status = Catch::Session().run(argc, argv);
   ink_freelists_dump(stdout);
 
   return status;

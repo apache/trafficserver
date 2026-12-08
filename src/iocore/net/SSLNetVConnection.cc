@@ -353,7 +353,7 @@ SSLNetVConnection::read_raw_data()
     }
   }
 
-  if (!this->haveCheckedProxyProtocol) {
+  if (!this->haveCheckedProxyProtocol && r > 0) {
     // The PROXY Protocol, by spec, is designed to require only the first TCP packet of bytes
     // because it is under typical MTU. So we only need to perform the following inspection on the
     // first packet.
@@ -524,7 +524,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
   // a PERMISSIVE policy must let the origin handshake continue. A rejecting
   // plugin's reenable still hands the connection to any later plugin on the
   // hook, so wait for that plugin's reenable rather than freeing the VC it holds.
-  if (get_context() == NET_VCONNECTION_IN && getSSLHandShakeRejected()) {
+  if (get_context() == NET_VCONNECTION_IN && is_handshake_rejected()) {
     if (this->is_invoked_state()) {
       return;
     }
@@ -571,7 +571,9 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
       // forwarding on the handshake buffer, so the
       // SSLNextProtocolTrampoline has a chance to do its
       // thing before forwarding the buffers.
-      this->readSignalDone(VC_EVENT_READ_COMPLETE, nh);
+      if (this->readSignalDone(VC_EVENT_READ_COMPLETE, nh) == EVENT_DONE) {
+        return;
+      }
 
       // If the handshake isn't set yet, this means the tunnel
       // decision was make in the SNI callback.  We must move
@@ -604,7 +606,8 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
       this->read.triggered = 0;
       this->_readSignalError(nh, err);
     } else if (ret == SSL_HANDSHAKE_WANT_READ || ret == SSL_HANDSHAKE_WANT_ACCEPT) {
-      if (SSLConfigParams::ssl_handshake_timeout_in > 0) {
+      // The limit is for handshakes with clients. An outbound handshake is left to the timeouts of the code that opened it.
+      if (SSLConfigParams::ssl_handshake_timeout_in > 0 && this->get_context() == NET_VCONNECTION_IN) {
         double handshake_time = (static_cast<double>(ink_get_hrtime() - this->get_tls_handshake_begin_time()) / 1000000000);
         Dbg(dbg_ctl_ssl, "ssl handshake for vc %p, took %.3f seconds, configured handshake_timer: %d", this, handshake_time,
             SSLConfigParams::ssl_handshake_timeout_in);
@@ -1666,13 +1669,13 @@ SSLNetVConnection::sslClientHandShakeEvent(int &err)
         if (total_written > 0) {
           vio.ndone += total_written;
           if (vio.ntodo() != 0) {
-            return SSL_WAIT_FOR_HOOK;
+            return SSL_HANDSHAKE_WANT_WRITE;
           }
         }
 
         if (r < 0) {
           if (r == -EAGAIN || r == -ENOTCONN || -r == EINPROGRESS) {
-            return SSL_WAIT_FOR_HOOK;
+            return SSL_HANDSHAKE_WANT_WRITE;
           } else {
             return EVENT_ERROR;
           }
@@ -1732,6 +1735,7 @@ SSLNetVConnection::sslClientHandShakeEvent(int &err)
     }
 
     Metrics::Counter::increment(ssl_rsb.total_success_handshake_count_out);
+    this->_update_end_of_outbound_handshake_stats();
 
     sslHandshakeStatus = SSLHandshakeStatus::SSL_HANDSHAKE_DONE;
 

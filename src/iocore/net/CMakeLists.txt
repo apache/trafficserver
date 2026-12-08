@@ -152,6 +152,8 @@ if(BUILD_TESTING)
     unit_tests/test_NetHandler.cc
     unit_tests/test_ProxyProtocol.cc
     unit_tests/test_SSLCertLookup.cc
+    unit_tests/test_SSLClientVerify.cc
+    unit_tests/test_SSLConfigParams.cc
     unit_tests/test_SSLNetVConnectionAsyncEp.cc
     unit_tests/test_SSLRPKUtils.cc
     unit_tests/test_SSLSecret.cc
@@ -159,8 +161,10 @@ if(BUILD_TESTING)
     unit_tests/test_SSLUtils.cc
     unit_tests/test_UnixNetVConnectionTimeouts.cc
     unit_tests/test_TLSSNISupport.cc
+    unit_tests/test_TLSTunnelSupport.cc
     unit_tests/test_YamlSNIConfig.cc
     unit_tests/test_OCSPStapling.cc
+    unit_tests/test_TLSReadPrivateKey.cc
     unit_tests/unit_test_main.cc
     unit_tests/benchmark_TLSCertCompression.cc
     unit_tests/test_TLSCertCompressionCache.cc
@@ -168,6 +172,10 @@ if(BUILD_TESTING)
   )
   if(SSLLIB_IS_AT_LEAST_OPENSSL3)
     target_sources(test_net PRIVATE unit_tests/test_SSLDHParams.cc)
+  endif()
+  if(EXTERNAL_LIBSWOC)
+    # A system libswoc may lack fixes made in lib/swoc, so tests that need them skip.
+    target_compile_definitions(test_net PRIVATE TS_TEST_EXTERNAL_LIBSWOC)
   endif()
   if(TS_USE_QUIC OR TS_USE_QMUX)
     target_sources(test_net PRIVATE unit_tests/test_QUICConnectionId.cc)

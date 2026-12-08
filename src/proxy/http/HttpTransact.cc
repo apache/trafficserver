@@ -5283,8 +5283,11 @@ HttpTransact::handle_transform_cache_write(State *s)
 
   switch (s->cache_info.write_lock_state) {
   case CacheWriteLock_t::SUCCESS:
-    // We were able to get the lock for the URL vector in the cache
-    s->cache_info.transform_action = CacheAction_t::WRITE;
+    // We were able to get the lock for the URL vector in the cache. The source of
+    // the transform can fail while the open write is pending, and the state
+    // machine then clears cache_transformed. Do not store the transform of a
+    // truncated document.
+    s->cache_info.transform_action = s->api_info.cache_transformed ? CacheAction_t::WRITE : CacheAction_t::NO_ACTION;
     break;
   case CacheWriteLock_t::FAIL:
     // No write lock, ignore the cache
@@ -5902,9 +5905,9 @@ HttpTransact::check_request_validity(State *s, HTTPHdr *incoming_hdr)
       return RequestError_t::HEAD_CONTENT;
     }
 
-    // Require Content-Length/Transfer-Encoding for POST/PUSH/PUT
+    // Require Content-Length/Transfer-Encoding for POST/PUSH/PUT/QUERY
     if ((scheme == URL_WKSIDX_HTTP || scheme == URL_WKSIDX_HTTPS) &&
-        (method == HTTP_WKSIDX_POST || method == HTTP_WKSIDX_PUSH || method == HTTP_WKSIDX_PUT) &&
+        (method == HTTP_WKSIDX_POST || method == HTTP_WKSIDX_PUSH || method == HTTP_WKSIDX_PUT || method == HTTP_WKSIDX_QUERY) &&
         s->client_info.transfer_encoding != TransferEncoding_t::CHUNKED) {
       // In normal operation there will always be a get_ua_txn() at this point, but in one of the -R1  regression tests a request is
       // createdindependent of a transaction and this method is called, so we must null check
@@ -6287,6 +6290,8 @@ HttpTransact::update_method_stat(int method)
     Metrics::Counter::increment(http_rsb.delete_requests);
   } else if (method == HTTP_WKSIDX_PURGE) {
     Metrics::Counter::increment(http_rsb.purge_requests);
+  } else if (method == HTTP_WKSIDX_QUERY) {
+    Metrics::Counter::increment(http_rsb.query_requests);
   } else if (method == HTTP_WKSIDX_TRACE) {
     Metrics::Counter::increment(http_rsb.trace_requests);
   } else if (method == HTTP_WKSIDX_PUSH) {
@@ -7063,11 +7068,14 @@ HttpTransact::is_request_retryable(State *s)
     return false;
   }
 
-  // If safe requests are  retryable, it should be safe to retry safe requests irrespective of bytes sent or connection state
-  // according to RFC the following methods are safe (https://tools.ietf.org/html/rfc7231#section-4.2.1)
-  // Otherwise, if there was no error establishing the connection (and we sent bytes)-- we cannot retry
-  if (!HttpTransactHeaders::is_method_safe(s->method) && s->current.state != CONNECTION_ERROR &&
-      s->state_machine->server_request_hdr_bytes > 0) {
+  // Safe methods (RFC 9110, section 9.2.1) can be retried irrespective of bytes sent or connection state. An unsafe
+  // method cannot be retried after its request header is queued, unless the connection failed. QUERY is safe, but its
+  // content is not kept for replay: it cannot be retried after a byte of its request header is written.
+  bool const retry_only_before_sending = !HttpTransactHeaders::is_method_safe(s->method) || s->method == HTTP_WKSIDX_QUERY;
+  bool const request_bytes_sent        = s->method == HTTP_WKSIDX_QUERY ? s->state_machine->server_request_hdr_bytes_written > 0 :
+                                                                          s->state_machine->server_request_hdr_bytes > 0;
+
+  if (retry_only_before_sending && s->current.state != CONNECTION_ERROR && request_bytes_sent) {
     return false;
   }
 
