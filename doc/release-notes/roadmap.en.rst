@@ -25,10 +25,12 @@ ATS Release Roadmap
 .. toctree::
    :maxdepth: 1
 
-Apache Traffic Server is currently on a two year major release cycle. At any
-given time, we guarantee to have two major versions supported. Please refer to
-our `download page <https://trafficserver.apache.org/downloads>`_ to see the
-current supported versions.
+Apache Traffic Server aims to release a new major version every two years.
+The project supports the current major version and the previous major version,
+which is the long-term support (LTS) release. The previous major version
+remains supported until a new major version is released. See the
+`download page <https://trafficserver.apache.org/downloads.html>`_ for the
+currently supported versions.
 
 
 Versions, compatibility and schedules
@@ -58,7 +60,7 @@ Versions, compatibility and schedules
 Branch Management
 -----------------
 
-As of `v10.0.0`` and forward, we will cut all major and minor branches off
+Starting with ``v10.0.0``, we will cut all major and minor branches off
 the main branch (master). The ``-Dev`` branch will be used for incompatible
 changes, and will be merged into master when the next major release is
 in progress.
@@ -89,9 +91,7 @@ fields appropriate in this process. This is how we will manage the releases!
 Current Release Schedule and support
 ------------------------------------
 
-Master is currently targeted for our first `v10.0.x` release. When this branch
-is created, the new process kicks in and ``Milestones`` must follow the
-next minor release number (e.g. `10.1.0`).
+The roadmap below illustrates the release cadence.
 
 .. figure:: images/roadmap.png
    :align: left
@@ -120,13 +120,15 @@ tag.
 Release Managers
 ----------------
 
-=======  =======  =========  ===========  =========
-Version  Primary  Secondary  1st Release  Supported
-=======  =======  =========  ===========  =========
-8.x      Evan     Leif       8/2018         3/2023
-9.x      Evan     Bryan      1/2020         3/2025
-10.x     Leif     Bryan      3/2023         3/2027
-=======  =======  =========  ===========  =========
++---------+---------+-----------+
+| Version | Primary | Secondary |
++=========+=========+===========+
+| 8.x     | Evan    | Leif      |
++---------+---------+-----------+
+| 9.x     | Evan    | Bryan     |
++---------+---------+-----------+
+| 10.x    | Leif    | Bryan     |
++---------+---------+-----------+
 
 
 Each release manager is responsible for the primary, minor release, as well
