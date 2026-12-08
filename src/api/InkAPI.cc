@@ -6636,7 +6636,8 @@ TSTransformOutputVConnGet(TSVConn connp)
 
 // Only one intercept takes effect on a transaction. The continuation of an earlier intercept gets
 // TS_EVENT_NET_ACCEPT_FAILED, except when it is also the continuation of this intercept: then that event would
-// arrive while the continuation serves the response, so the earlier core stays.
+// arrive while the continuation serves the response, so the earlier core stays. Only the core that this call
+// replaces is examined: a continuation that an earlier call replaced must not come back in a later call.
 static void
 set_plugin_tunnel(HttpSM *http_sm, TSCont contp, TSHttpTxn txnp, HttpPluginTunnel_t type)
 {

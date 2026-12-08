@@ -64,6 +64,9 @@ Only one intercept takes effect on a transaction. If a plugin calls
 same transaction, the last call takes effect. If the earlier call used a
 different continuation, that continuation gets a
 :enumerator:`TS_EVENT_NET_ACCEPT_FAILED` event after the last call returns.
+Do not use a replaced continuation in a later intercept call on the same
+transaction, because that event then arrives while the continuation serves the
+response.
 
 The continuation :arg:`contp` must have been created with a valid :type:`TSMutex`.
 

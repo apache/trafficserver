@@ -113,8 +113,11 @@ handle_read_request_hdr(TSHttpTxn txnp)
   int       len = 0;
 
   if (TSHttpTxnClientReqGet(txnp, &bufp, &hdr) == TS_SUCCESS && TSHttpHdrUrlGet(bufp, hdr, &url) == TS_SUCCESS) {
-    std::string_view path{TSUrlPathGet(bufp, url, &len)};
-    path = path.substr(0, len);
+    char const      *start = TSUrlPathGet(bufp, url, &len);
+    std::string_view path{
+      start != nullptr ? std::string_view{start, static_cast<size_t>(len)}
+          : std::string_view{}
+    };
 
     if (path == "same") {
       TSCont contp = make_intercept("same");

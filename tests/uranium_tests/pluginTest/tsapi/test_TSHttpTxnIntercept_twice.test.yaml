@@ -40,6 +40,7 @@ urtest:
           - {expression: "same: accept", description: "One continuation used two times serves the response"}
           - {expression: "mixed: accept", description: "One continuation used by both functions serves the response"}
         excludes:
+          - {expression: "second: accept failed", description: "The last continuation gets no accept failed event"}
           - {expression: "same: accept failed", description: "One continuation used two times gets no accept failed event"}
           - {expression: "mixed: accept failed", description: "One continuation used by both functions gets no accept failed event"}
 
