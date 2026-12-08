@@ -2866,8 +2866,8 @@ HttpSM::state_cache_open_read(int event, void *data)
     // For READ_RETRY actions (5 and 6), skip the CACHE_LOOKUP_COMPLETE hook now.
     // The hook fires later with the final result: HIT if the retry finds content
     // or action 6 serves a stale fallback, or MISS as the miss goes on to the
-    // origin. Holding it back ensures plugins see only the final cache lookup
-    // result, avoiding issues like stats double-counting and duplicate hook
+    // origin. Holding the hook back ensures plugins see only the final cache
+    // lookup result, avoiding issues like stats double-counting and duplicate hook
     // registrations. That MISS fires from HandleCacheOpenReadMiss when the miss
     // will not write to the cache, or a retry still misses; from
     // handle_cache_write_lock_go_to_origin once a write lock is won or lost

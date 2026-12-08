@@ -761,8 +761,8 @@ public:
     /// origin (only-if-cached, parent down, failed origin DNS lookup),
     /// never fires it. Neither does a miss on a followed redirect leg that
     /// reuses the write lock an earlier leg won: the hook is held for a lock
-    /// attempt the reused lock never makes, so nothing runs it, unlike fail
-    /// actions 0 to 4, where each leg's lookup runs it.
+    /// attempt that never comes, since the leg reuses the lock, so nothing
+    /// runs it, unlike fail actions 0 to 4, where each leg's lookup runs it.
     bool cache_lookup_complete_deferred = false;
 
     MgmtByte cache_open_write_fail_action = 0;
