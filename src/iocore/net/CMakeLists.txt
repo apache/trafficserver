@@ -29,6 +29,7 @@ add_library(
     Net.cc
     NetEvent.cc
     NetHandler.cc
+    NetRunQueue.cc
     NetVCOptions.cc
     NetAcceptEventIO.cc
     NetVConnection.cc
