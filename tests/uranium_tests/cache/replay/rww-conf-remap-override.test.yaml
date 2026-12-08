@@ -32,7 +32,7 @@ urtest:
     name: 'client'
     process_config:
       # Sessions must overlap, or the second request is just a cache hit.
-      other_args: '--thread-limit 8'
+      other_args: '--thread-limit 12'
 
   ats:
     name: 'ts'
@@ -84,6 +84,32 @@ urtest:
           - name: "conf_remap.so"
             args:
               - "proxy.config.cache.enable_read_while_writer=1"
+
+      # Three retries at the default delay give up before a 2s origin response.
+      # Neither open read retries nor the write failure action may repeat the read with a fresh retry budget.
+      - from: "http://rww-short-delay.example.com/"
+        to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
+        plugins:
+          - name: "conf_remap.so"
+            args:
+              - "proxy.config.cache.enable_read_while_writer=1"
+              - "proxy.config.http.background_fill_completed_threshold=0"
+              - "proxy.config.cache.read_while_writer.max_retries=3"
+              - "proxy.config.http.cache.max_open_read_retries=0"
+              - "proxy.config.http.cache.open_write_fail_action=0"
+
+      # The same three retries outlast a 2s origin response with a longer delay.
+      - from: "http://rww-long-delay.example.com/"
+        to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
+        plugins:
+          - name: "conf_remap.so"
+            args:
+              - "proxy.config.cache.enable_read_while_writer=1"
+              - "proxy.config.http.background_fill_completed_threshold=0"
+              - "proxy.config.cache.read_while_writer.max_retries=3"
+              - "proxy.config.http.cache.max_open_read_retries=0"
+              - "proxy.config.http.cache.open_write_fail_action=0"
+              - "proxy.config.cache.read_while_writer_retry.delay=1000"
 
 sessions:
   # Override on: the second request waits for the first fill.
@@ -297,3 +323,109 @@ sessions:
           headers:
             fields:
               - [X-Response, {value: 'second-origin', as: equal}]
+
+  # Default retry delay: the retries run out before the fill and the second request goes to the origin.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /slowfile-short-delay
+          headers:
+            fields:
+              - [uuid, short-delay-first]
+              - [Host, rww-short-delay.example.com]
+
+        server-response:
+          delay: 2s
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 100]
+              - [Cache-Control, "max-age=300"]
+              - [X-Response, first-origin]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, {value: 'first-origin', as: equal}]
+
+  - transactions:
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /slowfile-short-delay
+          headers:
+            fields:
+              - [uuid, short-delay-second]
+              - [Host, rww-short-delay.example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 100]
+              - [Cache-Control, "max-age=300"]
+              - [X-Response, second-origin]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, {value: 'second-origin', as: equal}]
+
+  # Overridden retry delay: the same retries outlast the fill and the second request waits for it.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /slowfile-long-delay
+          headers:
+            fields:
+              - [uuid, long-delay-first]
+              - [Host, rww-long-delay.example.com]
+
+        server-response:
+          delay: 2s
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 100]
+              - [Cache-Control, "max-age=300"]
+              - [X-Response, first-origin]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, {value: 'first-origin', as: equal}]
+
+  - transactions:
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /slowfile-long-delay
+          headers:
+            fields:
+              - [uuid, long-delay-second]
+              - [Host, rww-long-delay.example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 100]
+              - [Cache-Control, "max-age=300"]
+              - [X-Response, second-origin]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, {value: 'first-origin', as: equal}]
