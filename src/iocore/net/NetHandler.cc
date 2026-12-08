@@ -47,9 +47,11 @@ std::atomic<uint32_t> NetHandler::per_client_max_connections_in{0};
 
 // NetHandler method definitions
 
-NetHandler::NetHandler() : Continuation(nullptr)
+NetHandler::NetHandler(EThread *thread) : Continuation(new_ProxyMutex()), thread(thread), config(global_config)
 {
   SET_HANDLER(&NetHandler::mainNetEvent);
+  timer_wheel.init(ink_get_hrtime());
+  configure_per_thread_values();
 }
 
 int

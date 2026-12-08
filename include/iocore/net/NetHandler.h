@@ -299,7 +299,7 @@ public:
    */
   void free_netevent(NetEvent *ne);
 
-  NetHandler();
+  explicit NetHandler(EThread *thread);
 
   inline static DbgCtl dbg_ctl_socket{"socket"};
   inline static DbgCtl dbg_ctl_iocore_net{"iocore_net"};
