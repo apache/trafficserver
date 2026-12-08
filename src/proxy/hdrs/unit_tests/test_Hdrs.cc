@@ -2223,30 +2223,6 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
     }
   }
 
-  SECTION("Test accept match on counted header values")
-  {
-    // Header values live in the header heap without a terminator, so the
-    // bytes after a value must not be taken as its q parameter. Only the
-    // counted "fr;q" / "utf-8;q" prefix is the value; its empty q means 1.0.
-    int   I = 0, L = 0;
-    float Q;
-
-    std::string_view const lang_buf{"fr;q=0.5"};
-    StrList                lang_list(false);
-    HttpCompat::parse_comma_list(&lang_list, lang_buf.data(), 4);
-    Q = HttpCompat::match_accept_language("fr", 2, &lang_list, &L, &I);
-    CHECK(Q == 1.0);
-    CHECK(L == 2);
-    CHECK(I == 1);
-
-    std::string_view const charset_buf{"utf-8;q=0.5"};
-    StrList                charset_list(false);
-    HttpCompat::parse_comma_list(&charset_list, charset_buf.data(), 7);
-    Q = HttpCompat::match_accept_charset("utf-8", 5, &charset_list, &I);
-    CHECK(Q == 1.0);
-    CHECK(I == 1);
-  }
-
   SECTION("Test comma vals")
   {
     static struct {
@@ -2503,6 +2479,58 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
       }
     }
   }
+}
+
+TEST_CASE("Accept matching stops at the counted field value", "[proxy][hdrtest]")
+{
+  constexpr float Q_NO_VALUE = 1.0; ///< The q factor for an element whose q parameter carries no value.
+
+  struct Test {
+    char const *description; ///< What the case exercises.
+    bool        is_language; ///< Whether the case drives the language matcher rather than the charset matcher.
+    char const *buffer;      ///< Backing bytes; the field value is the prefix of this that ends with @a value_end.
+    char const *value_end;   ///< The text in @a buffer that closes the counted field value.
+    char const *tag;         ///< The content language or charset the document carries.
+  };
+
+  // HttpBodyFactory hands the client's Accept-Language and Accept-Charset to
+  // these matchers in a StrList built without copying, so each cell points
+  // into the unterminated field value in the header heap. Every case passes
+  // only the counted prefix of a buffer whose remaining bytes spell "q=0.5",
+  // so a scan that runs past the value picks up a q factor that is not in it.
+  static const std::vector<Test> tests = {
+    {"Accept-Language ending in a bare q parameter", true,  "fr;q=0.5",    ";q", "fr"   },
+    {"Accept-Language ending in an empty parameter", true,  "fr;q=0.5",    ";",  "fr"   },
+    {"Accept-Charset ending in a bare q parameter",  false, "utf-8;q=0.5", ";q", "utf-8"},
+    {"Accept-Charset ending in an empty parameter",  false, "utf-8;q=0.5", ";",  "utf-8"},
+  };
+
+  auto test = GENERATE(from_range(tests));
+
+  std::string_view const buffer{test.buffer};
+  std::string_view const value_end{test.value_end};
+  auto const             value_len = static_cast<int>(buffer.find(value_end) + value_end.size());
+  std::string_view const tag{test.tag};
+  auto const             tag_len = static_cast<int>(tag.size());
+  CAPTURE(test.description, buffer, buffer.substr(0, value_len));
+
+  StrList accept_list(false);
+  HttpCompat::parse_comma_list(&accept_list, buffer.data(), value_len);
+
+  int   matching_index = 0;
+  float Q              = 0.0;
+
+  if (test.is_language) {
+    int matching_length = 0;
+
+    Q = HttpCompat::match_accept_language(tag.data(), tag_len, &accept_list, &matching_length, &matching_index);
+    CHECK(matching_length == tag_len);
+  } else {
+    Q = HttpCompat::match_accept_charset(tag.data(), tag_len, &accept_list, &matching_index);
+  }
+
+  CHECK(Q == Q_NO_VALUE);
+  CHECK(matching_index == 1);
 }
 
 // Test that HTTPHdr::host_get() returns correct length after Host header is modified.

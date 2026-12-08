@@ -25,6 +25,10 @@
 #include "proxy/hdrs/HttpCompat.h"
 #include "proxy/hdrs/HdrUtils.h"
 
+#include "swoc/TextView.h"
+
+#include <algorithm>
+
 //////////////////////////////////////////////////////////////////////////////
 //
 //      HttpCompat::parse_tok_list
@@ -203,61 +207,48 @@ HttpCompat::parse_tok_list(StrList *list, int trim_quotes, const char *string, i
 bool
 HttpCompat::lookup_param_in_strlist(StrList *param_list, const char *param_name, char *param_val, int param_val_length)
 {
-  int         cnt;
-  const char *s, *e, *t;
-  Str        *param;
-  bool        is_match;
+  swoc::TextView const name{param_name, swoc::TextView::npos};
 
-  for (param = param_list->head; param != nullptr; param = param->next) {
-    /////////////////////////////////////////////////////
-    // compare this parameter to the target param_name //
-    /////////////////////////////////////////////////////
+  for (Str *param = param_list->head; param != nullptr; param = param->next) {
+    // A list built without copying points each cell at the raw field value,
+    // which the header heap does not terminate, so the cell length is the only
+    // bound on the scan. A copied cell can still carry a NUL, which ends the
+    // parameter as it always has.
+    swoc::TextView text{param->str, param->len};
 
-    // A list built without copying points each cell into the raw header
-    // value, which is not NUL-terminated, so every scan stops at len.
-    s = param->str; // source str
-    e = s + param->len;
-    t = param_name; // target str
-    while (s < e && *s && *t && (ParseRules::ink_tolower(*s) == ParseRules::ink_tolower(*t))) {
-      ++s;
-      ++t;
+    if (auto const nul = text.find('\0'); nul != swoc::TextView::npos) {
+      text = text.prefix(nul);
+    }
+    if (!text.starts_with_nocase(name)) {
+      continue;
     }
 
-    ////////////////////////////////////////////////////////////////
-    // match if target string empty, and if current string empty,  //
-    // or points to space or '=' character.                       //
-    ////////////////////////////////////////////////////////////////
+    // The name must be the whole parameter, or be followed by white space or by
+    // the '=' that introduces the value.
+    swoc::TextView value = text.substr(name.size());
 
-    is_match = ((!*t) && ((s == e) || (!*s) || ParseRules::is_ws(*s) || (*s == '=')));
+    if (!value.empty() && !ParseRules::is_ws(value.front()) && value.front() != '=') {
+      continue;
+    }
 
     /////////////////////////////////////////////////////////////
     // copy text after '=' into param_val, up to length limits //
     /////////////////////////////////////////////////////////////
 
-    if (is_match) {
-      param_val[0] = '\0';
-
-      while (s < e && *s && ParseRules::is_ws(*s)) {
-        s++; // skip white
+    param_val[0] = '\0';
+    value.ltrim_if(&ParseRules::is_ws);
+    if (value.starts_with('=')) {
+      value.remove_prefix(1);
+      value.ltrim_if(&ParseRules::is_ws);
+      if (int const cnt = std::min(static_cast<int>(value.size()), param_val_length - 1); cnt > 0) {
+        memcpy(param_val, value.data(), cnt);
+        param_val[cnt] = '\0';
       }
-      if (s < e && *s == '=') {
-        ++s; // skip '='
-        while (s < e && *s && ParseRules::is_ws(*s)) {
-          s++; // skip white
-        }
-
-        for (cnt = 0; s < e && *s && (cnt < param_val_length - 1); s++, cnt++) {
-          param_val[cnt] = *s;
-        }
-        if (cnt < param_val_length) {
-          param_val[cnt++] = '\0';
-        }
-      }
-      return (true);
     }
+    return true;
   }
 
-  return (false);
+  return false;
 }
 
 //////////////////////////////////////////////////////////////////////////////
