@@ -23,7 +23,7 @@ import re
 import sys
 from pathlib import Path
 
-from tools.uranium.services import ATSFactory, Curl, ServiceFactory
+from tools.uranium.services import ATSFactory, Curl, ServiceFactory, wait_for_metric
 
 TEST_DIRECTORY = Path(__file__).parent
 
@@ -67,6 +67,10 @@ def test_query_without_cache_key(ats_factory: ATSFactory, services: ServiceFacto
         assert result.returncode == 0, result.output
         return result.stdout
 
+    # The GET response for the redirect target is in the cache before the first QUERY.
+    for _ in range(2):
+        assert re.search(r'^GET answer\n200$', request('GET', '/target'), re.MULTILINE)
+
     empty_query = "--header 'Content-Type: application/sql' --data-binary ''"
     for _ in range(2):
         assert re.search(r'^QUERY answer\n200$', request('QUERY', '/search', empty_query), re.MULTILINE)
@@ -77,6 +81,12 @@ def test_query_without_cache_key(ats_factory: ATSFactory, services: ServiceFacto
 
     # The QUERY responses are not in the cache, so the GET must get its own response.
     assert re.search(r'^GET answer\n200$', request('GET', '/search'), re.MULTILINE)
+
+    # Only the GET requests look up the cache: two for /target, then one for /search and one for its redirect target.
+    wait_for_metric(ats, 'proxy.process.http.cache_lookups', 4)
+
+    # A QUERY without a cache key does not try to write, so it is not a failed write.
+    wait_for_metric(ats, 'proxy.process.http.cache_open_write_fail_count', 0)
 
     origin.close()
     assert origin.stdout_text.count('request method=QUERY path=/target') == 4, origin.stdout_text

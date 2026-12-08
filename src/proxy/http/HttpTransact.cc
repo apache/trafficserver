@@ -1714,11 +1714,12 @@ HttpTransact::HandleRequest(State *s)
       }
     }
     // The content of a QUERY is part of its cache key, so the key needs the
-    // full body before the lookup. A body that is chunked or larger than
-    // post_copy_size cannot be held, so such a request goes to the origin
-    // without the cache.
+    // full body before the lookup. A QUERY that cannot get a key is not held
+    // for the cache: its body is chunked or larger than post_copy_size, or it
+    // has no Content-Type. request_buffer_enabled can still hold it.
     bool const buffer_for_query_cache_key =
       s->method == HTTP_WKSIDX_QUERY && s->txn_conf->cache_query_method == 1 && s->txn_conf->cache_http &&
+      s->hdr_info.client_request.presence(MIME_PRESENCE_CONTENT_TYPE) &&
       s->client_info.transfer_encoding != TransferEncoding_t::CHUNKED && s->hdr_info.request_content_length > 0 &&
       s->hdr_info.request_content_length <= s->http_config_param->post_copy_size;
 
@@ -3337,7 +3338,10 @@ HttpTransact::handle_cache_write_lock(State *s)
   case CacheWriteLock_t::FAIL:
     // No write lock, ignore the cache and proxy only;
     // FIX: Should just serve from cache if this is a revalidate
-    Metrics::Counter::increment(http_rsb.cache_open_write_fail_count);
+    // A QUERY without a cache key did not try to get the lock.
+    if (!is_query_without_cache_key(s)) {
+      Metrics::Counter::increment(http_rsb.cache_open_write_fail_count);
+    }
     s->cache_info.action = CacheAction_t::NO_ACTION;
     switch (static_cast<CacheOpenWriteFailAction_t>(s->cache_open_write_fail_action)) {
     case CacheOpenWriteFailAction_t::ERROR_ON_MISS:
@@ -8310,9 +8314,6 @@ HttpTransact::handle_server_down(State *s)
   return;
 }
 
-// return true if the response to the given request is likely cacheable
-// This function is called by build_request() to determine if the conditional
-// headers should be removed from server request.
 bool
 HttpTransact::is_query_without_cache_key(State *s)
 {
@@ -8320,6 +8321,9 @@ HttpTransact::is_query_without_cache_key(State *s)
          (s->txn_conf->cache_query_method != 1 || !s->cache_info.request_body_digest_valid);
 }
 
+// return true if the response to the given request is likely cacheable
+// This function is called by build_request() to determine if the conditional
+// headers should be removed from server request.
 bool
 HttpTransact::is_request_likely_cacheable(State *s, HTTPHdr *request)
 {

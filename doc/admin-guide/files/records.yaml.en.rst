@@ -3177,9 +3177,12 @@ Cache Control
      chunked.
    - The content is empty.
    - The request has no ``Content-Type``.
-   - The content is larger than :ts:cv:`proxy.config.http.post_copy_size`, and
-     :ts:cv:`proxy.config.http.request_buffer_enabled` is ``0``.
+   - The content is larger than :ts:cv:`proxy.config.http.post_copy_size`.
    - :ts:cv:`proxy.config.http.post_copy_size` is ``0``.
+
+   When :ts:cv:`proxy.config.http.request_buffer_enabled` is ``1``, a request
+   with content larger than :ts:cv:`proxy.config.http.post_copy_size` fails.
+   This applies to each method that has content, not only to QUERY.
 
    |TS| caches a QUERY response only when it has explicit freshness
    information. This is ``max-age`` or ``s-maxage`` in ``Cache-Control``, an
