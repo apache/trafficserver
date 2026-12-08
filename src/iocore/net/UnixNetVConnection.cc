@@ -243,6 +243,7 @@ UnixNetVConnection::do_io_write(Continuation *c, int64_t nbytes, IOBufferReader 
       write.vio.reenable();
     }
   } else {
+    write.vio.buffer.clear();
     write.enabled = 0;
   }
   return &write.vio;
