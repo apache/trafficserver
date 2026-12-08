@@ -85,6 +85,10 @@ serialize(HostStatRec &rec)
   return ss.str();
 }
 
+constexpr auto SAVED       = HostStatus::SaveOutcome::DONE;  ///< Nothing further needs to be scheduled.
+constexpr auto SAVE_AGAIN  = HostStatus::SaveOutcome::AGAIN; ///< A late change needs another save right away.
+constexpr auto RETRY_LATER = HostStatus::SaveOutcome::RETRY; ///< The save failed and must be retried after a delay.
+
 } // end anonymous namespace
 
 TEST_CASE("HostStatRec round trips valid records", "[HostStatus]")
@@ -537,7 +541,7 @@ TEST_CASE("Saves are coalesced while one is outstanding", "[HostStatus]")
   hs.setHostStatus("coalesced.test", TS_HOST_STATUS_DOWN, 0, Reason::MANUAL);
   CHECK_FALSE(hs.markSaveNeeded());
 
-  CHECK_FALSE(hs.savePending(store.path()));
+  CHECK(hs.savePending(store.path()) == SAVED);
   bool found = false;
   for (auto const &entry : YAML::LoadFile(store.path())["statuses"]) {
     found = found || entry["hostname"].as<std::string>() == "coalesced.test";
@@ -545,7 +549,42 @@ TEST_CASE("Saves are coalesced while one is outstanding", "[HostStatus]")
   CHECK(found);
 
   CHECK(hs.markSaveNeeded());
-  CHECK_FALSE(hs.savePending(store.path()));
+  CHECK(hs.savePending(store.path()) == SAVED);
+}
+
+TEST_CASE("A failed save is retried until it succeeds", "[HostStatus]")
+{
+  StoreFile   store{""};
+  StoreFile   blocker{""};
+  HostStatus &hs = HostStatus::instance();
+
+  // A directory in place of the file makes the rename fail.
+  std::filesystem::remove(blocker.path());
+  REQUIRE(std::filesystem::create_directory(blocker.path()));
+
+  hs.setHostStatus("retried.test", TS_HOST_STATUS_DOWN, 0, Reason::MANUAL);
+  REQUIRE(hs.markSaveNeeded());
+  CHECK(hs.savePending(blocker.path()) == RETRY_LATER);
+
+  // The retry is still scheduled, so it must cover this change without another save being scheduled.
+  hs.setHostStatus("after-failure.test", TS_HOST_STATUS_DOWN, 0, Reason::MANUAL);
+  CHECK_FALSE(hs.markSaveNeeded());
+
+  CHECK(hs.savePending(store.path()) == SAVED);
+  bool found_retried       = false;
+  bool found_after_failure = false;
+  for (auto const &entry : YAML::LoadFile(store.path())["statuses"]) {
+    auto const hostname = entry["hostname"].as<std::string>();
+
+    found_retried       = found_retried || hostname == "retried.test";
+    found_after_failure = found_after_failure || hostname == "after-failure.test";
+  }
+  CHECK(found_retried);
+  CHECK(found_after_failure);
+
+  // The successful retry releases the schedule for the next change.
+  CHECK(hs.markSaveNeeded());
+  CHECK(hs.savePending(store.path()) == SAVED);
 }
 
 TEST_CASE("Coalesced saves include every change", "[HostStatus]")
@@ -572,7 +611,7 @@ TEST_CASE("Coalesced saves include every change", "[HostStatus]")
   while (!done || 0 < queued) {
     if (0 < queued) {
       --queued;
-      if (hs.savePending(store.path()) && 1 < ++queued) {
+      if (hs.savePending(store.path()) == SAVE_AGAIN && 1 < ++queued) {
         ++overlaps;
       }
     } else {
