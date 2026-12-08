@@ -3107,6 +3107,8 @@ Cache Control
    When overridden per transaction, :ts:cv:`proxy.config.http.background_fill_completed_threshold`
    must be ``0.0`` for the transaction and :ts:cv:`proxy.config.cache.max_doc_size`
    must be ``0``, otherwise read while writing stays disabled.
+   The transaction writing the object finishes the background fill once a
+   reader has attached to it, whatever its own threshold.
 
    Several other configuration values need to be set for this to be
    usable. See :ref:`admin-configuration-reducing-origin-requests`.

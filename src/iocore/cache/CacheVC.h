@@ -124,6 +124,12 @@ struct CacheVC : public CacheVConnection {
     return f.compressed_in_ram;
   }
 
+  bool
+  has_readers() const override
+  {
+    return f.readers;
+  }
+
   bool writer_done();
   int  calluser(int event);
   int  callcont(int event);

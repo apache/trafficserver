@@ -3858,6 +3858,10 @@ HttpSM::is_bg_fill_necessary(HttpTunnelConsumer *c)
     if (t_state.txn_conf->background_fill_threshold <= 0.001) {
       return true;
     }
+    // A reader whose transaction overrides the threshold to zero would otherwise lose the rest of its response.
+    if (tunnel.has_cache_writer_with_readers()) {
+      return true;
+    }
 
     int64_t ua_cl = t_state.hdr_info.client_response.get_content_length();
 
