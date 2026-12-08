@@ -26,14 +26,14 @@
 
 #include "iocore/net/NetEvent.h"
 
-/** The NetEvents one NetHandler will run on its next pass, and the ones other
-    threads have enabled since its last pass.
-
-    The ready lists hold the NetEvents whose I/O can make progress now. The
-    enable lists are the only part other threads may touch: they push onto
-    them and then signal the owning thread, which drains them into the ready
-    lists. Everything else is confined to the owning thread.
- */
+// Decides which NetEvents a NetHandler runs on each pass: it tracks the ones
+// whose I/O can make progress now, and collects the ones other threads have
+// enabled since the last pass.
+//
+// The ready lists hold the NetEvents whose I/O can make progress now. The
+// enable lists are the only part other threads may touch: they push onto them
+// and then signal the owning thread, which drains them into the ready lists.
+// Everything else is confined to the owning thread.
 struct NetRunQueue {
   QueM(NetEvent, NetState, read, ready_link) read_ready_list;
   QueM(NetEvent, NetState, write, ready_link) write_ready_list;
