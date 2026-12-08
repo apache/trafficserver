@@ -240,12 +240,14 @@ xpack_encode_string(uint8_t *buf_start, const uint8_t *buf_end, const char *valu
 //
 // DynamicTable
 //
-XpackDynamicTable::XpackDynamicTable(uint32_t size) : _maximum_size(size), _available(size), _max_entries(size), _storage(size)
+XpackDynamicTable::XpackDynamicTable(uint32_t size)
+  : _maximum_size(size), _available(size), _max_entries(_entry_slots_for(size)), _storage(size)
 {
-  XPACKDbg("Dynamic table size: %u", size);
-  this->_entries      = static_cast<struct XpackDynamicTableEntry *>(ats_malloc(sizeof(struct XpackDynamicTableEntry) * size));
-  this->_entries_head = size - 1;
-  this->_entries_tail = size - 1;
+  XPACKDbg("Dynamic table size: %u, entry slots: %u", size, this->_max_entries);
+  this->_entries =
+    static_cast<struct XpackDynamicTableEntry *>(ats_malloc(sizeof(struct XpackDynamicTableEntry) * this->_max_entries));
+  this->_entries_head = this->_max_entries - 1;
+  this->_entries_tail = this->_max_entries - 1;
 }
 
 XpackDynamicTable::~XpackDynamicTable()
@@ -449,6 +451,7 @@ XpackDynamicTable::update_maximum_size(uint32_t new_max_size)
     this->_maximum_size = new_max_size;
     this->_available    = new_max_size - used;
     this->_expand_storage_size(new_max_size);
+    this->_expand_entry_slots(new_max_size);
     return true;
   }
 
@@ -537,6 +540,41 @@ XpackDynamicTable::_expand_storage_size(uint32_t new_storage_size)
   }
 }
 
+uint32_t
+XpackDynamicTable::_entry_slots_for(uint32_t max_size)
+{
+  // Every entry takes at least ADDITIONAL_32_BYTES of the table, so no more
+  // than max_size / 32 entries fit. The ring needs one more slot than that
+  // because a head equal to the tail means the table is empty.
+  return max_size / ADDITIONAL_32_BYTES + 1;
+}
+
+void
+XpackDynamicTable::_expand_entry_slots(uint32_t new_max_size)
+{
+  uint32_t const new_max_entries = _entry_slots_for(new_max_size);
+  if (new_max_entries <= this->_max_entries) {
+    return;
+  }
+
+  // Copy the entries, oldest first, to the start of a larger ring. Indexing is
+  // relative to the head, so keeping their order keeps every lookup valid.
+  auto *new_entries =
+    static_cast<struct XpackDynamicTableEntry *>(ats_malloc(sizeof(struct XpackDynamicTableEntry) * new_max_entries));
+  uint32_t const n   = this->count();
+  uint32_t       src = this->_calc_index(this->_entries_tail, 1);
+  for (uint32_t dst = 0; dst < n; ++dst, src = this->_calc_index(src, 1)) {
+    new_entries[dst] = this->_entries[src];
+  }
+
+  ats_free(this->_entries);
+  this->_entries      = new_entries;
+  this->_max_entries  = new_max_entries;
+  this->_entries_tail = new_max_entries - 1;
+  this->_entries_head = n == 0 ? this->_entries_tail : n - 1;
+  XPACKDbg("Entry slots expanded to %u", new_max_entries);
+}
+
 bool
 XpackDynamicTable::_make_space(uint64_t extra_space_needed)
 {
@@ -556,7 +594,7 @@ XpackDynamicTable::_make_space(uint64_t extra_space_needed)
   // Evict
   if (freed > 0) {
     XPACKDbg("Evict entries: from %u to %u", this->_entries[this->_calc_index(this->_entries_tail, 1)].index,
-             this->_entries[tail - 1].index);
+             this->_entries[tail].index);
     this->_available    += freed;
     this->_entries_tail  = tail;
 
