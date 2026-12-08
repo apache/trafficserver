@@ -1,0 +1,8 @@
+cache:
+  spans:
+    - name: disk-1
+      path: var/trafficserver
+      size: 256M
+    - name: disk-2
+      path: var/trafficserver2
+      size: 256M
