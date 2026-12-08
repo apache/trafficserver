@@ -6087,7 +6087,7 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
   // if we have gone above the max allowed.
   if (t_state.http_config_param->server_max_connections > 0) {
     if (Metrics::Gauge::load(http_rsb.current_server_connections) >= t_state.http_config_param->server_max_connections) {
-      httpSessionManager.purge_keepalives();
+      httpSessionManager.purge_keepalives(t_state.http_config_param->server_max_connections);
       // Eventually may want to have a queue as the origin_max_connection does to allow for a combination
       // of retries and errors.  But at this point, we are just going to allow the error case.
       if (t_state.cause_of_death_errno == -UNKNOWN_INTERNAL_ERROR) {

@@ -72,6 +72,8 @@ public:
 
   CryptoHash  hostname_hash;
   PooledState state = PooledState::INIT;
+  /// When the session went into a pool. A purge closes the sessions with the earliest time first.
+  ink_hrtime pooled_time = 0;
 
   // Copy of the owning SM's server session sharing settings
   TSServerSessionSharingMatchMask sharing_match = TS_SERVER_SESSION_SHARING_MATCH_MASK_NONE;

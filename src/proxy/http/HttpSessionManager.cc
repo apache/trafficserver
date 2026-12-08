@@ -40,9 +40,12 @@
 #include "iocore/eventsystem/IOBuffer.h"
 #include "iocore/net/TLSSNISupport.h"
 #include "ts/ats_probe.h"
+#include <algorithm>
 #include <iterator>
 #include <optional>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -95,18 +98,12 @@ ServerSessionPool::requestPurge()
 }
 
 void
-ServerSessionPool::removeSessionsOf(EThread *thread, std::vector<PoolableSession *> &sessions)
+ServerSessionPool::purgeableSessionsOf(EThread *thread, std::vector<PoolableSession *> &sessions)
 {
-  size_t const first = sessions.size();
-
   for (PoolableSession &ssn : m_ip_pool) {
-    // A multiplexing session stays in its pool while it has transactions.
     if (NetVConnection *vc = ssn.get_netvc(); vc != nullptr && vc->thread == thread && !ssn.is_multiplexing()) {
       sessions.push_back(&ssn);
     }
-  }
-  for (size_t i = first; i < sessions.size(); ++i) {
-    this->removeSession(sessions[i]);
   }
 }
 
@@ -353,7 +350,7 @@ ServerSessionPool::eventHandler(int event, void *data)
     // Both requestPurge and deferClose schedule this pool, and an event from either does whatever
     // work is pending. An event finding nothing to do is harmless.
     if (m_purge_requested.exchange(false) && !httpSessionManager.purge_thread_keepalives()) {
-      // The shared pool is busy, try again shortly.
+      // The purge needs more and the shared pool is busy, try again shortly.
       if (!m_purge_requested.exchange(true)) {
         this_ethread()->schedule_in_local(this, HRTIME_MSECONDS(10));
       }
@@ -470,18 +467,34 @@ HttpSessionManager::init()
   eventProcessor.schedule_spawn(&initialize_thread_for_http_sessions, ET_NET);
 }
 
-// A session is closed by the thread that owns its connection, so this asks every thread to close
-// its own. That keeps the closes out of the pool lock and away from other threads' connections.
-// This thread's sessions are closed right away so that a retry of the request that hit the
-// connection limit can find room without waiting on an event. If another thread holds the pool
-// lock this thread is asked to purge from an event like the others.
+// A session is closed by the thread that owns its connection. That keeps the closes out of the pool
+// lock and away from other threads' connections. This thread closes its sessions right away, so
+// that a retry of the request that hit the connection limit can find room without waiting on an
+// event. The other threads are asked only if this thread could not close enough sessions. If
+// another thread holds the shared pool lock, this thread is asked to purge from an event like the
+// others.
+//
+// The purge closes only the sessions over the limit, plus one for the new connection. A purge of
+// each idle session makes each origin pay for a new connection at the same time, and those
+// connections can fill the limit again.
 void
-HttpSessionManager::purge_keepalives()
+HttpSessionManager::purge_keepalives(int64_t limit)
 {
+  int64_t const excess = Metrics::Gauge::load(http_rsb.current_server_connections) - limit + 1;
+
+  if (excess <= 0) {
+    return;
+  }
+  m_purge_limit.store(limit);
+  m_purge_budget.store(excess);
+
   EThread    *ethread     = this_ethread();
   auto const &group       = eventProcessor.thread_group[ET_NET];
-  bool        purged_here = ethread->server_session_pool != nullptr && this->purge_thread_keepalives();
+  bool const  purged_here = ethread->server_session_pool != nullptr && this->purge_thread_keepalives();
 
+  if (m_purge_budget.load() <= 0) {
+    return;
+  }
   for (int i = 0; i < group._count; ++i) {
     if (EThread *thread = group._thread[i]; thread != nullptr && thread->server_session_pool != nullptr) {
       if (thread != ethread || !purged_here) {
@@ -491,29 +504,71 @@ HttpSessionManager::purge_keepalives()
   }
 }
 
+int64_t
+HttpSessionManager::claim_purge(int64_t available)
+{
+  // Sessions can close for other reasons after the purge started, so the budget can be more than
+  // the purge still needs.
+  int64_t const excess = Metrics::Gauge::load(http_rsb.current_server_connections) - m_purge_limit.load() + 1;
+  int64_t       budget = m_purge_budget.load();
+  int64_t       claim  = 0;
+
+  do {
+    claim = std::min({available, budget, excess});
+    if (claim <= 0) {
+      return 0;
+    }
+  } while (!m_purge_budget.compare_exchange_weak(budget, budget - claim));
+  return claim;
+}
+
 bool
 HttpSessionManager::purge_thread_keepalives()
 {
   EThread                       *ethread = this_ethread();
+  ServerSessionPool             *pool    = ethread->server_session_pool;
   std::vector<PoolableSession *> sessions;
-  bool                           purged_shared = false;
+  bool                           shared_examined = false;
 
-  if (ServerSessionPool *pool = ethread->server_session_pool; pool != nullptr) {
-    SCOPED_MUTEX_LOCK(lock, pool->mutex, ethread);
-    pool->removeSessionsOf(ethread, sessions);
+  ink_assert(pool != nullptr);
+  if (m_purge_budget.load() <= 0) {
+    return true;
   }
 
   {
-    MUTEX_TRY_LOCK(lock, m_g_pool->mutex, ethread);
-    if (lock.is_locked()) {
-      m_g_pool->removeSessionsOf(ethread, sessions);
-      purged_shared = true;
+    SCOPED_MUTEX_LOCK(lock, pool->mutex, ethread);
+    MUTEX_TRY_LOCK(shared_lock, m_g_pool->mutex, ethread);
+    size_t shared_first = 0;
+
+    pool->purgeableSessionsOf(ethread, sessions);
+    shared_first = sessions.size();
+    if (shared_lock.is_locked()) {
+      m_g_pool->purgeableSessionsOf(ethread, sessions);
+      shared_examined = true;
+    }
+
+    // Each session keeps the pool that has it, because the sort mixes the two pools.
+    std::vector<std::pair<PoolableSession *, ServerSessionPool *>> candidates;
+
+    candidates.reserve(sessions.size());
+    for (size_t i = 0; i < sessions.size(); ++i) {
+      candidates.emplace_back(sessions[i], i < shared_first ? pool : m_g_pool);
+    }
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [](auto const &lhs, auto const &rhs) { return lhs.first->pooled_time < rhs.first->pooled_time; });
+
+    size_t const claim = static_cast<size_t>(this->claim_purge(static_cast<int64_t>(candidates.size())));
+
+    sessions.clear();
+    for (size_t i = 0; i < claim; ++i) {
+      candidates[i].second->removeSession(candidates[i].first);
+      sessions.push_back(candidates[i].first);
     }
   }
 
   Dbg(dbg_ctl_http_ss, "[purge keepalives] closing %zu sessions owned by this thread", sessions.size());
   ServerSessionPool::closeSessions(sessions);
-  return purged_shared;
+  return shared_examined || m_purge_budget.load() <= 0;
 }
 
 HSMresult_t
@@ -778,6 +833,7 @@ ServerSessionPool::addSession(PoolableSession *ss)
   EThread *ethread = this_ethread();
   SCOPED_MUTEX_LOCK(lock, mutex, ethread);
   // put it in the pools.
+  ss->pooled_time = ink_get_hrtime();
   m_ip_pool.insert(ss);
   m_fqdn_pool.insert(ss);
 

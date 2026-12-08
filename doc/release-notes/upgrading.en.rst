@@ -281,6 +281,16 @@ Connection Reuse and TLS
   it names are owned across a configuration reload rather than referenced into a
   freed configuration.
 
+* :ts:cv:`proxy.config.http.server_max_connections` now closes idle origin
+  connections in the per thread pools, which is the default pool type
+  (:ts:cv:`proxy.config.http.server_session_sharing.pool` set to ``thread``).
+  In earlier versions the limit closed idle connections only in the global
+  pool, so with the per thread pools each request that needed a new origin
+  connection failed while the limit was reached. Now |TS| closes the idle
+  connections over the limit, the longest idle first, and the request can open
+  its connection. An installation that sets this limit can see fewer failed
+  requests and more new origin connections when the limit is reached.
+
 Origin Selection
 ~~~~~~~~~~~~~~~~
 
