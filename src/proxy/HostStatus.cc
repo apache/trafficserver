@@ -46,6 +46,9 @@ const std::string ERROR_LIST_KEY{"errorList"};
 const std::string HOST_NAME_KEY{"hostname"};
 const std::string STATUS_KEY{"status"};
 
+/// How long to wait before retrying a failed save of the persistent store.
+constexpr ink_hrtime SAVE_RETRY_DELAY = HRTIME_SECONDS(10);
+
 struct HostCmdInfo {
   TSHostStatus             type{TSHostStatus::TS_HOST_STATUS_INIT};
   unsigned int             reasonType{Reason::MANUAL};
@@ -699,23 +702,34 @@ HostStatus::markSaveNeeded()
   return !save_scheduled.exchange(true);
 }
 
-bool
+HostStatus::SaveOutcome
 HostStatus::savePending(const std::string &path)
 {
   // Cleared before the snapshot, so a change that the snapshot might miss sets it again.
   save_dirty = false;
-  saveToFile(path);
+  if (!saveToFile(path)) {
+    save_dirty = true;
+    return SaveOutcome::RETRY;
+  }
   save_scheduled = false;
 
   // A change that saw save_scheduled still set relies on this check to be saved.
-  return save_dirty && !save_scheduled.exchange(true);
+  return save_dirty && !save_scheduled.exchange(true) ? SaveOutcome::AGAIN : SaveOutcome::DONE;
 }
 
 void
 HostStatusSync::sync_task()
 {
   // Scheduled rather than repeated here, so that a steady stream of changes does not hold this task thread.
-  if (HostStatus::instance().savePending(hostRecordsFile)) {
+  switch (HostStatus::instance().savePending(hostRecordsFile)) {
+  case HostStatus::SaveOutcome::DONE:
+    break;
+  case HostStatus::SaveOutcome::AGAIN:
     eventProcessor.schedule_imm(HostStatusSync::new_instance(), ET_TASK);
+    break;
+  case HostStatus::SaveOutcome::RETRY:
+    // Delayed so that a lasting failure, such as a full or read-only file system, neither spins nor floods the log.
+    eventProcessor.schedule_in(HostStatusSync::new_instance(), SAVE_RETRY_DELAY, ET_TASK);
+    break;
   }
 }

@@ -283,8 +283,19 @@ struct HostStatus {
   /** @return Whether the caller must schedule savePending(). Otherwise the outstanding save covers this change. */
   bool markSaveNeeded();
 
-  /** @return Whether a change arrived too late to be included, in which case the caller must schedule another call. */
-  bool savePending(const std::string &path);
+  /// What the caller of savePending() must schedule next.
+  enum class SaveOutcome {
+    DONE,  ///< Nothing; every change is saved or covered by another scheduled save.
+    AGAIN, ///< Another call right away, for a change that arrived too late to be included.
+    RETRY, ///< Another call after a delay, as the save failed and its changes are still unsaved.
+  };
+
+  /** Save the outstanding changes, for the task that markSaveNeeded() or a previous call asked for.
+   *
+   * @note After a failure the save stays scheduled, so later changes wait for the retry rather than scheduling a save
+   * of their own.
+   */
+  SaveOutcome savePending(const std::string &path);
 
   void         loadRecord(std::string_view name, HostStatRec &h);
   HostStatRec *getHostStatus(const std::string_view name);
