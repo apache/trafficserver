@@ -653,7 +653,7 @@ TEST_CASE("XPACK_String", "[xpack]")
 
   SECTION("Dynamic Table whose size does not divide 2^32")
   {
-    // The entry slots form a ring of as many slots as the table has bytes. Older entries are found by stepping back from the
+    // The entry slots form a ring sized by how many entries fit in the table. Older entries are found by stepping back from the
     // newest, and that step has to wrap within the ring for any size, not only for powers of two.
     XpackDynamicTable dt(220);
     const char       *name      = nullptr;
@@ -744,6 +744,22 @@ TEST_CASE("XPACK_String", "[xpack]")
     dt.insert_entry("", "");
     REQUIRE(dt.count() == 127);
     REQUIRE(dt.lookup(4, &name, &name_len, &value, &value_len).match_type == XpackLookupResult::MatchType::NONE);
+  }
+
+  SECTION("Zero-size Dynamic Table that grows")
+  {
+    // A table built with no capacity holds nothing until its maximum size is raised, and then holds as many entries as the new
+    // size allows.
+    XpackDynamicTable dt(0);
+    REQUIRE(dt.insert_entry("name", "value").match_type == XpackLookupResult::MatchType::NONE);
+    REQUIRE(dt.is_empty());
+
+    REQUIRE(dt.update_maximum_size(1024));
+    for (uint32_t i = 0; i < 1024 / 32; ++i) {
+      REQUIRE(dt.insert_entry("", "").index == i);
+    }
+    REQUIRE(dt.count() == 1024 / 32);
+    REQUIRE(dt.size() == 1024);
   }
 }
 
