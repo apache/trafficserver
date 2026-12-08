@@ -576,3 +576,139 @@ sessions:
       status: 200
       content:
         verify: {value: "get-answer", as: equal}
+
+  - client-request:
+      delay: 100ms
+      method: QUERY
+      url: /coding
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/sql]
+        - [Content-Encoding, gzip]
+        - [Content-Length, "10"]
+        - [uuid, coding-gzip]
+      content:
+        data: "same-bytes"
+
+    proxy-request:
+      method: QUERY
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "11"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        data: "gzip-answer"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "gzip-answer", as: equal}
+
+  # The origin gets each Content-Encoding field line, so a second line makes a
+  # different query. It must not get the entry for gzip only.
+  - client-request:
+      delay: 100ms
+      method: QUERY
+      url: /coding
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/sql]
+        - [Content-Encoding, gzip]
+        - [Content-Encoding, br]
+        - [Content-Length, "10"]
+        - [uuid, coding-gzip-br]
+      content:
+        data: "same-bytes"
+
+    proxy-request:
+      method: QUERY
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "14"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        data: "gzip-br-answer"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "gzip-br-answer", as: equal}
+
+  - client-request:
+      delay: 100ms
+      method: QUERY
+      url: /types
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/json]
+        - [Content-Type, application/sql]
+        - [Content-Length, "10"]
+        - [uuid, types-json-sql]
+      content:
+        data: "same-query"
+
+    proxy-request:
+      method: QUERY
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "16"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        data: "two-types-answer"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "two-types-answer", as: equal}
+
+  # A request with one Content-Type field line must not get the entry of a request
+  # with two, although the first line is the same.
+  - client-request:
+      delay: 100ms
+      method: QUERY
+      url: /types
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/json]
+        - [Content-Length, "10"]
+        - [uuid, types-json]
+      content:
+        data: "same-query"
+
+    proxy-request:
+      method: QUERY
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "15"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        data: "one-type-answer"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "one-type-answer", as: equal}

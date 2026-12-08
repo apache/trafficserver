@@ -904,8 +904,9 @@ HttpSM::wait_for_full_body()
 
 // The content of a QUERY request is part of the resource it identifies, so it
 // has to take part in the cache key. wait_for_full_body() holds the full body
-// at this point. The digest also covers Content-Type and Content-Encoding,
-// because the same bytes are a different query under a different media type.
+// at this point. The digest also covers each Content-Type and Content-Encoding
+// field line, because the same bytes are a different query under a different
+// media type or content coding.
 // A chunked body gets no digest: its bytes here include the chunk framing. A
 // QUERY without Content-Type is not valid (RFC 10008, section 2.1), so it also
 // gets no digest.
@@ -931,8 +932,23 @@ HttpSM::compute_request_body_digest()
     ctx.update(value.data(), static_cast<int>(value.size()));
   };
 
-  update_with_length(t_state.hdr_info.client_request.value_get(static_cast<std::string_view>(MIME_FIELD_CONTENT_TYPE)));
-  update_with_length(t_state.hdr_info.client_request.value_get(static_cast<std::string_view>(MIME_FIELD_CONTENT_ENCODING)));
+  // The origin gets each line of a field, so each line is in the digest. The
+  // number of lines goes first, for the same reason as the length of a value.
+  auto update_with_field = [&](std::string_view name) {
+    MIMEField *const first = t_state.hdr_info.client_request.field_find(name);
+    uint64_t         count = 0;
+
+    for (MIMEField *field = first; field != nullptr; field = field->m_next_dup) {
+      ++count;
+    }
+    ctx.update(&count, sizeof(count));
+    for (MIMEField *field = first; field != nullptr; field = field->m_next_dup) {
+      update_with_length(field->value_get());
+    }
+  };
+
+  update_with_field(static_cast<std::string_view>(MIME_FIELD_CONTENT_TYPE));
+  update_with_field(static_cast<std::string_view>(MIME_FIELD_CONTENT_ENCODING));
 
   IOBufferReader *reader = this->get_postbuf_clone_reader();
 
@@ -949,10 +965,10 @@ HttpSM::compute_request_body_digest()
 }
 
 // Mixes the method and the request body digest, when compute_request_body_digest()
-// made one, into a cache key that was built from the URL. With the method, the
-// key of a QUERY is never the key of a GET (RFC 9111, section 2). The method
-// check keeps the digest out of the key after a plugin changes the request to a
-// different method.
+// made one, into a cache key that was built from the URL. The key of a QUERY
+// always has both, so it is never the key of a GET for the same URL (RFC 9111,
+// section 2). The method check keeps the digest out of the key after a plugin
+// changes the request to a different method.
 void
 HttpSM::fold_request_body_digest(HttpCacheKey *key)
 {
