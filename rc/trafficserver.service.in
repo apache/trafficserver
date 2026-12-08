@@ -24,6 +24,7 @@ Type=simple
 EnvironmentFile=-/etc/sysconfig/trafficserver
 ExecStart=@exp_bindir@/traffic_server $TS_DAEMON_ARGS
 Restart=on-failure
+RestartPreventExitStatus=33
 RestartSec=5s
 LimitNOFILE=1000000
 ExecStopPost=/bin/sh -c ' \
