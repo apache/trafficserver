@@ -914,8 +914,9 @@ do_cookies_prevent_caching(int cookies_conf, HTTPHdr *request, HTTPHdr *response
   return false; // Non text objects can be cached
 }
 
-// A method that is not well-known has an index of -1. A response to it
-// invalidates the cached copy unless the method is safe (RFC 9111, Section 4.4).
+// A method that is not well-known has an index of -1. A non-error response to
+// it invalidates every stored response for the URL unless the method is safe
+// (RFC 9111, Section 4.4).
 inline static bool
 is_unknown_method_unsafe(HttpTransact::State *s)
 {
@@ -2597,6 +2598,10 @@ HttpTransact::issue_revalidate(State *s)
     if (does_method_require_cache_copy_deletion(s)) {
       s->cache_info.action = CacheAction_t::PREPARE_TO_DELETE;
       TxnDbg(dbg_ctl_http_seq, "cache action: DELETE");
+      // The request stays unconditional and the action stays a delete. With an
+      // update, an error response from the origin counts as a revalidation,
+      // and the client gets the stored response in place of the error.
+      return;
     } else {
       s->cache_info.action = CacheAction_t::PREPARE_TO_UPDATE;
       TxnDbg(dbg_ctl_http_seq, "cache action: UPDATE");
@@ -6653,9 +6658,9 @@ HttpTransact::is_request_cache_lookupable(State *s)
     SET_VIA_STRING(VIA_DETAIL_TUNNEL, VIA_DETAIL_TUNNEL_CACHE_OFF);
     return false;
   }
-  // GET, HEAD, POST, DELETE, and PUT are all cache lookupable
-  // The URL of an unsafe method that is not well-known is looked up to remove
-  // the cached copy.
+  // GET, HEAD, POST, DELETE, PUT, PURGE and PUSH are cache lookupable. The URL
+  // of an unsafe method that is not well-known is also looked up, to remove the
+  // stored responses.
   if (!HttpTransactHeaders::is_method_cache_lookupable(s->method) && !is_unknown_method_unsafe(s) &&
       s->api_req_cacheable == false) {
     SET_VIA_STRING(VIA_DETAIL_TUNNEL, VIA_DETAIL_TUNNEL_METHOD);

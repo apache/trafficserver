@@ -688,3 +688,348 @@ sessions:
           headers:
             fields:
               - [X-Response, { value: vary-hit-b-after, as: equal }]
+
+  # An error response to PATCH does not invalidate a stored response that has
+  # a different Vary value from the PATCH request.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-miss-error
+          headers:
+            fields:
+              - [uuid, vary-miss-error-a]
+              - [Host, example.com]
+              - [X-Variant, a]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+              - [Vary, X-Variant]
+              - [X-Response, vary-miss-error-a]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-miss-error-a, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-miss-error
+          headers:
+            fields:
+              - [uuid, vary-miss-error-a-cached]
+              - [Host, example.com]
+              - [X-Variant, a]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-miss-error-a, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "PATCH"
+          version: "1.1"
+          url: /invalidate/vary-miss-error
+          headers:
+            fields:
+              - [uuid, vary-miss-error-patch]
+              - [Host, example.com]
+              - [X-Variant, b]
+              - [Content-Length, 3]
+          content:
+            size: 3
+
+        server-response:
+          status: 500
+          reason: "Internal Server Error"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 500
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-miss-error
+          headers:
+            fields:
+              - [uuid, vary-miss-error-a-after]
+              - [Host, example.com]
+              - [X-Variant, a]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-miss-error-a, as: equal }]
+
+  # A well-known unsafe method does the same: a 200 response to PUT invalidates
+  # each stored response for the URL.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-hit-put
+          headers:
+            fields:
+              - [uuid, vary-hit-put-a]
+              - [Host, example.com]
+              - [X-Variant, a]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+              - [Vary, X-Variant]
+              - [X-Response, vary-hit-put-a]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-hit-put-a, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-hit-put
+          headers:
+            fields:
+              - [uuid, vary-hit-put-b]
+              - [Host, example.com]
+              - [X-Variant, b]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+              - [Vary, X-Variant]
+              - [X-Response, vary-hit-put-b]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-hit-put-b, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-hit-put
+          headers:
+            fields:
+              - [uuid, vary-hit-put-b-cached]
+              - [Host, example.com]
+              - [X-Variant, b]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-hit-put-b, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "PUT"
+          version: "1.1"
+          url: /invalidate/vary-hit-put
+          headers:
+            fields:
+              - [uuid, vary-hit-put-put-put]
+              - [Host, example.com]
+              - [X-Variant, a]
+              - [Content-Length, 3]
+          content:
+            size: 3
+
+        server-response:
+          status: 200
+          reason: "OK"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/vary-hit-put
+          headers:
+            fields:
+              - [uuid, vary-hit-put-b-after]
+              - [Host, example.com]
+              - [X-Variant, b]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+              - [Vary, X-Variant]
+              - [X-Response, vary-hit-put-b-after]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, { value: vary-hit-put-b-after, as: equal }]
+
+  # A 503 response to PATCH goes to the client when the stored response is not
+  # a 200. ATS does not serve the stored response in its place, and the stored
+  # response stays in the cache.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/stored-301
+          headers:
+            fields:
+              - [uuid, stored-301-fill]
+              - [Host, example.com]
+
+        server-response:
+          status: 301
+          reason: "Moved Permanently"
+          headers:
+            fields:
+              - [Content-Length, 0]
+              - [Cache-Control, "max-age=300"]
+              - [Location, "http://example.com/moved"]
+              - [X-Response, stored-301-fill]
+
+        proxy-response:
+          status: 301
+          headers:
+            fields:
+              - [X-Response, { value: stored-301-fill, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/stored-301
+          headers:
+            fields:
+              - [uuid, stored-301-cached]
+              - [Host, example.com]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 301
+          headers:
+            fields:
+              - [X-Response, { value: stored-301-fill, as: equal }]
+
+      - client-request:
+          delay: 100ms
+          method: "PATCH"
+          version: "1.1"
+          url: /invalidate/stored-301
+          headers:
+            fields:
+              - [uuid, stored-301-patch]
+              - [Host, example.com]
+              - [Content-Length, 3]
+          content:
+            size: 3
+
+        server-response:
+          status: 503
+          reason: "Service Unavailable"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 503
+
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /invalidate/stored-301
+          headers:
+            fields:
+              - [uuid, stored-301-after]
+              - [Host, example.com]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 301
+          headers:
+            fields:
+              - [X-Response, { value: stored-301-fill, as: equal }]

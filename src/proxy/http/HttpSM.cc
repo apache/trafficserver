@@ -5559,7 +5559,7 @@ HttpSM::do_cache_remove_url()
 void
 HttpSM::do_cache_delete_compat_alts()
 {
-  // Same URL the lookup used; see do_cache_delete_all_alts().
+  // Same URL the lookup used; see do_cache_remove_url().
   URL *url = cache_lookup_url();
 
   // A path that carries its own ";params" segment hashes to the same key
