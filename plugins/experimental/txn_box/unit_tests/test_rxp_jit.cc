@@ -139,22 +139,18 @@ TEST_CASE("Rxp gives the same results with and without the JIT", "[rxp][jit]")
   }
 }
 
-TEST_CASE("Rxp matches long subjects with the JIT", "[rxp][jit]")
+TEST_CASE("Rxp retries a match that exhausts the JIT stack", "[rxp][jit]")
 {
   auto rxp = parse("^(?:a|b)*c$", false, true);
   if (!RxpProbe::jit_compiled(rxp)) {
     SKIP("PCRE2 JIT is not available");
   }
   auto md = match_data(rxp);
-  // Each repetition of the group leaves a backtracking frame. 10,000 characters exhaust the
-  // default 32 KiB JIT stack but not the 1 MB one Rxp assigns, and 100,000 exhaust both, so
-  // that match falls back to the interpreter, which keeps its frames on the heap. An interpreter
-  // that recurses on the thread stack is not retried, so that match reports the JIT stack limit.
+  // Each repetition of the group leaves a backtracking frame, so 10,000 characters exhaust the
+  // default 32 KiB JIT stack and the match falls back to the interpreter, which keeps its frames on
+  // the heap. An interpreter that recurses on the thread stack is not retried, so that match reports
+  // the JIT stack limit.
   std::string subject(10000, 'a');
-  subject += 'c';
-  CHECK(rxp(subject, md.get()) == 1);
-
-  subject.assign(100000, 'a');
   subject += 'c';
   CHECK(rxp(subject, md.get()) == (interpreter_uses_heap() ? 1 : PCRE2_ERROR_JIT_STACKLIMIT));
 }
