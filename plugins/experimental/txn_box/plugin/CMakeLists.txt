@@ -47,6 +47,12 @@ add_atsplugin(
 
 target_link_libraries(txn_box PRIVATE libswoc::libswoc OpenSSL::SSL PkgConfig::PCRE2 yaml-cpp::yaml-cpp)
 
+# GCC gives inline and template static data unique binding, and glibc never unloads a library that
+# defines a unique symbol, so a remap reload could not unmap the txn_box copy it replaces.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  target_compile_options(txn_box PRIVATE -fno-gnu-unique)
+endif()
+
 target_include_directories(txn_box PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 verify_global_plugin(txn_box)
