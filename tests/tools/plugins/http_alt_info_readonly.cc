@@ -2,8 +2,8 @@
 
   A TS_HTTP_SELECT_ALT_HOOK plugin that tries to write the cached request and response it is shown. Those headers live
   in the cached document's buffer, which other readers share, so every write must be refused. The plugin counts the
-  writes the API accepted and refused, and reports the totals on each client response as X-Alt-Writes-Accepted and
-  X-Alt-Writes-Refused.
+  writes the API accepted and refused, and reports the running totals since it loaded on each client response as
+  X-Alt-Writes-Accepted and X-Alt-Writes-Refused.
 
   @section license License
 
@@ -74,6 +74,9 @@ try_writes(TSMBuffer buffer, TSMLoc header, bool response)
       TSHandleMLocRelease(buffer, header, url);
     }
   }
+
+  // Creating a header allocates in the buffer's heap, so it is a write as well.
+  count(TSHttpHdrCreate(buffer) != TS_NULL_MLOC ? TS_SUCCESS : TS_ERROR);
 }
 
 int

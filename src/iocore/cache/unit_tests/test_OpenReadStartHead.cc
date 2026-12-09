@@ -106,8 +106,9 @@ mutex_free(ProxyMutex *m)
   return m->thread_holding == nullptr && m->nthread_holding == 0 && !m->adopt_pending;
 }
 
-/** Records what a CacheVC calls back with. On a hit it closes the VC, as a client would. */
 int64_t probe_offset(StripeSM *stripe, CacheKey const &key);
+
+/** Records what a CacheVC calls back with. On a hit it closes the VC, as a client would. */
 
 struct Reader : public Continuation {
   Reader(ProxyMutex *m, StripeSM *s, int error) : Continuation(m), stripe(s), close_error(error) { SET_HANDLER(&Reader::handle); }
@@ -127,6 +128,9 @@ struct Reader : public Continuation {
     if (watch) {
       watch_offset = probe_offset(stripe, *watch);
     }
+    if (on_call) {
+      on_call();
+    }
     if (ev == CACHE_EVENT_OPEN_READ) {
       CacheVC *vc  = static_cast<CacheVC *>(data);
       hit_evacuate = vc->f.hit_evacuate;
@@ -136,18 +140,19 @@ struct Reader : public Continuation {
     return EVENT_DONE;
   }
 
-  StripeSM       *stripe;
-  int             close_error;
-  int             calls        = 0;
-  int             event        = 0;
-  intptr_t        result       = 0;
-  int             hit_evacuate = -1;
-  int             from_memory  = -1;
-  bool            held_here    = false; ///< this thread held the stripe mutex during the callback
-  bool            adopt        = false; ///< a handed off stripe hold was pending during the callback
-  Gauges          gauges;
-  CacheKey const *watch        = nullptr; ///< if set, the callback probes for this key
-  int64_t         watch_offset = -1;      ///< what that probe found, as probe_offset reports it
+  StripeSM             *stripe;
+  int                   close_error;
+  int                   calls        = 0;
+  int                   event        = 0;
+  intptr_t              result       = 0;
+  int                   hit_evacuate = -1;
+  int                   from_memory  = -1;
+  bool                  held_here    = false; ///< this thread held the stripe mutex during the callback
+  bool                  adopt        = false; ///< a handed off stripe hold was pending during the callback
+  Gauges                gauges;
+  CacheKey const       *watch        = nullptr; ///< if set, the callback probes for this key
+  int64_t               watch_offset = -1;      ///< what that probe found, as probe_offset reports it
+  std::function<void()> on_call;                ///< if set, run at the end of each callback
 };
 
 /** Holds a stripe mutex from another thread, under an EThread of its own, until release(). */
@@ -508,13 +513,14 @@ private:
     return vc;
   }
 
-  /** Deliver the completed read of the first fragment to openReadStartHead. request, if set, replaces the test's own. */
-  void
+  /** Deliver the completed read of the first fragment to openReadStartHead and return what it returns. request, if set,
+      replaces the test's own. */
+  int
   start_head(Reader *reader, CacheKey const &key, Entry const &entry, Ptr<IOBufferData> const &data, HTTPHdr *request = nullptr)
   {
     CacheVC *vc = new_read_vc(reader, key, entry, data, request);
     SET_CONTINUATION_HANDLER(vc, &CacheVC::openReadStartHead);
-    vc->handleEvent(AIO_EVENT_DONE, nullptr);
+    return vc->handleEvent(AIO_EVENT_DONE, nullptr);
   }
 
   /** Blocks for entries, spaced so that no two cases share one, starting past the aggregation and evacuation windows. */
@@ -678,6 +684,50 @@ OpenReadStartHeadTest::add_cases()
       EXPECT((*reader)->calls == 0);
       EXPECT(read_failures() == *failure);
       EXPECT(probe_offset(_stripe, *key) == *new_offset);
+      holder->reset();
+    });
+  }
+
+  // 3c. As 3a, but reached through openReadStartHead: another thread takes the stripe while the client is called back,
+  // so the removal Lremove starts finds it busy and must retry. The client has had its answer, so openReadStartHead
+  // must return EVENT_DONE. Cache::open_read, which runs it synchronously on a RAM cache hit, would otherwise hand the
+  // client an Action for a read that has already called it back, and the VC behind that Action is freed by the retry.
+  {
+    auto key     = std::make_shared<CacheKey>();
+    auto reader  = std::make_shared<Reader *>();
+    auto entry   = std::make_shared<Entry>();
+    auto holder  = std::make_shared<std::unique_ptr<StripeLockHolder>>();
+    auto failure = std::make_shared<int64_t>();
+    auto gauges  = std::make_shared<Gauges>();
+    begin("3c bad vector, removal finds the lock busy");
+    then([=, this] {
+      rand_CacheKey(key.get());
+      *entry                   = insert_entry(_stripe, *key, next_block());
+      *reader                  = new_reader(_stripe);
+      *failure                 = read_failures();
+      *gauges                  = read_gauges(_stripe);
+      (*reader)->on_call       = [=, this] { *holder = std::make_unique<StripeLockHolder>(_stripe->mutex.get()); };
+      int64_t const contention = ts::Metrics::Counter::load(cache_rsb.stripe_lock_contention);
+      int const     ret        = start_head(*reader, *key, *entry, make_zero_vector_doc(*key));
+      REQUIRE(*holder != nullptr);
+      REQUIRE((*holder)->held());
+
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
+      EXPECT((*reader)->result == -ECACHE_BAD_META_DATA);
+      EXPECT(read_failures() == *failure + 1);
+      EXPECT(ret == EVENT_DONE);
+      EXPECT(ts::Metrics::Counter::load(cache_rsb.stripe_lock_contention) == contention + 1);
+
+      // The retry cannot run until this returns to the event loop, so the entry is still there.
+      (*holder)->release();
+      EXPECT(probe_offset(_stripe, *key) == dir_offset(&entry->dir));
+    });
+    wait_for([=, this] { return read_gauges(_stripe) == *gauges; }, "the retried removal to free the VC");
+    then([=, this] {
+      EXPECT((*reader)->calls == 1);
+      EXPECT(read_failures() == *failure + 1);
+      EXPECT(probe_offset(_stripe, *key) == 0);
       holder->reset();
     });
   }

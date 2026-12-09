@@ -48,9 +48,10 @@ urtest:
       - from: "http://example.com/"
         to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
 
-# The plugin tries 10 writes each time it is shown the cached alternate: on the cached request, set and delete X-Orig,
-# add X-Plugin, and set the URL host and path; on the cached response, set and delete X-Orig, add X-Plugin, and set
-# the status and reason. Every one must be refused, and the cached copy must come back unchanged.
+# The plugin tries 12 writes each time it is shown the cached alternate: on the cached request, set and delete X-Orig,
+# add X-Plugin, set the URL host and path, and create a header in its buffer; on the cached response, set and delete
+# X-Orig, add X-Plugin, set the status and reason, and create a header. Every one must be refused, and the cached copy
+# must come back unchanged.
 sessions:
 - transactions:
   # A miss stores the response. No alternate is selected, so the plugin has not run.
@@ -85,7 +86,7 @@ sessions:
         - [ X-Alt-Writes-Accepted, { value: "0", as: equal } ]
         - [ X-Alt-Writes-Refused, { value: "0", as: equal } ]
 
-  # A hit. The plugin is shown the cached alternate once, and all 10 writes are refused.
+  # A hit. The plugin is shown the cached alternate once, and all 12 writes are refused.
   - all: { headers: { fields: [[ uuid, 2 ]]}}
     client-request:
       method: "GET"
@@ -114,7 +115,7 @@ sessions:
         - [ X-Plugin, { as: absent } ]
         - [ X-Cache, { value: hit-fresh, as: equal } ]
         - [ X-Alt-Writes-Accepted, { value: "0", as: equal } ]
-        - [ X-Alt-Writes-Refused, { value: "10", as: equal } ]
+        - [ X-Alt-Writes-Refused, { value: "12", as: equal } ]
 
   # Another hit sees the same cached copy.
   - all: { headers: { fields: [[ uuid, 3 ]]}}
@@ -145,4 +146,4 @@ sessions:
         - [ X-Plugin, { as: absent } ]
         - [ X-Cache, { value: hit-fresh, as: equal } ]
         - [ X-Alt-Writes-Accepted, { value: "0", as: equal } ]
-        - [ X-Alt-Writes-Refused, { value: "20", as: equal } ]
+        - [ X-Alt-Writes-Refused, { value: "24", as: equal } ]
