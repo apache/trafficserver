@@ -113,7 +113,7 @@ enables customization by values present in the transaction for which the error o
 Template Set Metadata
 ---------------------
 
-Each template set directory must contain a :file:`body_factory.yaml` file for the template set to
+Each template set directory must contain a ``body_factory.yaml`` file for the template set to
 be loaded. This file controls the ``Content-Type``, ``Content-Language``, and character set of the
 HTTP response headers sent with error pages.
 
@@ -159,9 +159,9 @@ is treated as unset. Unknown keys log a warning and are ignored, while an unpars
 that is non-empty without a ``body_factory`` mapping logs a warning and skips loading the template
 set.
 
-For backward compatibility during |TS| 11, directories without :file:`body_factory.yaml` fall back
+For backward compatibility during |TS| 11, directories without ``body_factory.yaml`` fall back
 to the deprecated ``.body_factory_info`` file (with a deprecation warning). If both files are
-present, :file:`body_factory.yaml` takes precedence and ``.body_factory_info`` is ignored. If
+present, ``body_factory.yaml`` takes precedence and ``.body_factory_info`` is ignored. If
 neither metadata file is present, the template set directory is skipped.
 
 The following table lists the hard-coded Traffic Server HTTP messages,

@@ -432,14 +432,14 @@ The following :file:`sni.yaml` changes have been made:
   destination such as ``[::1]:443``, stopped |TS| at startup with an uncaught exception. A destination whose host or
   port is filled in for each connection is now not pre-warmed, and a fixed bracketed IPv6 destination is.
 
-The ``.body_factory_info`` metadata file in template set directories is deprecated in favor of :file:`body_factory.yaml`,
+The ``.body_factory_info`` metadata file in template set directories is deprecated in favor of ``body_factory.yaml``,
 which moves the metadata to a single ``body_factory`` YAML mapping with case-sensitive snake_case keys
 (``content_language``, ``content_charset``, ``content_type``). During |TS| 11, directories without
-:file:`body_factory.yaml` fall back to ``.body_factory_info`` with a deprecation warning, and ``.body_factory_info``
-will be removed in |TS| 12. If both files are present in a directory, :file:`body_factory.yaml` is used and
-``.body_factory_info`` is ignored. Because upgrading installs a comment-only :file:`default/body_factory.yaml`,
+``body_factory.yaml`` fall back to ``.body_factory_info`` with a deprecation warning, and ``.body_factory_info``
+will be removed in |TS| 12. If both files are present in a directory, ``body_factory.yaml`` is used and
+``.body_factory_info`` is ignored. Because upgrading installs a comment-only ``default/body_factory.yaml``,
 operators with a customized ``default/.body_factory_info`` must migrate those custom settings into
-:file:`default/body_factory.yaml` before starting |TS| 11 (or before reloading the upgraded directory).
+``default/body_factory.yaml`` before starting |TS| 11 (or before reloading the upgraded directory).
 See :ref:`body-factory-info`.
 
 Before (``.body_factory_info``):
@@ -449,7 +449,7 @@ Before (``.body_factory_info``):
    Content-Language: ko-KR
    Content-Charset: iso-2022-kr
 
-After (:file:`body_factory.yaml`):
+After (``body_factory.yaml``):
 
 .. code-block:: yaml
 
