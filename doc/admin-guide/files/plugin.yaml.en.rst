@@ -265,8 +265,11 @@ directory too, so a plugin that resolves a relative path from the directory of
 its configuration file finds the same files as at startup. The check gives each
 file a unique name (e.g. ``<config_dir>/.header_rewrite_inline_1.check.Ab12Cd.conf``),
 so it does not change the files that a running |TS| and its plugins use, and
-removes them once plugin loading is done. A plugin that stops the check with a fatal
-error leaves them behind, and the next startup removes them.
+removes them once plugin loading is done. A |TS| that starts while a check runs
+leaves the check's files alone, except on a file system without file locks,
+where a starting |TS| can remove them and the check logs a warning. A plugin
+that stops the check with a fatal error leaves them behind, and the next
+startup removes them.
 
 This works equally well for plugins that read YAML configuration files.
 The block scalar preserves quoting and formatting that some YAML-consuming

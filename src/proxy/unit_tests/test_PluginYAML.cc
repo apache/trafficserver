@@ -29,8 +29,10 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 
@@ -686,4 +688,189 @@ TEST_CASE("parse_plugin_yaml - nonexistent file", "[plugin_yaml]")
 
   REQUIRE_FALSE(result.ok());
   CHECK(std::string(result.errata.front().text()).find("failed to open: No such file or directory") != std::string::npos);
+}
+
+namespace
+{
+/// A temporary config directory for the inline config tests.
+class TempConfigDir
+{
+public:
+  explicit TempConfigDir(const std::string &tag) : _path(TempPath(tag).path()) { std::filesystem::create_directory(_path); }
+
+  ~TempConfigDir()
+  {
+    std::error_code ec;
+    std::filesystem::remove_all(_path, ec);
+  }
+
+  const std::string &
+  path() const
+  {
+    return _path;
+  }
+
+private:
+  std::string _path;
+};
+
+PluginYAMLEntry
+inline_entry(const std::string &text)
+{
+  PluginYAMLEntry entry;
+  entry.path           = "xdebug.so";
+  entry.config_literal = text;
+  return entry;
+}
+
+std::string
+read_file(const std::string &path)
+{
+  std::ifstream f(path);
+  return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+} // namespace
+
+// verify_config does not take the server's process lock, so a traffic_server
+// can start, and sweep the config directory, while a check's plugin has yet
+// to open its inline file. Run in one process, this also fails if the check
+// used fcntl() locks, which never conflict within a process.
+TEST_CASE("inline config - startup cleanup keeps a running check's file", "[plugin_yaml]")
+{
+  TempConfigDir     dir("inline_running_check");
+  InlineConfigFiles check(dir.path(), true);
+
+  auto written = check.write(inline_entry("set-header X-Check 1\n"), 1);
+  REQUIRE(written.ok());
+  CHECK(std::filesystem::path(written.value).filename().string().starts_with(".xdebug_inline_1.check."));
+
+  cleanup_inline_configs(dir.path());
+
+  REQUIRE(std::filesystem::exists(written.value));
+  CHECK(read_file(written.value) == "set-header X-Check 1\n");
+  // Readable by a traffic_server running as another user, like startup's.
+  struct stat st;
+  REQUIRE(stat(written.value.c_str(), &st) == 0);
+  CHECK((st.st_mode & 0777) == 0644);
+}
+
+// A starting traffic_server is a separate process: run cleanup in a child so
+// the test does not rely on how locks behave within one process.
+TEST_CASE("inline config - cleanup in another process keeps a running check's file", "[plugin_yaml]")
+{
+  TempConfigDir     dir("inline_running_check_fork");
+  InlineConfigFiles check(dir.path(), true);
+
+  auto written = check.write(inline_entry("x\n"), 1);
+  REQUIRE(written.ok());
+  // The check's plugin opens and closes its file, which would release an
+  // fcntl() lock the check held.
+  REQUIRE(read_file(written.value) == "x\n");
+
+  pid_t pid = fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0) {
+    cleanup_inline_configs(dir.path());
+    std::error_code ec;
+    _exit(std::filesystem::exists(written.value, ec) ? 0 : 1);
+  }
+  int status = 0;
+  REQUIRE(waitpid(pid, &status, 0) == pid);
+  REQUIRE(WIFEXITED(status));
+  CHECK(WEXITSTATUS(status) == 0);
+  CHECK(std::filesystem::exists(written.value));
+}
+
+TEST_CASE("inline config - startup cleanup removes leftover files", "[plugin_yaml]")
+{
+  TempConfigDir dir("inline_leftovers");
+  auto          make = [&dir](const std::string &name) {
+    std::string path = dir.path() + "/" + name;
+    std::ofstream(path) << "x\n";
+    return path;
+  };
+  // A check that a plugin ended with Fatal() leaves its file unlocked.
+  auto ended_check = make(".xdebug_inline_1.check.Ab12Cd.conf");
+  auto startup     = make(".xdebug_inline_2.conf");
+  auto other       = make("records.yaml");
+  // Names that only look like inline files stay.
+  auto no_dot   = make("hdr_inline_rules.conf");
+  auto not_conf = make(".xdebug_inline_1.conf.bak");
+  // A link, which no check makes, is removed and its target stays.
+  auto target = make("target.txt");
+  auto link   = dir.path() + "/.xdebug_inline_4.check.Ij56Kl.conf";
+  std::filesystem::create_symlink(target, link);
+  // One sweep keeps a running check's file and still removes the others.
+  InlineConfigFiles check(dir.path(), true);
+  auto              running = check.write(inline_entry("x\n"), 5);
+  REQUIRE(running.ok());
+
+  cleanup_inline_configs(dir.path());
+
+  CHECK_FALSE(std::filesystem::exists(ended_check));
+  CHECK_FALSE(std::filesystem::exists(startup));
+  CHECK_FALSE(std::filesystem::exists(std::filesystem::symlink_status(link)));
+  CHECK(std::filesystem::exists(target));
+  CHECK(std::filesystem::exists(other));
+  CHECK(std::filesystem::exists(no_dot));
+  CHECK(std::filesystem::exists(not_conf));
+  CHECK(std::filesystem::exists(running.value));
+}
+
+// A file this traffic_server cannot read may be another user's check that has
+// yet to make its file readable.
+TEST_CASE("inline config - startup cleanup keeps a check file it cannot read", "[plugin_yaml]")
+{
+  TempConfigDir dir("inline_unreadable");
+  std::string   path = dir.path() + "/.xdebug_inline_1.check.Ef34Gh.conf";
+  std::ofstream(path) << "x\n";
+  REQUIRE(chmod(path.c_str(), 0) == 0);
+  if (access(path.c_str(), R_OK) == 0) {
+    SKIP("this user can read a file with mode 0");
+  }
+
+  cleanup_inline_configs(dir.path());
+
+  CHECK(std::filesystem::exists(path));
+}
+
+TEST_CASE("inline config - a write to a missing directory is an error", "[plugin_yaml]")
+{
+  TempConfigDir dir("inline_missing_dir");
+  auto          missing = dir.path() + "/missing";
+  for (bool is_check : {false, true}) {
+    InlineConfigFiles files(missing, is_check);
+    auto              written = files.write(inline_entry("x\n"), 1);
+    CHECK_FALSE(written.ok());
+  }
+}
+
+TEST_CASE("inline config - a check removes its files when it is done", "[plugin_yaml]")
+{
+  TempConfigDir dir("inline_check_done");
+  std::string   path;
+  {
+    InlineConfigFiles check(dir.path(), true);
+    auto              written = check.write(inline_entry("x\n"), 1);
+    REQUIRE(written.ok());
+    path = written.value;
+    REQUIRE(std::filesystem::exists(path));
+  }
+  CHECK_FALSE(std::filesystem::exists(path));
+}
+
+TEST_CASE("inline config - startup writes and replaces its own file", "[plugin_yaml]")
+{
+  TempConfigDir dir("inline_startup");
+  std::string   path;
+  {
+    InlineConfigFiles startup(dir.path(), false);
+    auto              written = startup.write(inline_entry("a longer first text\n"), 3);
+    REQUIRE(written.ok());
+    path = written.value;
+    CHECK(path == dir.path() + "/.xdebug_inline_3.conf");
+    REQUIRE(startup.write(inline_entry("second\n"), 3).ok());
+  }
+  // Startup's files stay for the running plugins.
+  CHECK(read_file(path) == "second\n");
 }

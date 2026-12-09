@@ -22,6 +22,8 @@
  */
 
 #include <cstdio>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <algorithm>
 #include <filesystem>
 #include <optional>
@@ -724,39 +726,44 @@ parse_plugin_yaml(const char *yaml_path)
 
 namespace
 {
-/// Writes inline config files to the config directory. A plugin that resolves
-/// a relative path from the directory of its config file, such as
-/// header_rewrite's set-body-from-file, then finds the same files at startup
-/// and in a config check. Startup names each file .<stem>_inline_<n>.conf. A
-/// check gives each one a unique name and removes it with this object, so it
-/// does not replace the files a running traffic_server's plugins were started
-/// with: a plugin that rereads its file on a configuration reload would
-/// otherwise pick up text that was only meant to be checked. A check that a plugin ends
-/// with Fatal() leaves its files behind, and the next startup removes them.
-class InlineConfigFiles
+/// True if flock() failed with @a err because the file system has no locks,
+/// such as an NFS mount without a lock daemon.
+bool
+flock_unsupported(int err)
 {
-public:
-  explicit InlineConfigFiles(bool is_check) : _is_check(is_check) {}
-  InlineConfigFiles(const InlineConfigFiles &)            = delete;
-  InlineConfigFiles &operator=(const InlineConfigFiles &) = delete;
+#if defined(ENOTSUP) && ENOTSUP != EOPNOTSUPP
+  if (err == ENOTSUP) {
+    return true;
+  }
+#endif
+  return err == ENOLCK || err == EOPNOTSUPP || err == EINVAL;
+}
 
-  ~InlineConfigFiles()
-  {
-    for (const auto &path : _check_files) {
-      if (unlink(path.c_str()) != 0 && errno != ENOENT) {
-        Warning("%s: failed to remove the inline config file %s: %s", ts::filename::PLUGIN_YAML, path.c_str(), strerror(errno));
-      }
+/// True if @a path names the file open on @a fd.
+bool
+names_open_file(int fd, const char *path)
+{
+  struct stat held, named;
+  return fstat(fd, &held) == 0 && lstat(path, &named) == 0 && held.st_dev == named.st_dev && held.st_ino == named.st_ino;
+}
+} // namespace
+
+InlineConfigFiles::InlineConfigFiles(std::string config_dir, bool is_check)
+  : _config_dir(std::move(config_dir)), _is_check(is_check)
+{
+}
+
+InlineConfigFiles::~InlineConfigFiles()
+{
+  // Unlink before the lock is released: while this check holds it, startup
+  // cleanup leaves the file alone, so the name is still this check's file. Each
+  // file's descriptor, and with it the lock, closes after this loop.
+  for (const auto &file : _check_files) {
+    if (unlink(file.path.c_str()) != 0 && errno != ENOENT) {
+      Warning("%s: failed to remove the inline config file %s: %s", ts::filename::PLUGIN_YAML, file.path.c_str(), strerror(errno));
     }
   }
-
-  /// Write @a entry's inline config. Returns the file's path, or the reason it
-  /// could not be written.
-  config::ConfigResult<std::string> write(const PluginYAMLEntry &entry, int index);
-
-private:
-  bool                     _is_check;    ///< True for a config check, which writes files of its own.
-  std::vector<std::string> _check_files; ///< The files a config check made, removed with this object.
-};
+}
 
 config::ConfigResult<std::string>
 InlineConfigFiles::write(const PluginYAMLEntry &entry, int index)
@@ -772,29 +779,73 @@ InlineConfigFiles::write(const PluginYAMLEntry &entry, int index)
   }
 
   constexpr std::string_view suffix{".conf"};
-  std::string                path{RecConfigReadConfigDir()};
-  path.append("/.").append(stem).append("_inline_").append(std::to_string(index));
-  // The check's name still matches what startup removes, for the files a
-  // plugin's Fatal() leaves behind.
-  path.append(_is_check ? ".check.XXXXXX" : "").append(suffix);
+  std::string                base{_config_dir};
+  base.append("/.").append(stem).append("_inline_").append(std::to_string(index));
 
-  int fd;
+  std::string   path;
+  ats_scoped_fd fd;
   if (_is_check) {
-    fd = mkstemps(path.data(), suffix.size());
-    if (fd >= 0) {
-      _check_files.push_back(path);
+    // cleanup_inline_configs() matches the .check. name too, so the next
+    // startup removes the files a plugin's Fatal() leaves behind. A starting
+    // traffic_server can remove the new file before this check locks it; the
+    // name then no longer leads to the locked file, and the check makes
+    // another.
+    constexpr int attempts = 5;
+    for (int i = 0; !fd.isValid() && i < attempts; ++i) {
+      path = base;
+      path.append(".check.XXXXXX").append(suffix);
+      ats_scoped_fd candidate{mkostemps(path.data(), suffix.size(), O_CLOEXEC)};
+      if (!candidate.isValid()) {
+        result.errata.note("failed to create the inline config file {}.check.XXXXXX{} for {}: {}", base, suffix, entry.path,
+                           strerror(errno));
+        return result;
+      }
+      // Readable by a traffic_server running as another user, which must open
+      // a check's file to take its lock before it removes it.
+      if (fchmod(candidate.get(), 0644) != 0) {
+        int err = errno;
+        unlink(path.c_str());
+        result.errata.note("failed to create the inline config file {} for {}: {}", path, entry.path, strerror(err));
+        return result;
+      }
+      int rc;
+      while ((rc = flock(candidate.get(), LOCK_EX)) != 0 && errno == EINTR) {}
+      if (rc != 0 && flock_unsupported(errno)) {
+        Warning("%s: %s cannot be locked, so a traffic_server that starts during this check can remove it: %s",
+                ts::filename::PLUGIN_YAML, path.c_str(), strerror(errno));
+        rc = 0;
+      }
+      if (rc != 0) {
+        int err = errno;
+        unlink(path.c_str());
+        result.errata.note("failed to lock the inline config file {} for {}: {}", path, entry.path, strerror(err));
+        return result;
+      }
+      if (names_open_file(candidate.get(), path.c_str())) {
+        fd = candidate.release();
+      }
+    }
+    if (!fd.isValid()) {
+      result.errata.note("failed to create the inline config file {}.check.XXXXXX{} for {}: another process removed each of the {} "
+                         "files made for it",
+                         base, suffix, entry.path, attempts);
+      return result;
     }
   } else {
-    fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  }
-  if (fd < 0) {
-    result.errata.note("failed to create the inline config file {} for {}: {}", path, entry.path, strerror(errno));
-    return result;
+    path = base;
+    path.append(suffix);
+    fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (!fd.isValid()) {
+      result.errata.note("failed to create the inline config file {} for {}: {}", path, entry.path, strerror(errno));
+      return result;
+    }
   }
 
-  auto n   = ::write(fd, entry.config_literal.data(), entry.config_literal.size());
+  auto n   = ::write(fd.get(), entry.config_literal.data(), entry.config_literal.size());
   int  err = errno;
-  close(fd);
+  if (_is_check) {
+    _check_files.push_back({path, std::move(fd)});
+  }
 
   if (n < 0) {
     result.errata.note("failed to write the inline config file {} for {}: {}", path, entry.path, strerror(err));
@@ -808,7 +859,6 @@ InlineConfigFiles::write(const PluginYAMLEntry &entry, int index)
   result.value = std::move(path);
   return result;
 }
-} // namespace
 
 /// Build the argv for a single plugin: [path, inline_config_path?, params...],
 /// writing the inline config file, if any, with @a inline_files. The caller
@@ -854,24 +904,76 @@ log_plugin_load_summary(int loaded, int disabled)
   }
 }
 
-static void
-cleanup_inline_configs()
+namespace
 {
-  std::string     config_dir = RecConfigReadConfigDir();
+/// Remove a config check's inline file unless a running check holds its lock
+/// or this process cannot open it.
+void
+remove_unlocked_check_file(const std::filesystem::path &path)
+{
+  // O_NONBLOCK keeps a FIFO put in place of the file from blocking startup.
+  ats_scoped_fd fd{open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)};
+  if (!fd.isValid()) {
+    int err = errno;
+    // A check never makes a link, so a link to a regular file with a check's
+    // name is removed; FreeBSD reports one as EMLINK. A file this
+    // traffic_server cannot read may be another user's check that has yet to
+    // set its mode, so it stays.
+    if (err == ELOOP || err == EMLINK) {
+      std::error_code ec;
+      if (!std::filesystem::remove(path, ec) && ec) {
+        Warning("%s: failed to remove the inline config file %s: %s", ts::filename::PLUGIN_YAML, path.c_str(),
+                ec.message().c_str());
+      }
+    } else if (err != ENOENT) {
+      Warning("%s: left the inline config file %s: %s", ts::filename::PLUGIN_YAML, path.c_str(), strerror(err));
+    }
+    return;
+  }
+  // A shared lock conflicts with a running check's exclusive one, and needs
+  // only read access where the kernel emulates flock() with fcntl() locks.
+  if (flock(fd.get(), LOCK_SH | LOCK_NB) != 0) {
+    if (errno == EWOULDBLOCK) {
+      return;
+    }
+    if (!flock_unsupported(errno)) {
+      Warning("%s: left the inline config file %s: %s", ts::filename::PLUGIN_YAML, path.c_str(), strerror(errno));
+      return;
+    }
+  }
+  // Only unlink the name if it still leads to the file that was locked.
+  if (names_open_file(fd.get(), path.c_str()) && unlink(path.c_str()) != 0 && errno != ENOENT) {
+    Warning("%s: failed to remove the inline config file %s: %s", ts::filename::PLUGIN_YAML, path.c_str(), strerror(errno));
+  }
+}
+} // namespace
+
+void
+cleanup_inline_configs(const std::string &config_dir)
+{
   std::error_code ec;
 
   try {
     for (const auto &entry : std::filesystem::directory_iterator(config_dir, ec)) {
-      if (!entry.is_regular_file()) {
+      if (std::error_code type_ec; !entry.is_regular_file(type_ec)) {
         continue;
       }
       auto name = entry.path().filename().string();
       if (name.front() == '.' && name.find("_inline_") != std::string::npos && name.ends_with(".conf")) {
-        std::filesystem::remove(entry.path(), ec);
+        if (name.find(".check.") != std::string::npos) {
+          remove_unlocked_check_file(entry.path());
+        } else if (std::error_code rm_ec; !std::filesystem::remove(entry.path(), rm_ec) && rm_ec) {
+          Warning("%s: failed to remove the inline config file %s: %s", ts::filename::PLUGIN_YAML, entry.path().c_str(),
+                  rm_ec.message().c_str());
+        }
       }
     }
   } catch (const std::exception &e) {
     Error("%s: error cleaning up inline config files: %s", ts::filename::PLUGIN_YAML, e.what());
+  }
+  if (ec) {
+    Warning("%s: failed to read %s to remove inline config files: %s", ts::filename::PLUGIN_YAML, config_dir.c_str(),
+            ec.message().c_str());
   }
 }
 
@@ -883,7 +985,7 @@ plugin_yaml_init(bool validateOnly)
   ats_scoped_str yaml_path;
 
   if (!validateOnly) {
-    cleanup_inline_configs();
+    cleanup_inline_configs(RecConfigReadConfigDir());
   }
 
   // A plugin.yaml that cannot be loaded as written stops startup, rather than
@@ -920,7 +1022,7 @@ plugin_yaml_init(bool validateOnly)
   s_plugin_load_summary.source = ts::filename::PLUGIN_YAML;
   s_plugin_load_summary.entries.clear();
 
-  InlineConfigFiles inline_files(validateOnly);
+  InlineConfigFiles inline_files(RecConfigReadConfigDir(), validateOnly);
 
   bool retVal   = true;
   int  index    = 0;
