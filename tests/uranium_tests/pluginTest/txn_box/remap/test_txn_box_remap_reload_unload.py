@@ -15,14 +15,16 @@
 #  limitations under the License.
 """Verify a remap reload unloads the txn_box copy it replaces.
 
-With dynamic plugin reload, each remap reload loads a fresh copy of the
-plugin and closes the old one once the old remap table is released. Per
-thread state with a destructor, registered by a thread that matched a
-regular expression, would keep the old copy mapped for the life of that
-event thread.
+With dynamic plugin reload, a remap reload loads a fresh copy of a plugin
+whose file changed and closes the old copy once nothing references it,
+normally when the old remap table is released. On glibc, per thread state
+with a destructor, registered by a thread that matched a regular
+expression, would keep the old copy mapped for the life of that event
+thread.
 """
 
 from pathlib import Path
+import shutil
 import sys
 import time
 
@@ -59,19 +61,15 @@ def configure_origin(services: ServiceFactory) -> OriginServer:
     return origin
 
 
-def remap_lines(ats: ATS, origin: OriginServer, generation: int) -> list[str]:
-    """Render the remap rule, with a comment that makes each generation's file differ.
+def remap_line(ats: ATS, origin: OriginServer) -> str:
+    """Render the remap rule that runs txn_box.
 
     :param ats: Traffic Server whose configuration directory holds the txn_box file.
     :param origin: Origin the remap rule forwards to.
-    :param generation: Reload generation written into the comment.
     """
 
     config = ats.config_directory / "reload.txnbox.yaml"
-    return [
-        f"# generation {generation}",
-        f"map http://base.ex/ http://127.0.0.1:{origin.port}/ @plugin=txn_box.so @pparam=--key=txn_box @pparam={config}",
-    ]
+    return f"map http://base.ex/ http://127.0.0.1:{origin.port}/ @plugin=txn_box.so @pparam=--key=txn_box @pparam={config}"
 
 
 def configure_ats(ats_factory: ATSFactory, origin: OriginServer) -> ATS:
@@ -92,7 +90,7 @@ def configure_ats(ats_factory: ATSFactory, origin: OriginServer) -> ATS:
         }
     )
     ats.write_config_file("reload.txnbox.yaml", TXN_BOX_CONFIG)
-    ats.remap_config.add_lines(remap_lines(ats, origin, 0))
+    ats.remap_config.add_lines([remap_line(ats, origin)])
     return ats
 
 
@@ -112,40 +110,47 @@ def request(ats: ATS, curl: Curl) -> None:
 
 
 def mapped_copies(ats: ATS) -> set[str]:
-    """Return the runtime copies of txn_box.so mapped into Traffic Server.
+    """Return the runtime copies of txn_box.so mapped into Traffic Server, including copies whose file was removed.
 
     :param ats: Traffic Server whose address space is read.
     """
 
-    pid = int((ats.runtime_directory / "server.lock").read_text().split()[0])
-    runtime = str(ats.runtime_directory)
+    runtime = Path(ats.replace_placeholders("{RUNTIME_DIR}"))
+    pid = int((runtime / "server.lock").read_text().split()[0])
     copies = set()
     for line in Path(f"/proc/{pid}/maps").read_text().splitlines():
         fields = line.split(maxsplit=5)
-        if len(fields) == 6 and fields[5].startswith(runtime) and fields[5].endswith("txn_box.so"):
-            copies.add(fields[5])
+        if len(fields) < 6:
+            continue
+        # The factory removes a copy's file when it closes it, so a copy that stays mapped is listed as deleted.
+        path = fields[5].removesuffix(" (deleted)")
+        if path.startswith(str(runtime)) and path.endswith("txn_box.so"):
+            copies.add(path)
     return copies
 
 
-def reload(ats: ATS, token: str) -> None:
-    """Schedule a configuration reload and wait for it to succeed.
+def replace_plugin_file(ats: ATS) -> None:
+    """Give txn_box.so a new file in the run root, as deploying a new build would.
 
-    :param ats: Traffic Server to reload.
-    :param token: Token naming this reload.
+    :param ats: Traffic Server whose plugin directory links to the installed txn_box.so.
     """
 
-    result = ats.traffic_ctl("config", "reload", "--token", token)
-    assert result.returncode == 0, result.output
-    deadline = time.monotonic() + 15
-    latest = ""
-    while time.monotonic() < deadline:
-        latest = ats.traffic_ctl("config", "status", "--token", token).output.lower()
-        if "success" in latest:
-            return
-        if "failed" in latest:
-            break
-        time.sleep(0.1)
-    raise AssertionError(f"Reload {token!r} did not succeed:\n{latest}")
+    plugin = Path(ats.environment["PROXY_CONFIG_PLUGIN_PLUGIN_DIR"]) / "txn_box.so"
+    installed = plugin.resolve()
+    plugin.unlink()
+    shutil.copy(installed, plugin)
+
+
+def unloaded(ats: ATS) -> bool:
+    """Return whether Traffic Server logged closing a txn_box copy.
+
+    :param ats: Traffic Server whose logs are read.
+    """
+
+    return any(
+        log.is_file() and "unloading plugin DSO 'txn_box.so'" in log.read_text(errors="replace")
+        for log in (ats.diags_log, ats.traffic_out)
+    )
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/<pid>/maps")
@@ -167,14 +172,17 @@ def test_txn_box_remap_reload_unload(ats_factory: ATSFactory, services: ServiceF
     before = mapped_copies(ats)
     assert len(before) == 1, before
 
-    (ats.config_directory / "remap.config").write_text("\n".join(remap_lines(ats, origin, 1)) + "\n")
-    reload(ats, "remap-generation-1")
+    replace_plugin_file(ats)
+    ats.remap_config.path.write_text(remap_line(ats, origin) + "\n")
+    result = ats.traffic_ctl("config", "reload", "-m", "-t", "remap-new-plugin", "-T", "15s")
+    assert result.returncode == 0, result.output
     for _ in range(REQUEST_COUNT):
         request(ats, curl)
 
     deadline = time.monotonic() + 30
     after = mapped_copies(ats)
-    while after & before and time.monotonic() < deadline:
+    while (after & before or not unloaded(ats)) and time.monotonic() < deadline:
         time.sleep(0.5)
         after = mapped_copies(ats)
-    assert len(after) == 1 and not after & before, f"before reload: {before}, after reload: {after}"
+    assert unloaded(ats), f"the old txn_box copy was never closed; mapped: {after}"
+    assert len(after) == 1 and not after & before, f"closed, but still mapped. Before reload: {before}, after reload: {after}"
