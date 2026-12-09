@@ -41,6 +41,27 @@ interpreter_uses_heap()
   }();
   return heap_p;
 }
+
+/// Largest JIT stack a match may grow into once it has exhausted the default one.
+constexpr size_t JIT_STACK_MAX = 1024 * 1024;
+
+/// Match on a JIT stack of up to @c JIT_STACK_MAX, made for this match and freed after it.
+/// @return The match result, or @c PCRE2_ERROR_JIT_STACKLIMIT if the stack could not be made.
+int
+match_on_large_jit_stack(pcre2_code const *code, PCRE2_SPTR subject, size_t size, pcre2_match_data *match)
+{
+  int  result  = PCRE2_ERROR_JIT_STACKLIMIT;
+  auto context = pcre2_match_context_create(nullptr);
+  if (context != nullptr) {
+    if (auto stack = pcre2_jit_stack_create(32 * 1024, JIT_STACK_MAX, nullptr); stack != nullptr) {
+      pcre2_jit_stack_assign(context, nullptr, stack);
+      result = pcre2_match(code, subject, size, 0, 0, match, context);
+      pcre2_jit_stack_free(stack);
+    }
+    pcre2_match_context_free(context);
+  }
+  return result;
+}
 } // namespace
 
 Rv<Rxp>
@@ -70,10 +91,14 @@ int
 Rxp::operator()(swoc::TextView text, pcre2_match_data *match) const
 {
   auto subject = reinterpret_cast<PCRE2_SPTR>(text.data());
-  // No match context, so the JIT uses PCRE2's default 32 KiB stack on the thread stack. A per thread
-  // JIT stack would need a thread local with a destructor, which keeps this plugin loaded after a
-  // remap reload replaces it, until every thread that matched has exited.
+  // No match context, so the JIT uses PCRE2's default 32 KiB stack on the thread stack. A JIT stack
+  // kept per thread would sit in a thread_local with a destructor, which on glibc keeps this copy of
+  // the plugin mapped while any thread that matched is alive, so a remap reload that loads a new
+  // txn_box.so could not unmap the old one.
   auto result = pcre2_match(_rxp.get(), subject, text.size(), 0, 0, match, nullptr);
+  if (result == PCRE2_ERROR_JIT_STACKLIMIT) {
+    result = match_on_large_jit_stack(_rxp.get(), subject, text.size(), match);
+  }
   if (result == PCRE2_ERROR_JIT_STACKLIMIT && interpreter_uses_heap()) {
     // Retry with the interpreter, which keeps its backtracking frames on the heap instead.
     result = pcre2_match(_rxp.get(), subject, text.size(), 0, PCRE2_NO_JIT, match, nullptr);
