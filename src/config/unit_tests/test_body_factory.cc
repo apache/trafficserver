@@ -24,7 +24,6 @@
 #include "config/body_factory.h"
 
 #include "config_test_temp_file.h"
-#include "tsutil/ts_diag_levels.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -73,6 +72,11 @@ TEST_CASE("BodyFactoryParser parses full YAML mapping", "[body_factory][parser][
   CHECK(result.value.content_language.value() == "ko-KR");
   CHECK(result.value.content_charset.value() == "iso-2022-kr");
   CHECK(result.value.content_type.value() == "text/plain; charset=iso-2022-kr");
+
+  auto tab_result = parse_file_content("body_factory:\n  content_type: \"text/html;\\tcharset=utf-8\"\n", "tab.yaml");
+  REQUIRE(tab_result.ok());
+  REQUIRE(tab_result.value.content_type.has_value());
+  CHECK(tab_result.value.content_type.value() == "text/html;\tcharset=utf-8");
 }
 
 TEST_CASE("BodyFactoryParser handles empty inputs and unset keys", "[body_factory][parser][defaults]")
@@ -121,20 +125,14 @@ TEST_CASE("BodyFactoryParser handles empty inputs and unset keys", "[body_factor
 
 TEST_CASE("BodyFactoryParser warns on unknown and wrong-case keys", "[body_factory][parser][warning]")
 {
-  auto const saved_failure       = swoc::Errata::FAILURE_SEVERITY;
-  swoc::Errata::FAILURE_SEVERITY = swoc::Errata::Severity{static_cast<swoc::Errata::severity_type>(DL_Warning)};
-
   static constexpr char YAML[] = R"(body_factory:
   Content-Language: fr
   content_langauge: en-GB
   content_charset: utf-8
 )";
 
-  auto       result              = parse_file_content(YAML, "warn_bf.yaml");
-  bool const ok                  = result.ok();
-  swoc::Errata::FAILURE_SEVERITY = saved_failure;
-
-  CHECK(ok);
+  auto result = parse_file_content(YAML, "warn_bf.yaml");
+  REQUIRE(result.ok());
   CHECK_FALSE(result.value.content_language.has_value());
   REQUIRE(result.value.content_charset.has_value());
   CHECK(result.value.content_charset.value() == "utf-8");
@@ -239,6 +237,12 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
     auto spaces_only = parse_file_content("body_factory:\n  content_type: \"   \"\n", "spaces.yaml");
     CHECK_FALSE(spaces_only.ok());
     CHECK(collect_errata(spaces_only.errata).find("spaces.yaml") != std::string::npos);
+
+    for (char const *ws_val : {"\"\\ttext/plain\"", "\"text/plain\\t\"", "\" text/plain\""}) {
+      auto edge_ws = parse_file_content(std::string("body_factory:\n  content_type: ") + ws_val + "\n", "edge_ws.yaml");
+      CHECK_FALSE(edge_ws.ok());
+      CHECK(collect_errata(edge_ws.errata).find("edge_ws.yaml") != std::string::npos);
+    }
   }
 
   SECTION("Duplicate recognized keys are rejected")

@@ -1097,7 +1097,7 @@ HttpBodySet::init(char *set, char *dir, bool *used_legacy)
     Dbg(dbg_ctl_body_factory, "    found '%s'", yaml_path);
     config::BodyFactoryParser parser;
     auto                      result    = parser.parse(yaml_path);
-    bool const                has_error = result.errata.has_severity() && result.errata.severity() >= ERRATA_WARN;
+    bool const                has_error = !result.ok();
     for (auto const &note : result.errata) {
       Warning("%.*s", static_cast<int>(note.text().size()), note.text().data());
     }

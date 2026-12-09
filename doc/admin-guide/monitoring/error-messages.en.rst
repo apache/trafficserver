@@ -113,9 +113,9 @@ enables customization by values present in the transaction for which the error o
 Template Set Metadata
 ---------------------
 
-Each template set directory must contain a ``body_factory.yaml`` file for the template set to
-be loaded. This file controls the ``Content-Type``, ``Content-Language``, and character set of the
-HTTP response headers sent with error pages.
+Each template set directory uses ``body_factory.yaml`` for metadata. In |TS| 11, a directory
+containing only ``.body_factory_info`` also loads. This file controls the ``Content-Type``,
+``Content-Language``, and character set of the HTTP response headers sent with error pages.
 
 The configuration uses a single ``body_factory`` mapping with case-sensitive keys:
 

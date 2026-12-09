@@ -88,12 +88,13 @@ public:
 bool
 is_valid_header_value(std::string_view value)
 {
-  if (value.empty() || value.front() == ' ' || value.back() == ' ') {
+  auto const is_ows = [](unsigned char c) { return c == ' ' || c == '\t'; };
+  if (value.empty() || is_ows(value.front()) || is_ows(value.back())) {
     return false;
   }
   for (unsigned char const c : value) {
-    // Reject NUL, CR, LF, HTAB, and other ASCII control characters (including DEL).
-    if (c < 0x20 || c == 0x7f) {
+    // Reject NUL, CR, LF, and other ASCII control characters (including DEL), while allowing internal HTAB.
+    if ((c < 0x20 && c != '\t') || c == 0x7f) {
       return false;
     }
   }
@@ -162,7 +163,7 @@ BodyFactoryParser::parse_yaml(std::string_view content, std::string_view filenam
         return {std::move(result), std::move(errata)};
       }
       if (std::string const key = top.first.as<std::string>(); key != KEY_BODY_FACTORY) {
-        errata.note(ERRATA_NOTE, "Ignoring unknown key '{}' in \"{}\"", key, fname);
+        errata.note(ERRATA_DIAG, "Ignoring unknown key '{}' in \"{}\"", key, fname);
       } else if (seen_bf) {
         errata.note(ERRATA_ERROR, "Duplicate '{}' key in \"{}\"", KEY_BODY_FACTORY, fname);
         return {std::move(result), std::move(errata)};
@@ -208,7 +209,7 @@ BodyFactoryParser::parse_yaml(std::string_view content, std::string_view filenam
         target = &result.content_type;
         seen   = &seen_type;
       } else {
-        errata.note(ERRATA_NOTE, "Ignoring unknown body_factory key '{}' in \"{}\"", key, fname);
+        errata.note(ERRATA_DIAG, "Ignoring unknown body_factory key '{}' in \"{}\"", key, fname);
         continue;
       }
 

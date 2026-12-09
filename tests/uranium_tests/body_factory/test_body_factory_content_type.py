@@ -105,7 +105,7 @@ def test_body_factory_yaml_fallback_and_diagnostics(ats_factory: ATSFactory, ser
         ats_factory,
         "ts-sets",
         unused_port,
-        "body_factory:\n  content_language: en\n  content_charset: utf-8\n",
+        "body_factory:\n  content_language: en\n  content_type: text/x-fallback-default\n",
     )
     ats.records.update({"proxy.config.body_factory.enable_customizations": 2})
 
@@ -158,7 +158,7 @@ def test_body_factory_yaml_fallback_and_diagnostics(ats_factory: ATSFactory, ser
 
     for skipped in ("bad", "ymldir"):
         skipped_headers = fetch_unmapped_headers(ats, _curl=curl, accept_language=skipped)
-        assert re.search(r"(?im)^Content-Type:\s*text/html\s*;\s*charset=utf-8\s*$", skipped_headers)
+        assert re.search(r"(?im)^Content-Type:\s*text/x-fallback-default\s*$", skipped_headers)
         assert f"text/legacy-{skipped}" not in skipped_headers
 
     diags = wait_for_file_lines(ats.diags_log, r"body_factory", 5)
