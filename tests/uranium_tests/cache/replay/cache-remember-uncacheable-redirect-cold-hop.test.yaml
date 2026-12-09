@@ -57,31 +57,31 @@ urtest:
       - from: "http://oof.com/"
         to: "http://oof.backend.com:{SERVER_HTTP_PORT}/"
 
-    # The second and third requests' first legs skip the write lock; their
-    # third legs find a lock already held. Only the first two requests teach
-    # the memo anything, and the fourth hits what the third stored.
+    # Only the third request's first leg skips the write lock; its third leg
+    # finds a lock already held. The second request remembers /c/start and
+    # /c/target, and the fourth hits what the third stored.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.hits
-        value: 2
+        value: 1
       - metric: proxy.process.http.cache.remember_uncacheable.admits
         value: 2
       - metric: proxy.process.http.cache_hit_fresh
         value: 1
-    # The second and third requests each save the start URL's key on their
-    # first leg, and their cold second legs take their locks under it.
+    # Only the third request's first leg saves a late write key, the start
+    # URL's, and its second leg takes its lock under it.
     file_checks:
       - path: "{LOG_DIR}/traffic.out"
         contains: 'saved the late write URL \S+/c/start(\s|$)'
         matches:
           - expression: 'saved the late write URL \S+/c/start(\s|$)'
-            min: 2
-            max: 2
+            min: 1
+            max: 1
           - expression: "saved the late write URL"
-            min: 2
-            max: 2
-          - expression: 'cold redirect leg locks under the saved write URL \S+/c/start(\s|$)'
-            min: 2
-            max: 2
+            min: 1
+            max: 1
+          - expression: 'redirect leg locks under the saved write URL \S+/c/start(\s|$)'
+            min: 1
+            max: 1
           - expression: 'writing to cache with URL \S+/c/mid(\s|$)'
             min: 0
             max: 0
