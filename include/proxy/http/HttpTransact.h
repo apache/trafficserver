@@ -721,14 +721,16 @@ public:
     /// The URL a deferred miss takes its late write lock under: the one its lock would have used had
     /// the miss not deferred. Saved where that lock would have been issued, as the request
     /// goes to the origin and so after any origin DNS hook but before a held-back cache lookup
-    /// complete hook (see save_uncacheable_memo_write_key()), and kept until a redirect starts a new
-    /// leg; only the lock taken under uncacheable_memo_late_lock uses it.
+    /// complete hook (see save_uncacheable_memo_write_key()), and kept for the rest of the
+    /// transaction, so a redirect leg writes under the key the first deferring leg saved, as it
+    /// would with the lock that leg would have held; only the lock taken under
+    /// uncacheable_memo_late_lock uses it.
     URL uncacheable_memo_write_url;
 
     /// The cache key hash of uncacheable_memo_write_url, computed when it is saved. The hash also
     /// depends on the transaction's ignore_query and generation settings, which a plugin may change
     /// before the response arrives, so a late write lock uses this hash rather than one computed
-    /// then. Saved and cleared with uncacheable_memo_write_url.
+    /// then. Saved with uncacheable_memo_write_url.
     std::optional<CryptoHash> uncacheable_memo_write_hash;
 
     /// Set when this leg's deferred miss issues its late write lock, and cleared by

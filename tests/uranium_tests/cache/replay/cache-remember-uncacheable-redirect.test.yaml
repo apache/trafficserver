@@ -19,9 +19,10 @@
 # the target's key. Either way the redirected answer counts for both URLs. The
 # first two requests get no-store from the target, which remembers both URLs;
 # the 302 itself is not an answer and is not counted. The third skips the write
-# lock on both legs, gets a cacheable answer, stores it under /memo/target and
-# forgets both URLs. The fourth takes the write lock for /memo/start again and
-# is served /memo/target from the cache.
+# lock on both legs, gets a cacheable answer and forgets both URLs. Its
+# redirect leg's late write goes under the key its first leg saved, as it
+# would with the lock that leg would have held, so the fourth request hits on
+# its first leg and never reaches the origin.
 
 meta:
   version: "1.0"
@@ -57,7 +58,7 @@ urtest:
         to: "http://oof.backend.com:{SERVER_HTTP_PORT}/"
 
     # Only the third request's two legs skip the write lock. The second request
-    # remembers both URLs, and the fourth is served /memo/target from the cache.
+    # remembers both URLs, and the fourth hits what the third stored.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.hits
         value: 2
@@ -65,6 +66,18 @@ urtest:
         value: 2
       - metric: proxy.process.http.cache_hit_fresh
         value: 1
+    # Only the third request's first leg saves a late write key, the start
+    # URL's; its redirect leg keeps it. The save check comes first: it waits
+    # for its line, so a check after it reads a log that has the run's debug
+    # output in it.
+    file_checks:
+      - &saved_once
+        path: "{LOG_DIR}/traffic.out"
+        contains: 'saved the late write URL \S+/memo/start(\s|$)'
+        matches:
+          - expression: "saved the late write URL"
+            min: 1
+            max: 1
 
   # With a cache open write fail action of 5, each leg's miss holds the cache lookup complete
   # hook back, and a deferred leg runs it once it has saved its write key, so each leg must
@@ -76,6 +89,30 @@ urtest:
       ats:
         records_config:
           proxy.config.http.cache.open_write_fail_action: 5
+        # A variant's file_checks list replaces the base list. Each of the
+        # third request's legs runs its held hook just after its key is saved
+        # or kept.
+        file_checks:
+          - *saved_once
+          - path: "{LOG_DIR}/traffic.out"
+            matches:
+              - expression: "Firing deferred CACHE_LOOKUP_COMPLETE with MISS for a deferred cache write"
+                min: 2
+                max: 2
+    # A redirect leg that reuses the first leg's lock writes under the start
+    # URL's key whatever redirect_use_orig_cache_key says, and so must the
+    # third request's late write. With the setting on and pristine_host_hdr on
+    # too, the redirect leg looks the start URL up, so a write under the
+    # target's key would never be found again.
+    - name: orig-key
+      ats:
+        records_config:
+          proxy.config.http.redirect_use_orig_cache_key: 1
+    - name: orig-key-pristine
+      ats:
+        records_config:
+          proxy.config.http.redirect_use_orig_cache_key: 1
+          proxy.config.url_remap.pristine_host_hdr: 1
 
 sessions:
 - transactions:
@@ -139,7 +176,8 @@ sessions:
       headers:
         fields:
         - [X-Response, {value: target-r3, as: equal}]
-  # The delay gives the third request's cache write time to close.
+  # The delay gives the third request's cache write time to close. Must not
+  # reach the origin: the first leg hits.
   - client-request:
       delay: 300ms
       method: GET
@@ -150,12 +188,16 @@ sessions:
         - [Host, oof.com]
         - [uuid, -r4]
     server-response:
-      status: 302
-      reason: Found
+      status: 400
+      reason: Bad Request
       headers:
         fields:
-        - [Location, /memo/target]
-        - [Content-Length, "0"]
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, start-r4]
+      content:
+        encoding: plain
+        data: xxx
     proxy-response:
       status: 200
       headers:
@@ -226,7 +268,7 @@ sessions:
         data: xxx
     proxy-response:
       status: 200
-  # Must not reach the origin: the third request stored /memo/target.
+  # Not reached: the fourth request hits on its first leg.
   - client-request:
       method: GET
       url: /memo/target

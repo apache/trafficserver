@@ -938,7 +938,8 @@ how_to_open_connection(HttpTransact::State *s)
   ink_assert((s->pending_work == nullptr) || (s->current.request_to == ResolveInfo::PARENT_PROXY));
 
   // A miss that does not defer issues its write lock here, so this is where a deferred miss saves
-  // the URL and key its late lock will use.
+  // the URL and key its late lock will use, or, on a followed redirect, keeps the ones an earlier
+  // leg saved, if one did.
   if (s->cache_open_write_deferred) {
     save_uncacheable_memo_write_key(s);
     // With a cache open write fail action of 5 or 6, a miss that does not defer runs the held-back
@@ -3631,12 +3632,12 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
 
 /** Save the URL and key a deferred miss's late write lock uses. They are taken in
     how_to_open_connection(), where a miss that does not defer issues its lock, so they reflect any
-    origin DNS hook just as that lock would. Saved once per leg, so an origin retry that passes
-    through there again keeps them, as it keeps a lock taken there. With a cache open write fail
-    action of 5 or 6, how_to_open_connection() runs the held-back cache lookup complete hook just
-    after this save, as a miss that does not defer runs it just after its lock, so a plugin that
-    rewrites the URL or changes the ignore_query or generation setting in that hook moves neither
-    write's key.
+    origin DNS hook just as that lock would. Saved once per transaction, so an origin retry that
+    passes through there again keeps them, as it keeps a lock taken there, and a followed redirect
+    keeps them, as it keeps a lock an earlier leg holds. With a cache open write fail action of 5 or
+    6, how_to_open_connection() runs the held-back cache lookup complete hook just after this save,
+    as a miss that does not defer runs it just after its lock, so a plugin that rewrites the URL or
+    changes the ignore_query or generation setting in that hook moves neither write's key.
  */
 static void
 save_uncacheable_memo_write_key(HttpTransact::State *s)
@@ -3679,8 +3680,8 @@ leg_memo_key(HttpTransact::State *s, CryptoHash &hash)
   return HttpTransact::uncacheable_memo_key(s, hash);
 }
 
-/** Start a redirect leg: keep the first leg's memo key, then forget this leg's key and late write
-    lock.
+/** Start a redirect leg: keep the first leg's memo key, then forget this leg's memo key and late
+    lock flag. The saved write key is kept for the whole transaction.
 
     The redirect leg's answer is the first leg's answer too, so it is noted or forgotten under
     both keys: the first leg's next miss decides on its own write lock under the key kept here. A
@@ -3702,11 +3703,13 @@ HttpTransact::start_uncacheable_memo_leg(State *s)
     }
   }
   s->uncacheable_memo_leg_key.reset();
-  s->uncacheable_memo_write_url.destroy();
-  s->uncacheable_memo_write_hash.reset();
-  // HttpSM::do_cache_prepare_action() clears this as it opens the late lock, so it is already clear
-  // here. It is cleared with the URL and hash above anyway: a set flag with no saved URL fails the
-  // release assert there.
+  // The saved write key is kept. A redirect leg that reuses an earlier leg's lock writes under the
+  // key that lock was opened with; a leg that defers keeps the key an earlier leg saved, so its late
+  // write goes where that leg's lock would have. A leg after legs that saved nothing saves its own
+  // key, the target's, which is what a lock of its own would use.
+  // HttpSM::do_cache_prepare_action() clears the late lock flag as it opens the late lock, so it is
+  // already clear here. It is cleared again anyway, so a new leg never starts with a late lock that
+  // its own response did not ask for.
   ink_assert(!s->uncacheable_memo_late_lock);
   s->uncacheable_memo_late_lock = false;
 }
