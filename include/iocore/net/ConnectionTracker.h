@@ -144,10 +144,13 @@ public:
     GlobalConfig(GlobalConfig const &);
     GlobalConfig &operator=(GlobalConfig const &);
 
-    std::chrono::seconds            client_alert_delay{60}; ///< Alert delay in seconds.
-    std::chrono::seconds            server_alert_delay{60}; ///< Alert delay in seconds.
-    std::string                     metric_prefix;          ///< Per server metric prefix.
-    swoc::IPRangeSet                client_exempt_list; ///< The set of IP addresses to not block due client connection counting.
+    std::chrono::seconds client_alert_delay{60}; ///< Alert delay in seconds.
+    std::chrono::seconds server_alert_delay{60}; ///< Alert delay in seconds.
+    std::string          metric_prefix;          ///< Per server metric prefix.
+    swoc::IPRangeSet     client_exempt_list;     ///< The set of IP addresses to not block due client connection counting.
+    /// Fast-path flag to skip acquiring client_exempt_list_mutex when the exempt list is empty.
+    /// Every writer must update this under client_exempt_list_mutex.
+    std::atomic<bool>               has_client_exempt_entries{false};
     mutable ts::bravo::shared_mutex client_exempt_list_mutex; ///< Protects client_exempt_list from concurrent access.
   };
 
@@ -268,7 +271,8 @@ public:
     /// Check if tracking is active.
     bool is_active() const;
 
-    /// Reserve a connection.
+    /// Reserve a connection on the group that the table has for the key of @a _g.
+    /// This can change @a _g to a group that replaced it.
     /// @return the number of tracked connections.
     int reserve();
     /// Release a connection reservation.
@@ -539,6 +543,13 @@ inline int
 ConnectionTracker::TxnState::reserve()
 {
   _reserved_p = true;
+
+  // Group::release() can erase this group from the table after the lookup. With the table lock, the
+  // count goes to the group that the table has for the key.
+  TableSingleton             &table = _g->_direction == Group::DirectionType::INBOUND ? _inbound_table : _outbound_table;
+  std::lock_guard<std::mutex> lock(table._mutex);
+  _g = table._table.try_emplace(_g->_key, _g).first->second;
+
   // @a _count is always the authoritative count; the metrics, if enabled, only mirror it.
   auto count = ++_g->_count;
   if (_g->_count_metric != nullptr) {

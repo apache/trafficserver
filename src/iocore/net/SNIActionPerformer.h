@@ -27,10 +27,16 @@
 #include "iocore/net/SSLTypes.h"
 #include "iocore/net/YamlSNIConfig.h"
 #include "tscore/ink_inet.h"
+#include "tscore/Ptr.h"
 
+#include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
 #include "swoc/TextView.h"
 #include <vector>
+
+struct ClientTrust;
 
 class SSLNetVConnection;
 
@@ -158,18 +164,17 @@ class TunnelDestination : public ActionItem
     MAP_WITH_PROXY_PROTOCOL_PORT, // Use port from the proxy protocol
     MAX                           // Always at the end and do not change the value of the above items.
   };
+
+public:
+  // The sni.yaml loader checks a destination port against these too.
   static constexpr std::string_view MAP_WITH_RECV_PORT_STR           = "{inbound_local_port}";
   static constexpr std::string_view MAP_WITH_PROXY_PROTOCOL_PORT_STR = "{proxy_protocol_port}";
 
-public:
   TunnelDestination(const std::string_view &dest, SNIRoutingType type, YamlSNIConfig::TunnelPreWarm prewarm,
                     const std::vector<int> &alpn);
   ~TunnelDestination() override {}
 
   int SNIAction(SSL &ssl, const Context &ctx) const override;
-
-private:
-  static bool is_number(std::string_view s);
 
   /**
    * `tunnel_route` may contain matching groups ie: `$1` which needs to be replaced by the corresponding
@@ -178,6 +183,9 @@ private:
    */
   static std::string replace_match_groups(std::string_view dst, const ActionItem::Context::CapturedGroupViewVec &groups,
                                           bool &port_is_dynamic);
+
+private:
+  static bool is_number(std::string_view s);
 
   std::string destination;
 
@@ -209,9 +217,19 @@ class VerifyClient : public ActionItem
   uint8_t     mode;
   std::string ca_file;
   std::string ca_dir;
+  /// The trust a connection this entry covers gets in place of the global settings, or null if the
+  /// entry names no trusted credentials of its own.
+  Ptr<ClientTrust> trust;
 
 public:
-  VerifyClient(uint8_t param, std::string_view file, std::string_view dir) : mode(param), ca_file(file), ca_dir(dir) {}
+  /** @param param The verify_client level, the same values as proxy.config.ssl.client.certification_level.
+      @param file The entry's CA file from verify_client_ca_certs, or empty if it names none.
+      @param dir The entry's CA directory from verify_client_ca_certs, or empty if it names none.
+      @param keys The client raw public keys the entry trusts, or nullptr if it names none.
+      @param digest Identifies @a keys in the session id context.
+   */
+  VerifyClient(uint8_t param, std::string_view file, std::string_view dir,
+               std::shared_ptr<const SSLRPKUtils::TrustedKeySet> keys = nullptr, std::string_view digest = {});
   VerifyClient(const char *param, std::string_view file, std::string_view dir) : VerifyClient(atoi(param), file, dir) {}
   ~VerifyClient() override;
 

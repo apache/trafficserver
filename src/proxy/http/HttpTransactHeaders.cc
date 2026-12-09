@@ -105,6 +105,18 @@ HttpTransactHeaders::is_method_safe(int method)
           method == HTTP_WKSIDX_TRACE);
 }
 
+// A method that is not well-known has an index of -1. It is safe only if the
+// IANA HTTP Method Registry marks it as safe. Method names are case-sensitive.
+bool
+HttpTransactHeaders::is_method_safe(HTTPHdr *request)
+{
+  if (int const method = request->method_get_wksidx(); method >= 0) {
+    return is_method_safe(method);
+  }
+  std::string_view const method = request->method_get();
+  return method == "PRI"sv || method == "PROPFIND"sv || method == "REPORT"sv || method == "SEARCH"sv;
+}
+
 bool
 HttpTransactHeaders::is_status_an_error_response(HTTPStatus response_code)
 {
@@ -192,7 +204,7 @@ HttpTransactHeaders::insert_supported_methods_in_response(HTTPHdr *response, int
   // FIXME: do we really want to append to old list, or replace old list?
 
   // step 5: attach new allow list to end of previous list
-  field->value_append(response->m_heap, response->m_mime, std::string_view{value_buffer, bytes});
+  field->value_append(response->m_heap, response->m_mime, std::string_view{value_buffer, bytes}, true);
 
   // step 6: free up temp storage
   ats_free(alloced_buffer);

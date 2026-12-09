@@ -100,13 +100,9 @@ Http2Stream::~Http2Stream()
   ink_release_assert(this->closed);
   ink_release_assert(reentrancy_count == 0);
 
-  uint64_t cid = 0;
-
   if (_registered_stream) {
     // Safe to initiate SSN_CLOSE if this is the last stream
     if (_proxy_ssn) {
-      cid = _proxy_ssn->connection_id();
-
       SCOPED_MUTEX_LOCK(lock, _proxy_ssn->mutex, this_ethread());
       Http2ConnectionState &connection_state = this->get_connection_state();
 
@@ -130,26 +126,6 @@ Http2Stream::~Http2Stream()
 
   ink_hrtime total_time = this->_milestones.elapsed(Http2StreamMilestone::OPEN, Http2StreamMilestone::CLOSE);
   Metrics::Counter::increment(http2_rsb.total_transactions_time, total_time);
-
-  // Slow Log
-  if (Http2::stream_slow_log_threshold != 0 && ink_hrtime_from_msec(Http2::stream_slow_log_threshold) < total_time) {
-    Error("[%" PRIu64 "] [%" PRIu32 "] [%" PRId64 "] Slow H2 Stream: "
-          "open: %" PRIu64 " "
-          "dec_hdrs: %.3f "
-          "txn: %.3f "
-          "enc_hdrs: %.3f "
-          "tx_hdrs: %.3f "
-          "tx_data: %.3f "
-          "close: %.3f",
-          cid, static_cast<uint32_t>(this->_id), this->_http_sm_id,
-          ink_hrtime_to_msec(this->_milestones[Http2StreamMilestone::OPEN]),
-          this->_milestones.difference_sec(Http2StreamMilestone::OPEN, Http2StreamMilestone::START_DECODE_HEADERS),
-          this->_milestones.difference_sec(Http2StreamMilestone::OPEN, Http2StreamMilestone::START_TXN),
-          this->_milestones.difference_sec(Http2StreamMilestone::OPEN, Http2StreamMilestone::START_ENCODE_HEADERS),
-          this->_milestones.difference_sec(Http2StreamMilestone::OPEN, Http2StreamMilestone::START_TX_HEADERS_FRAMES),
-          this->_milestones.difference_sec(Http2StreamMilestone::OPEN, Http2StreamMilestone::START_TX_DATA_FRAMES),
-          this->_milestones.difference_sec(Http2StreamMilestone::OPEN, Http2StreamMilestone::CLOSE));
-  }
 
   _receive_header.destroy();
   _send_header.destroy();
@@ -231,13 +207,25 @@ Http2Stream::main_event_handler(int event, void *edata)
                          "stream timeout");
         connection_state.handleEvent(HTTP2_SESSION_EVENT_ERROR, &error);
       }
-    } else if (_sm && read_vio.ntodo() > 0) {
-      this->signal_read_event(event);
-    } else if (_sm && write_vio.ntodo() > 0) {
-      this->signal_write_event(event);
     } else {
-      Warning("HTTP/2 unknown case of %d event - session_id=%" PRId64 " stream_id=%u", event, this->_proxy_ssn->connection_id(),
-              this->_id);
+      if (_sm && this->is_outbound_connection() && !_received_header) {
+        // An origin that never answered a stream may be failing others on the same connection, so
+        // stop giving the session new streams. Streams already on it can still finish, and the
+        // session closes once it has none. A stream that times out after its response header
+        // arrived is no evidence against the session: its body may be held back by a slow client
+        // through flow control or, for the active timeout, simply be long. A client upload slow
+        // enough to time out before the origin answers retires the session too, at the cost of one
+        // new connection.
+        get_connection_state().drain_outbound_session("a stream timed out with no response");
+      }
+      if (_sm && read_vio.ntodo() > 0) {
+        this->signal_read_event(event);
+      } else if (_sm && write_vio.ntodo() > 0) {
+        this->signal_write_event(event);
+      } else {
+        Warning("HTTP/2 unknown case of %d event - session_id=%" PRId64 " stream_id=%u", event, this->_proxy_ssn->connection_id(),
+                this->_id);
+      }
     }
     break;
   case VC_EVENT_WRITE_READY:
@@ -334,7 +322,8 @@ Http2Stream::send_headers(Http2ConnectionState & /* cstate ATS_UNUSED */)
       }
     }
     ink_release_assert(this->_sm != nullptr);
-    this->_http_sm_id = this->_sm->sm_id;
+    this->_http_sm_id      = this->_sm->sm_id;
+    this->_received_header = true;
   }
 
   // Write header to a buffer.  Borrowing logic from HttpSM::write_header_into_buffer.
@@ -365,6 +354,12 @@ Http2Stream::send_headers(Http2ConnectionState & /* cstate ATS_UNUSED */)
   if (num_header_bytes == 0) {
     // No data to signal read event
     return;
+  }
+
+  if (this->trailing_header_is_possible()) {
+    // The trailer follows any body bytes the SM has not read yet, so the SM needs its length to
+    // tell the two apart.
+    this->_received_trailer_length = num_header_bytes;
   }
 
   if (!this->receive_end_stream && this->_receive_header.type_get() == HTTPType::REQUEST) {
@@ -561,6 +556,11 @@ Http2Stream::do_io_read(Continuation *c, int64_t nbytes, MIOBuffer *buf)
 VIO *
 Http2Stream::do_io_write(Continuation *c, int64_t nbytes, IOBufferReader *abuffer, bool /* owner ATS_UNUSED */)
 {
+  // Do not attach caller state to the VIO when the stream cannot accept a write.
+  if (!this->is_state_writeable()) {
+    return nullptr;
+  }
+
   if (abuffer) {
     write_vio.set_reader(abuffer);
   } else {
@@ -574,11 +574,8 @@ Http2Stream::do_io_write(Continuation *c, int64_t nbytes, IOBufferReader *abuffe
   write_vio.op        = VIO::WRITE;
   _send_reader        = abuffer;
 
-  if (c != nullptr && nbytes > 0 && this->is_state_writeable()) {
+  if (c != nullptr && nbytes > 0) {
     update_write_request(false);
-  } else if (!this->is_state_writeable()) {
-    // Cannot start a write on a closed stream
-    return nullptr;
   }
   return &write_vio;
 }
@@ -593,15 +590,20 @@ Http2Stream::do_io_close(int /* flags */)
     REMEMBER(NO_EVENT, this->reentrancy_count);
     Http2StreamDebug("do_io_close");
 
-    // Let the other end know we are going away.
-    // We only need to do this for the client side since we only need to pass through RST_STREAM
-    // from the server. If a client sends a RST_STREAM, we need to keep the server side alive so
-    // the background fill can function as intended.
-    //
-    // In the half-closed(local) state, server can close stream actively by sending RST_STREAM frame
+    // Let a client know we are going away. In the half-closed(local) state, ATS as the server can
+    // close the stream actively by sending RST_STREAM.
     if (!this->is_outbound_connection() &&
         (this->is_state_writeable() || _state == Http2StreamState::HTTP2_STREAM_STATE_HALF_CLOSED_LOCAL)) {
       this->get_connection_state().send_rst_stream_frame(_id, Http2ErrorCode::HTTP2_ERROR_NO_ERROR);
+    }
+
+    // An origin stream that is still open in either direction when it is closed here, after a
+    // timeout for example, is cancelled. Until it is reset, the origin keeps it open and counts it
+    // against its SETTINGS_MAX_CONCURRENT_STREAMS. Background fill keeps the transaction, so the
+    // stream is not closed here while a fill is running.
+    if (this->is_outbound_connection() && _state != Http2StreamState::HTTP2_STREAM_STATE_IDLE &&
+        _state != Http2StreamState::HTTP2_STREAM_STATE_CLOSED) {
+      this->get_connection_state().send_rst_stream_frame(_id, Http2ErrorCode::HTTP2_ERROR_CANCEL);
     }
 
     // When we get here, the SM has initiated the shutdown.  Either it received a WRITE_COMPLETE, or it is shutting down.  Any
@@ -1176,6 +1178,15 @@ Http2Stream::release()
     return;
   }
 
+  // An origin stream usually stays open here only to wait for the origin's END_STREAM. HttpSM has
+  // stopped handling events for it, but may still be writing the body to the client, and _sm
+  // stays set until transaction_done(). The read VIO still points at HttpSM, so a late END_STREAM
+  // would send its final read event to HttpSM's tunnel handler, which takes it for the end of
+  // the tunnel and cuts the client off. With the read VIO disabled, signal_final_read_event()
+  // holds that event, and transaction_done() closes the stream.
+  if (this->is_outbound_connection()) {
+    read_vio.disable();
+  }
   Http2StreamDebug("Delaying do_io_close() until stream is in the closed state");
 }
 
@@ -1339,8 +1350,25 @@ void
 Http2Stream::set_expect_send_trailer()
 {
   _expect_send_trailer = true;
-  parsing_header_done  = false;
-  reset_send_headers();
+  // HttpSM may say that a trailer follows before the response header or all of the body has gone
+  // out: when the origin sent its trailer before the body tunnel started, or when the origin side
+  // of the body tunnel finishes before the client side has written the whole body. Those bytes
+  // must still go out as the response header and DATA frames, so the next header block is parsed
+  // as the trailer only once the response header has gone out and the body write is done.
+  // tunnel_handler_trailer() calls this again then.
+  if (parsing_header_done && write_vio.ntodo() == 0) {
+    _send_trailer_next  = true;
+    parsing_header_done = false;
+    reset_send_headers();
+  } else {
+    Http2StreamDebug("trailer expected; header_done=%d ntodo=%" PRId64, parsing_header_done, write_vio.ntodo());
+  }
+}
+
+bool
+Http2Stream::is_send_trailer_next() const
+{
+  return this->_send_trailer_next;
 }
 bool
 Http2Stream::expect_receive_trailer() const
@@ -1352,6 +1380,12 @@ void
 Http2Stream::set_expect_receive_trailer()
 {
   _expect_receive_trailer = true;
+}
+
+int64_t
+Http2Stream::get_received_trailer_length() const
+{
+  return this->_received_trailer_length;
 }
 
 void

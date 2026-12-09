@@ -16,13 +16,16 @@
 #######################
 
 add_library(sslhdr STATIC expand.cc util.cc)
-target_link_libraries(sslhdr PRIVATE OpenSSL::SSL libswoc::libswoc # transitive
+target_link_libraries(
+  sslhdr
+  PRIVATE OpenSSL::SSL libswoc::libswoc # transitive
 )
 set_target_properties(sslhdr PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 
 if(BUILD_TESTING)
   add_executable(test_sslhdr unit_tests/test_sslheaders.cc)
   target_link_libraries(test_sslhdr PRIVATE sslhdr OpenSSL::SSL Catch2::Catch2WithMain libswoc::libswoc)
+  add_catch2_test(NAME test_sslhdr COMMAND test_sslhdr)
 endif()
 
 add_atsplugin(sslheaders sslheaders.cc)

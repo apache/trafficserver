@@ -16,32 +16,29 @@
 #######################
 
 add_library(
-  records STATIC
-  P_RecCore.cc
-  RecConfigParse.cc
-  RecCore.cc
-  RecDebug.cc
-  RecFile.cc
-  RecHttp.cc
-  RecMessage.cc
-  RecMutex.cc
-  RecUtils.cc
-  RecYAMLDecoder.cc
-  RecordsConfig.cc
-  RecordsConfigUtils.cc
-  RecRawStats.cc
-  # Reload infrastructure
-  ${CMAKE_SOURCE_DIR}/src/mgmt/config/ReloadCoordinator.cc
-  ${CMAKE_SOURCE_DIR}/src/mgmt/config/ConfigReloadTrace.cc
-  ${CMAKE_SOURCE_DIR}/src/mgmt/config/ConfigContext.cc
+  records
+  STATIC
+    P_RecCore.cc
+    RecConfigParse.cc
+    RecCore.cc
+    RecDebug.cc
+    RecFile.cc
+    RecHttp.cc
+    RecMessage.cc
+    RecMutex.cc
+    RecUtils.cc
+    RecYAMLDecoder.cc
+    RecordsConfig.cc
+    RecordsConfigUtils.cc
+    RecRawStats.cc
+    # Reload infrastructure
+    ${CMAKE_SOURCE_DIR}/src/mgmt/config/ReloadCoordinator.cc
+    ${CMAKE_SOURCE_DIR}/src/mgmt/config/ConfigReloadTrace.cc
+    ${CMAKE_SOURCE_DIR}/src/mgmt/config/ConfigContext.cc
 )
 add_library(ts::records ALIAS records)
 
-target_link_libraries(
-  records
-  PUBLIC ts::tscore yaml-cpp::yaml-cpp ts::inkevent
-  PRIVATE ts::tsutil
-)
+target_link_libraries(records PUBLIC ts::tscore yaml-cpp::yaml-cpp ts::inkevent PRIVATE ts::tsutil)
 
 if(BUILD_TESTING)
   add_executable(
@@ -55,6 +52,7 @@ if(BUILD_TESTING)
     unit_tests/test_ReloadDirectives.cc
     unit_tests/test_RecDumpRecords.cc
     unit_tests/test_RecHiddenMetricLookup.cc
+    unit_tests/test_RecFile.cc
   )
   target_link_libraries(test_records PRIVATE records configmanager inkevent Catch2::Catch2 ts::tscore libswoc::libswoc)
   add_catch2_test(NAME test_records COMMAND test_records)

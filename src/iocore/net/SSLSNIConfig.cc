@@ -46,6 +46,7 @@
 #include <utility>
 #include <algorithm>
 #include <functional>
+#include <string>
 #include <utility>
 
 namespace
@@ -59,6 +60,16 @@ is_port_in_the_ranges(const std::vector<ts::port_range_t> &port_ranges, in_port_
 {
   return std::any_of(port_ranges.begin(), port_ranges.end(),
                      [port](ts::port_range_t const &port_range) { return port_range.contains(port); });
+}
+
+// prewarmManager sets this from its constructor while globals are still being constructed,
+// possibly before this file's. std::function has no constant initializer, so a global here
+// would be reset by its own initializer; a function-local static is built on first use.
+std::function<void()> &
+on_reconfigure()
+{
+  static std::function<void()> callback;
+  return callback;
 }
 } // namespace
 
@@ -122,6 +133,28 @@ SNIConfigParams::get_property_config(std::string_view servername) const
   return nps;
 }
 
+/// Load the client raw public keys @a item's verify_client_rpk_ca names, for its verify_client action.
+static bool
+load_verify_client_rpk_ca(YamlSNIConfig::Item &item)
+{
+  if (item.verify_client_rpk_ca.empty()) {
+    return true;
+  }
+#if TS_USE_RPK
+  SSLConfig::scoped_config params;
+  std::string const        path = Layout::get()->relative_to(params->serverCACertPath, item.verify_client_rpk_ca.data());
+
+  // Watched so that replacing the file in place is picked up by a configuration reload, which is
+  // the only point the set is re-read.
+  if (SSLConfigParams::load_ssl_file_cb != nullptr) {
+    SSLConfigParams::load_ssl_file_cb(path.c_str());
+  }
+  return SSLRPKUtils::loadTrustedKeyFile(path.c_str(), item.verify_client_rpk_keys, item.verify_client_rpk_digest);
+#else
+  return true;
+#endif
+}
+
 bool
 SNIConfigParams::load_sni_config()
 {
@@ -154,6 +187,9 @@ SNIConfigParams::load_sni_config()
     element->inbound_port_ranges = item.inbound_port_ranges;
     element->rank                = count++;
 
+    if (!load_verify_client_rpk_ca(item)) {
+      return false;
+    }
     item.populate_sni_actions(element->actions);
     if (!set_next_hop_properties(item)) {
       return false;
@@ -197,27 +233,22 @@ SNIConfigParams::load_certs_if_client_cert_specified(YamlSNIConfig::Item const &
   }
 
 #if TS_USE_RPK
-  if (!item.server_rpk_ca.empty()) {
+  if (!item.verify_server_rpk_ca.empty()) {
     SSLConfig::scoped_config params;
-    nps.prop.server_rpk_ca_file = Layout::get()->relative_to(params->clientCACertPath, item.server_rpk_ca.data());
+    nps.prop.verify_server_rpk_ca_file = Layout::get()->relative_to(params->clientCACertPath, item.verify_server_rpk_ca.data());
     // Watched so that replacing the file in place is picked up by a configuration reload, which is
     // the only point the set below is re-read.
     if (SSLConfigParams::load_ssl_file_cb != nullptr) {
-      SSLConfigParams::load_ssl_file_cb(nps.prop.server_rpk_ca_file.c_str());
+      SSLConfigParams::load_ssl_file_cb(nps.prop.verify_server_rpk_ca_file.c_str());
     }
     // Parsed once here rather than re-parsed from disk on every outbound handshake to this next
     // hop; also fails the config load now rather than at handshake time if the keys are unreadable.
-    auto trusted = std::make_shared<SSLRPKUtils::TrustedKeySet>();
-    if (!SSLRPKUtils::loadTrustedKeys(nps.prop.server_rpk_ca_file.c_str(), *trusted)) {
+    // The digest identifies the pinned set in the origin session cache key, so a resumption cannot
+    // inherit the authentication of a set that has since been replaced.
+    if (!SSLRPKUtils::loadTrustedKeyFile(nps.prop.verify_server_rpk_ca_file.c_str(), nps.prop.verify_server_rpk_ca,
+                                         nps.prop.verify_server_rpk_ca_digest)) {
       return false;
     }
-    // Taken once here for the same reason: it identifies the pinned set in the origin session cache
-    // key, so a resumption cannot inherit the authentication of a set that has since been replaced.
-    nps.prop.server_rpk_ca_digest = SSLRPKUtils::digestTrustedKeys(*trusted);
-    if (nps.prop.server_rpk_ca_digest.empty()) {
-      return false;
-    }
-    nps.prop.server_rpk_ca = std::move(trusted);
   }
 #endif
 
@@ -331,8 +362,7 @@ SNIConfigParams::~SNIConfigParams()
 ////
 // SNIConfig
 //
-int                   SNIConfig::_configid      = 0;
-std::function<void()> SNIConfig::on_reconfigure = nullptr;
+int SNIConfig::_configid = 0;
 
 void
 SNIConfig::startup()
@@ -353,8 +383,8 @@ SNIConfig::reconfigure(ConfigContext ctx)
 
   if (retStatus) {
     _configid = configProcessor.set(_configid, params);
-    if (SNIConfig::on_reconfigure) {
-      SNIConfig::on_reconfigure();
+    if (on_reconfigure()) {
+      on_reconfigure()();
     }
     CfgLoadComplete(ctx, "%s finished loading", sni_filename.c_str());
   } else {
@@ -363,6 +393,12 @@ SNIConfig::reconfigure(ConfigContext ctx)
   }
 
   return retStatus ? 1 : 0;
+}
+
+unsigned
+SNIConfig::config_id()
+{
+  return _configid;
 }
 
 SNIConfigParams *
@@ -380,5 +416,5 @@ SNIConfig::release(SNIConfigParams *params)
 void
 SNIConfig::set_on_reconfigure_callback(std::function<void()> cb)
 {
-  SNIConfig::on_reconfigure = std::move(cb);
+  on_reconfigure() = std::move(cb);
 }

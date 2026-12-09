@@ -26,6 +26,8 @@
 #include <getopt.h>
 #include <limits.h>
 
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
 #include <openssl/ssl.h>
@@ -35,6 +37,8 @@
 #include <openssl/x509v3.h>
 #include <openssl/x509.h>
 #include <openssl/rsa.h>
+#include <openssl/ec.h>
+#include <openssl/evp.h>
 #include <openssl/md5.h>
 
 #include <unordered_map> // cnDataMap
@@ -93,6 +97,7 @@ using scoped_X509_REQ  = std::unique_ptr<X509_REQ>;
 using scoped_EVP_PKEY  = std::unique_ptr<EVP_PKEY>;
 using scoped_SSL_CTX   = std::unique_ptr<SSL_CTX>;
 using scoped_X509_NAME = std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)>;
+using scoped_PKEY_CTX  = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
 
 class SslLRUList
 {
@@ -194,39 +199,38 @@ public:
   void
   prepend(SslData *data)
   {
+    TSAssert(data != nullptr);
     TSMutexLock(list_mutex);
     std::unique_ptr<SslData> local = nullptr;
-    if (data != nullptr) {
-      // If data is the most recent node in the list,
-      // we leave it unchanged.
-      if (head != data) {
-        // Remove data from the list (does size decrement)
-        remove_from_list(data);
+    // If data is the most recent node in the list,
+    // we leave it unchanged.
+    if (head != data) {
+      // Remove data from the list (does size decrement)
+      remove_from_list(data);
 
-        // Prepend to head
-        data->prev = nullptr;
-        data->next = head;
-        if (data->next != nullptr) {
-          data->next->prev = data;
-        }
-        head = data;
-        if (tail == nullptr) {
-          tail = data;
-        }
+      // Prepend to head
+      data->prev = nullptr;
+      data->next = head;
+      if (data->next != nullptr) {
+        data->next->prev = data;
+      }
+      head = data;
+      if (tail == nullptr) {
+        tail = data;
+      }
 
-        // Remove oldest node if size exceeds limit
-        if (++size > limit) {
-          Dbg(dbg_ctl, "%s: removing '%s'", __func__, tail->commonName.c_str());
-          auto iter = cnDataMap.find(tail->commonName);
-          if (iter != cnDataMap.end()) {
-            local = std::move(iter->second); // copy ownership
-            cnDataMap.erase(iter);
-          }
-          if ((tail = tail->prev) != nullptr) {
-            tail->next = nullptr;
-          }
-          size -= 1;
+      // Remove oldest node if size exceeds limit
+      if (++size > limit) {
+        Dbg(dbg_ctl, "%s: removing '%s'", __func__, tail->commonName.c_str());
+        auto iter = cnDataMap.find(tail->commonName);
+        if (iter != cnDataMap.end()) {
+          local = std::move(iter->second); // copy ownership
+          cnDataMap.erase(iter);
         }
+        if ((tail = tail->prev) != nullptr) {
+          tail->next = nullptr;
+        }
+        size -= 1;
       }
     }
     Dbg(dbg_ctl, "%s: prepending '%s' to LRU ... list size: %d, map size: %d", __func__, data->commonName.c_str(), size,
@@ -309,7 +313,22 @@ static bool sign_enabled = false;
 // Trusted CA private key and cert
 static scoped_X509     ca_cert_scoped;
 static scoped_EVP_PKEY ca_pkey_scoped;
-// static scoped_EVP_PKEY  ts_pkey_scoped;
+
+/** Key pair certified by every certificate the plugin serves.
+ *
+ * Keeping it separate from the CA key means TLS handshakes never perform
+ * private key operations with the CA key, so a flaw in handshake processing
+ * cannot be used to sign with it.
+ */
+static scoped_EVP_PKEY leaf_pkey_scoped;
+
+/** File, relative to the certificate store root, holding the leaf key pair.
+ *
+ * Certificates in the store are issued for this key, so it persists across
+ * restarts. Certificates sit in subdirectories, so this name cannot collide
+ * with one.
+ */
+static constexpr std::string_view LEAF_KEY_FILENAME = "certifier-leaf.key";
 
 static int          ca_serial;    ///< serial number
 static std::fstream serial_file;  ///< serial number file
@@ -377,8 +396,7 @@ addSANExtToCert(X509 *cert, std::string_view dnsName)
 static scoped_X509
 mkcrt(const std::string &commonName, int serial)
 {
-  scoped_EVP_PKEY pktmp;
-  scoped_X509     cert;
+  scoped_X509 cert;
 
   cert.reset(X509_new());
 
@@ -417,8 +435,7 @@ mkcrt(const std::string &commonName, int serial)
     return nullptr;
   }
 
-  // Set Traffic Server public key
-  if (X509_set_pubkey(cert.get(), ca_pkey_scoped.get()) == 0) {
+  if (X509_set_pubkey(cert.get(), leaf_pkey_scoped.get()) == 0) {
     TSError("[%s] %s: failed to set certificate public key", PLUGIN_NAME, __func__);
     return nullptr;
   }
@@ -432,6 +449,143 @@ mkcrt(const std::string &commonName, int serial)
   return cert;
 }
 
+/// Generate a new P-256 key pair for the leaf certificates, or @c nullptr on failure.
+static scoped_EVP_PKEY
+generate_leaf_key()
+{
+  scoped_PKEY_CTX pctx{EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr), EVP_PKEY_CTX_free};
+  EVP_PKEY       *pkey = nullptr;
+
+  if (pctx == nullptr || EVP_PKEY_keygen_init(pctx.get()) != 1 ||
+      EVP_PKEY_CTX_set_ec_paramgen_curve_nid(pctx.get(), NID_X9_62_prime256v1) != 1 || EVP_PKEY_keygen(pctx.get(), &pkey) != 1) {
+    return nullptr;
+  }
+  return scoped_EVP_PKEY{pkey};
+}
+
+/** Read the leaf key pair stored at @a path.
+ *
+ * @param[in] path The leaf key file in the certificate store.
+ * @param[out] is_missing Set to @c true if @a path does not exist, which is not an error.
+ * @return The leaf key pair, or @c nullptr if it is missing or cannot be read.
+ */
+static scoped_EVP_PKEY
+load_leaf_key(const std::string &path, bool &is_missing)
+{
+  is_missing = false;
+  FILE *fp   = fopen(path.c_str(), "r");
+  if (fp == nullptr) {
+    if (errno == ENOENT) {
+      is_missing = true;
+    } else {
+      TSError("[%s] failed to open leaf key '%s': %s", PLUGIN_NAME, path.c_str(), strerror(errno));
+    }
+    return nullptr;
+  }
+
+  scoped_EVP_PKEY pkey{PEM_read_PrivateKey(fp, nullptr, nullptr, nullptr)};
+
+  fclose(fp);
+  if (pkey == nullptr) {
+    TSError("[%s] failed to parse leaf key '%s'", PLUGIN_NAME, path.c_str());
+  } else {
+    Dbg(dbg_ctl, "loaded leaf key from '%s'", path.c_str());
+  }
+  return pkey;
+}
+
+/** Store @a pkey at @a path without ever exposing a partial file there.
+ *
+ * The key is written and synced to an owner-only temporary file which is then
+ * linked into place, so an interrupted start leaves either no key file or a
+ * complete one. Linking fails rather than replace a key that another process
+ * published first.
+ *
+ * @param[in] path The leaf key file in the certificate store.
+ * @param[in] pkey The key pair to store.
+ * @return Zero once @a path holds @a pkey and is synced to disk, otherwise the errno of the failure, which is
+ * @c EEXIST if @a path already existed.
+ */
+static int
+publish_leaf_key(const std::string &path, EVP_PKEY *pkey)
+{
+  // Processes in other containers or on other hosts may share the store and have the same process ID, so each
+  // publisher needs a name that mkstemp guarantees no one else holds.
+  std::string tmp_path = path + ".tmp.XXXXXX";
+  int         fd       = mkstemp(tmp_path.data());
+
+  if (fd == -1) {
+    return errno;
+  }
+  FILE *fp = fdopen(fd, "w");
+  if (fp == nullptr) {
+    int const error = errno;
+
+    close(fd);
+    unlink(tmp_path.c_str());
+    return error;
+  }
+
+  errno = 0;
+  bool const was_written =
+    PEM_write_PrivateKey(fp, pkey, nullptr, nullptr, 0, nullptr, nullptr) == 1 && fflush(fp) == 0 && fsync(fileno(fp)) == 0;
+  int error = was_written ? 0 : (errno != 0 ? errno : EIO);
+
+  if (fclose(fp) != 0 && error == 0) {
+    error = errno;
+  }
+  if (error == 0 && link(tmp_path.c_str(), path.c_str()) != 0) {
+    error = errno;
+  }
+  unlink(tmp_path.c_str());
+  if (error != 0) {
+    return error;
+  }
+
+  // The new directory entry must also reach the disk for the key to survive a crash, since certificates cached under
+  // this key are unusable without it.
+  int dir_fd = open(store_path.c_str(), O_RDONLY | O_DIRECTORY);
+
+  if (dir_fd == -1) {
+    return errno;
+  }
+  error = fsync(dir_fd) == 0 ? 0 : errno;
+  close(dir_fd);
+  return error;
+}
+
+/** Load the leaf key pair from @a path, creating it there if it does not exist.
+ *
+ * @param[in] path The leaf key file in the certificate store.
+ * @return The leaf key pair, or @c nullptr if it could be neither loaded nor created.
+ */
+static scoped_EVP_PKEY
+load_or_create_leaf_key(const std::string &path)
+{
+  bool            is_missing = false;
+  scoped_EVP_PKEY pkey       = load_leaf_key(path, is_missing);
+
+  if (pkey != nullptr || !is_missing) {
+    return pkey;
+  }
+
+  pkey = generate_leaf_key();
+  if (pkey == nullptr) {
+    TSError("[%s] failed to generate leaf key", PLUGIN_NAME);
+    return nullptr;
+  }
+
+  if (int const error = publish_leaf_key(path, pkey.get()); error == EEXIST) {
+    // Another process stored a key first. Certificates in the store are issued for that one, so it must be used.
+    return load_leaf_key(path, is_missing);
+  } else if (error != 0) {
+    TSError("[%s] failed to store leaf key '%s': %s", PLUGIN_NAME, path.c_str(), strerror(error));
+    return nullptr;
+  }
+  Dbg(dbg_ctl, "created leaf key '%s'", path.c_str());
+  return pkey;
+}
+
 static int
 shadow_cert_generator(TSCont contp, TSEvent /* event ATS_UNUSED */, void * /* edata ATS_UNUSED */)
 {
@@ -441,7 +595,6 @@ shadow_cert_generator(TSCont contp, TSEvent /* event ATS_UNUSED */, void * /* ed
   std::queue<void *> localQ;
   SSL_CTX           *ref_ctx;
   scoped_SSL_CTX     ctx;
-  scoped_X509_REQ    req;
   scoped_X509        cert;
 
   /// Calculate hash and path, try certs on disk first
@@ -456,7 +609,10 @@ shadow_cert_generator(TSCont contp, TSEvent /* event ATS_UNUSED */, void * /* ed
   FILE       *fp = nullptr;
   /// If directory doesn't exist, create one
   if (stat(path.c_str(), &st) == -1) {
-    mkdir(path.c_str(), 0755);
+    // Without the directory a newly signed certificate is still served, but it cannot be saved.
+    if (mkdir(path.c_str(), 0755) == -1 && errno != EEXIST) {
+      Dbg(dbg_ctl, "%s: error creating directory %s: %s", __func__, path.c_str(), strerror(errno));
+    }
   } else {
     /// Try open the file if directory exists
     fp = fopen(cert_filename.c_str(), "rt");
@@ -470,6 +626,11 @@ shadow_cert_generator(TSCont contp, TSEvent /* event ATS_UNUSED */, void * /* ed
     if (cert == nullptr) {
       /// Problem with cert file / openssl read
       TSError("[%s] %s: failed o load certificate from '%s'", PLUGIN_NAME, __func__, cert_filename.c_str());
+    } else if (X509_check_private_key(cert.get(), leaf_pkey_scoped.get()) != 1) {
+      // The handshake must be completed with the leaf key, so a certificate issued for any other key is unusable.
+      Dbg(dbg_ctl, "%s: certificate in '%s' does not match the leaf key", __func__, cert_filename.c_str());
+      ERR_clear_error();
+      cert.reset();
     } else {
       Dbg(dbg_ctl, "%s: loaded certificate from '%s'", __func__, cert_filename.c_str());
     }
@@ -535,7 +696,7 @@ shadow_cert_generator(TSCont contp, TSEvent /* event ATS_UNUSED */, void * /* ed
     ssl_list->set_schedule(commonName, false);
     return TS_ERROR;
   }
-  if (SSL_CTX_use_PrivateKey(ref_ctx, ca_pkey_scoped.get()) < 1) {
+  if (SSL_CTX_use_PrivateKey(ref_ctx, leaf_pkey_scoped.get()) < 1) {
     TSError("[%s] %s: failed to use private key in SSL_CTX", PLUGIN_NAME, __func__);
     TSContDestroy(contp);
     ssl_list->set_schedule(commonName, false);
@@ -674,6 +835,16 @@ TSPluginInit(int argc, const char *argv[])
 
   if ((cb_shadow = TSContCreate(cert_retriever, nullptr)) == nullptr) {
     TSError("[%s] unable to initialize plugin (disabled): failed to create shadow cert cb", PLUGIN_NAME);
+    return;
+  }
+
+  if (store_path.empty()) {
+    TSError("[%s] unable to initialize plugin (disabled): --store is required", PLUGIN_NAME);
+    return;
+  }
+  leaf_pkey_scoped = load_or_create_leaf_key(store_path + '/' + std::string(LEAF_KEY_FILENAME));
+  if (leaf_pkey_scoped == nullptr) {
+    TSError("[%s] unable to initialize plugin (disabled): no leaf key", PLUGIN_NAME);
     return;
   }
 

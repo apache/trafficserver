@@ -284,8 +284,13 @@ HttpSM::~HttpSM()
 {
   http_parser_clear(&http_parser);
 
-  // coverity[exn_spec_violation] - release() only does ref counting and delete on POD types
-  HttpConfig::release(t_state.http_config_param);
+  if (_http_config_lease) {
+    _http_config_lease.reset();
+  } else {
+    // Callers that set http_config_param themselves, such as unit tests, hand over an acquired reference.
+    // coverity[exn_spec_violation] - release() only does ref counting and delete on POD types
+    HttpConfig::release(t_state.http_config_param);
+  }
 
   // coverity[exn_spec_violation] - cancel_pending_action() cancels pending cache work and clears tracked pointers
   cache_sm.cancel_pending_action();
@@ -327,9 +332,10 @@ HttpSM::init(bool from_early_data)
   ATS_PROBE1(milestone_sm_start, sm_id);
   t_state.state_machine = this;
 
-  t_state.http_config_param = HttpConfig::acquire();
-  // Acquire a lease on the global remap / rewrite table (stupid global name ...)
-  m_remap = rewrite_table.load(std::memory_order_acquire);
+  _http_config_lease        = configProcessor.get_leased(HttpConfig::config_id());
+  t_state.http_config_param = static_cast<HttpConfigParams *>(_http_config_lease.get());
+  // Acquire a lease on the global remap / rewrite table
+  m_remap = RewriteTable::load_leased();
 
   // Simply point to the global config for the time being, no need to copy this
   // entire struct if nothing is going to change it.
@@ -886,8 +892,8 @@ HttpSM::wait_for_full_body()
   p = tunnel.add_producer(_ua.get_entry()->vc, post_bytes, buf_start, &HttpSM::tunnel_handler_post_ua,
                           HttpTunnelType_t::BUFFER_READ, "ua post buffer");
   if (chunked) {
-    bool const drop_chunked_trailers = t_state.http_config_param->oride.http_drop_chunked_trailers == 1;
-    bool const parse_chunk_strictly  = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+    bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+    bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
     tunnel.set_producer_chunking_action(p, 0, TunnelChunkingAction_t::PASSTHRU_CHUNKED_CONTENT, drop_chunked_trailers,
                                         parse_chunk_strictly);
   }
@@ -1405,6 +1411,11 @@ HttpSM::state_common_wait_for_transform_read(HttpTransformInfo *t_info, HttpSMHa
       c = tunnel.get_consumer(t_info->vc);
       ink_assert(c != nullptr);
     }
+    // The tunnel can complete while the cache write for the transformed copy
+    // is still open (see state_cache_open_write). On this error path the
+    // transformed copy is not stored, so cancel that open write. Otherwise its
+    // callback arrives after the error response has started.
+    pending_action = nullptr;
     vc_table.cleanup_entry(t_info->entry);
     t_info->entry = nullptr;
     // In Case 1: error due to transform write, and when the tunnel
@@ -1962,6 +1973,8 @@ HttpSM::state_http_server_open(int event, void *data)
 
     if (this->plugin_tunnel_type == HttpPluginTunnel_t::NONE) {
       SMDbg(dbg_ctl_http_connect, "setting handler for connection handshake timeout %" PRId64, this->get_server_connect_timeout());
+      // kqueue reports the origin's TLS handshake reply only as a read event.
+      _netvc->do_io_read(this, 0, _netvc_read_buffer);
       // Just want to get a write-ready event so we know that the connection handshake is complete.
       // The buffer we create will be handed over to the eventually created server session
       _netvc->do_io_write(this, 1, _netvc_reader);
@@ -2049,6 +2062,9 @@ HttpSM::state_http_server_open(int event, void *data)
       _netvc->do_io_write(nullptr, 0, nullptr);
       _netvc->do_io_close();
       _netvc = nullptr;
+      free_MIOBuffer(_netvc_read_buffer);
+      _netvc_read_buffer = nullptr;
+      _netvc_reader      = nullptr;
     }
     if (t_state.cause_of_death_errno == -UNKNOWN_INTERNAL_ERROR) {
       // We set this to 0 because otherwise
@@ -2117,7 +2133,6 @@ HttpSM::state_read_server_response_header(int event, void *data)
 
   switch (event) {
   case VC_EVENT_EOS:
-    log_server_close_with_origin(t_state, "Server closed connection while reading response header.");
     server_entry->eos = true;
     // If we have received any bytes for this transaction do not retry
     if (server_response_hdr_bytes > 0) {
@@ -2163,6 +2178,17 @@ HttpSM::state_read_server_response_header(int event, void *data)
 
   server_response_hdr_bytes += bytes_used;
 
+  // EOS alone does not mean the origin cut the header short: an HTTP/2 origin
+  // stream reports EOS when a bodyless response's HEADERS frame carries
+  // END_STREAM, with the complete header arriving on that same EOS. Log when
+  // the header failed to parse, or when this EOS brought no header bytes. At
+  // EOF the parser reports DONE for an empty input, both for an empty
+  // response and for an HTTP/1.1 header cut off at a line boundary, whose
+  // earlier bytes arrived on a prior read.
+  if (server_entry->eos && (state != ParseResult::DONE || bytes_used == 0)) {
+    log_server_close_with_origin(t_state, "Server closed connection while reading response header.");
+  }
+
   // Don't allow HTTP 0.9 (unparsable headers) on resued connections.
   // And don't allow empty headers from closed connections
   if ((state == ParseResult::DONE && t_state.hdr_info.server_response.version_get() == HTTP_0_9 &&
@@ -2190,14 +2216,26 @@ HttpSM::state_read_server_response_header(int event, void *data)
 
     // If there is a post body in transit, give up on it
     if (tunnel.is_tunnel_alive()) {
+      bool is_post_transform_open = false;
+
+      if (post_transform_info.entry != nullptr && post_transform_info.entry->in_tunnel) {
+        VConnection        *tvc = post_transform_info.entry->vc;
+        HttpTunnelConsumer *c   = tunnel.get_consumer(tvc);
+        HttpTunnelProducer *p   = tunnel.get_producer(tvc);
+
+        is_post_transform_open = (c != nullptr && c->alive) || (p != nullptr && p->alive);
+      }
       tunnel.abort_tunnel();
-      // abort_tunnel() cancels I/O but does not close VCs or clean up
-      // vc_table entries.  When a request transform is active the
-      // post_transform_info entry still references the TransformVConnection
-      // with in_tunnel=true, which causes cleanup_entry() to skip
-      // do_io_close() — leaking the VC.  Close it explicitly here.
+      // abort_tunnel() cancels I/O and resets the tunnel without closing VCs or
+      // cleaning up vc_table entries.  Close the request transform VC only if
+      // at least one side of it was still alive in the tunnel; when both sides
+      // have already finished, the tunnel handlers have already closed (and
+      // possibly deleted) the TransformVConnection while the server consumer
+      // was still draining to the origin.
       if (post_transform_info.entry != nullptr) {
-        post_transform_info.entry->vc->do_io_close();
+        if (is_post_transform_open) {
+          post_transform_info.entry->vc->do_io_close();
+        }
         vc_table.cleanup_entry(post_transform_info.entry);
         post_transform_info.entry = nullptr;
         // .vc stays non-null so transform_cleanup() skips the already-closed chain.
@@ -2637,6 +2675,17 @@ HttpSM::state_cache_open_write(int event, void *data)
 {
   STATE_ENTER(state_cache_open_write, event);
 
+  // The tunnel that feeds the response transform can complete while the cache
+  // write for the transformed copy is still open. This event does not come from
+  // the cache, so the open write is still pending. Do not touch pending_action
+  // here: an assignment cancels the pending open write, its callback is then
+  // dropped, and the transaction stalls until the client times out.
+  if (event == HTTP_TUNNEL_EVENT_DONE) {
+    ink_release_assert(t_state.next_action == HttpTransact::StateMachineAction_t::CACHE_ISSUE_WRITE_TRANSFORM);
+    state_common_wait_for_transform_read(&transform_info, &HttpSM::tunnel_handler, event, data);
+    return 0;
+  }
+
   // The cache action has already delivered this callback, so drop it before any
   // thread adjustment below can assign over it. Assigning to pending_action
   // cancels whatever it holds, and canceling the cache SM's reusable captive
@@ -2722,19 +2771,6 @@ HttpSM::state_cache_open_write(int event, void *data)
     t_state.cache_info.write_lock_state  = HttpTransact::CacheWriteLock_t::READ_RETRY;
     break;
 
-  case HTTP_TUNNEL_EVENT_DONE:
-    // In the case where we have issued a cache write for the
-    //  transformed copy, the tunnel from the origin server to
-    //  the transform may complete while we are waiting for
-    //  the cache write.  If this is the case, forward the event
-    //  to the transform read state as it will know how to
-    //  handle it
-    if (t_state.next_action == HttpTransact::StateMachineAction_t::CACHE_ISSUE_WRITE_TRANSFORM) {
-      state_common_wait_for_transform_read(&transform_info, &HttpSM::tunnel_handler, event, data);
-
-      return 0;
-    }
-  // Fallthrough
   default:
     ink_release_assert(0);
   }
@@ -2811,6 +2847,9 @@ HttpSM::state_cache_open_read(int event, void *data)
           -cache_sm.get_last_error());
 
     SMDbg(dbg_ctl_http, "open read failed.");
+    if (cache_sm.get_last_error() == -ECACHE_ALT_MISS) {
+      cache_lookup_alt_miss = true;
+    }
     // A path that carries its own ";params" segment already hashes to the 9.2
     // key, so a compatibility lookup would just repeat the lookup that missed.
     if (cache_sm.get_last_error() != -ECACHE_DOC_BUSY && t_state.http_config_param->cache_try_compat_key_read &&
@@ -3175,14 +3214,14 @@ HttpSM::tunnel_handler_trailer(int event, void *data)
     return tunnel_handler(event, data);
   }
 
-  if (!ua_txn->expect_send_trailer()) {
-    if (!ua_txn->can_send_h2_trailer()) {
-      server_reader->consume(server_reader->read_avail());
-      SMDbg(dbg_ctl_http, "User agent transaction cannot send HTTP/2 trailers; dropping the origin trailer");
-      return tunnel_handler(event, data);
-    }
-    ua_txn->set_expect_send_trailer();
+  if (!ua_txn->can_send_h2_trailer()) {
+    server_reader->consume(server_reader->read_avail());
+    SMDbg(dbg_ctl_http, "User agent transaction cannot send HTTP/2 trailers; dropping the origin trailer");
+    return tunnel_handler(event, data);
   }
+  // The body has gone out, so this makes the trailer the next header block even if the client
+  // was told that a trailer follows before its response header or all of its body went out.
+  ua_txn->set_expect_send_trailer();
 
   MIOBuffer      *trailer_buffer = new_MIOBuffer(HTTP_HEADER_BUFFER_SIZE_INDEX);
   IOBufferReader *buf_start      = trailer_buffer->alloc_reader();
@@ -3236,8 +3275,8 @@ HttpSM::tunnel_handler_cache_fill(int event, void *data)
   HttpTunnelProducer *p = tunnel.add_producer(server_entry->vc, nbytes, buf_start, &HttpSM::tunnel_handler_server,
                                               HttpTunnelType_t::HTTP_SERVER, "http server");
 
-  bool const drop_chunked_trailers = t_state.http_config_param->oride.http_drop_chunked_trailers == 1;
-  bool const parse_chunk_strictly  = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+  bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+  bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
   tunnel.set_producer_chunking_action(p, 0, action, drop_chunked_trailers, parse_chunk_strictly);
   tunnel.set_producer_chunking_size(p, t_state.txn_conf->http_chunking_size);
 
@@ -3336,7 +3375,7 @@ HttpSM::tunnel_handler(int event, void * /* data ATS_UNUSED */)
 
   // If we had already received EOS, just go away. We would sometimes see
   // a WRITE event appear after receiving EOS from the server connection
-  if ((event == VC_EVENT_WRITE_READY || event == VC_EVENT_WRITE_COMPLETE) && server_entry->eos) {
+  if ((event == VC_EVENT_WRITE_READY || event == VC_EVENT_WRITE_COMPLETE) && server_entry != nullptr && server_entry->eos) {
     return 0;
   }
 
@@ -4834,7 +4873,7 @@ HttpSM::do_remap_request(bool run_inline)
   if (!ret && virtualhost_remap) {
     SMDbg(dbg_ctl_url_rewrite, "No virtualhost remap rules found: using global remap table");
     // May be null once shutdown has cleared the table; setup_for_remap() handles that.
-    m_remap = rewrite_table.load(std::memory_order_acquire);
+    m_remap = RewriteTable::load_leased();
     ret     = remapProcessor.setup_for_remap(&t_state, m_remap.get());
   }
 
@@ -5466,6 +5505,7 @@ HttpSM::do_cache_lookup_and_read()
     ATS_PROBE1(milestone_cache_open_read_begin, sm_id);
     milestones[TS_MILESTONE_CACHE_OPEN_READ_BEGIN] = ink_get_hrtime();
     t_state.cache_info.lookup_count++;
+    cache_lookup_alt_miss = false;
   }
   t_state.cache_lookup_result = HttpTransact::CacheLookupResult_t::NONE;
   URL *c_url                  = cache_lookup_url();
@@ -5500,7 +5540,13 @@ HttpSM::do_cache_delete_all_alts()
 {
   // Do not delete a non-existent object.
   ink_assert(t_state.cache_info.object_read);
+  do_cache_remove_url();
+}
 
+// Remove every stored response for the URL that was looked up.
+void
+HttpSM::do_cache_remove_url()
+{
   // Address the object that was looked up. A redirect follow can look up a
   // different URL than cache_info.lookup_url, which is set once and does not
   // track the redirect when the pristine host header is maintained.
@@ -5530,7 +5576,7 @@ HttpSM::do_cache_delete_all_alts()
 void
 HttpSM::do_cache_delete_compat_alts()
 {
-  // Same URL the lookup used; see do_cache_delete_all_alts().
+  // Same URL the lookup used; see do_cache_remove_url().
   URL *url = cache_lookup_url();
 
   // A path that carries its own ";params" segment hashes to the same key
@@ -6223,6 +6269,7 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
   opt.ssl_client_private_key_name = t_state.txn_conf->ssl_client_private_key_filename;
   opt.ssl_client_ca_cert_name     = t_state.txn_conf->ssl_client_ca_cert_filename;
   opt.ssl_client_ca_cert_path     = t_state.txn_conf->ssl_client_ca_cert_path;
+  opt.ssl_client_ca_rpk_name      = t_state.txn_conf->ssl_client_ca_rpk_filename;
   if (is_private()) {
     // If the connection to origin is private, don't try to negotiate the higher overhead H2
     opt.alpn_protocols_array_size = -1;
@@ -7008,8 +7055,8 @@ HttpSM::do_setup_client_request_body_tunnel(HttpVC_t to_vc_type)
 
   // The user agent and origin  may support chunked (HTTP/1.1) or not (HTTP/2)
   if (chunked) {
-    bool const drop_chunked_trailers = t_state.http_config_param->oride.http_drop_chunked_trailers == 1;
-    bool const parse_chunk_strictly  = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+    bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+    bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
     if (_ua.get_txn()->is_chunked_encoding_supported()) {
       if (server_txn->is_chunked_encoding_supported()) {
         tunnel.set_producer_chunking_action(p, 0, TunnelChunkingAction_t::PASSTHRU_CHUNKED_CONTENT, drop_chunked_trailers,
@@ -7081,6 +7128,16 @@ HttpSM::perform_transform_cache_write_action()
   }
 }
 
+// RFC 9111 Section 4.4: a non-error response to an unsafe request invalidates
+// the target URI, and with it each stored response for that URI.
+bool
+HttpSM::does_response_invalidate_url()
+{
+  HTTPHdr *response = &t_state.hdr_info.server_response;
+  return !HttpTransactHeaders::is_method_safe(&t_state.hdr_info.client_request) && response->valid() &&
+         !HttpTransactHeaders::is_status_an_error_response(response->status_get());
+}
+
 // void HttpSM::perform_cache_write_action()
 //
 //   Called to do cache write, delete and updates based
@@ -7096,8 +7153,12 @@ HttpSM::perform_cache_write_action()
   case HttpTransact::CacheAction_t::NO_ACTION:
 
   {
-    // Nothing to do
     cache_sm.end_both();
+    // No stored response matched the request, but the cache has other
+    // responses for the URL. An unsafe request invalidates them too.
+    if (cache_lookup_alt_miss && does_response_invalidate_url()) {
+      do_cache_remove_url();
+    }
     break;
   }
 
@@ -7107,6 +7168,14 @@ HttpSM::perform_cache_write_action()
   }
 
   case HttpTransact::CacheAction_t::DELETE: {
+    if (does_response_invalidate_url()) {
+      // Remove all the stored responses, not only the one that matched.
+      cache_sm.abort_write();
+      cache_sm.close_read();
+      do_cache_delete_all_alts();
+      t_state.cache_info.write_lock_state = HttpTransact::CacheWriteLock_t::INIT;
+      break;
+    }
     // Write close deletes the old alternate
     cache_sm.close_write();
     // That reached only one of the two keys the object can live under while
@@ -7252,14 +7321,26 @@ HttpSM::attach_server_session()
 
   NetVConnection *server_vc = server_txn->get_netvc();
 
-  // set flag for server session is SSL
-  if (server_vc->get_service<TLSBasicSupport>()) {
+  // Set on every attach, TLS or not, because an internal redirect can attach a plain-text origin
+  // session to an HttpSM that previously used a TLS one.
+  if (auto tbs = server_vc->get_service<TLSBasicSupport>(); tbs) {
     server_connection_is_ssl = true;
+
+    auto const sec_protocol = tbs->get_tls_protocol_name();
+    server_sec_protocol     = sec_protocol ? sec_protocol : "-";
+    auto const cipher       = tbs->get_tls_cipher_suite();
+    server_cipher_suite     = cipher ? cipher : "-";
+    auto const group        = tbs->get_tls_group();
+    server_security_group   = group.empty() ? "-" : group;
+  } else {
+    server_connection_is_ssl = false;
+    server_sec_protocol      = "-";
+    server_cipher_suite      = "-";
+    server_security_group    = "-";
   }
 
-  if (auto tsrs = server_vc->get_service<TLSSessionResumptionSupport>(); tsrs) {
-    server_ssl_reused = tsrs->getIsResumedOriginSSLSession();
-  }
+  auto const tsrs   = server_vc->get_service<TLSSessionResumptionSupport>();
+  server_ssl_reused = tsrs != nullptr && tsrs->getIsResumedOriginSSLSession();
 
   server_protocol = server_txn->get_protocol_string();
 
@@ -7450,8 +7531,8 @@ HttpSM::setup_cache_read_transfer()
   // this only applies to read-while-write cases where origin server sends a dynamically generated chunked content
   // w/o providing a Content-Length header
   if (t_state.client_info.receive_chunked_response) {
-    bool const drop_chunked_trailers = t_state.http_config_param->oride.http_drop_chunked_trailers == 1;
-    bool const parse_chunk_strictly  = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+    bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+    bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
     tunnel.set_producer_chunking_action(p, client_response_hdr_bytes, TunnelChunkingAction_t::CHUNK_CONTENT, drop_chunked_trailers,
                                         parse_chunk_strictly);
     tunnel.set_producer_chunking_size(p, t_state.txn_conf->http_chunking_size);
@@ -7720,10 +7801,21 @@ HttpSM::server_transfer_init(MIOBuffer *buf, int hdr_size)
 
   ink_assert(t_state.current.server != nullptr); // should have been set up if we're doing a transfer.
 
-  if (server_entry->eos == true) {
+  // An HTTP/2 origin that ended the stream with a trailer before the tunnel started has buffered
+  // the trailer after the body. Leave it there for the trailer tunnel.
+  IOBufferReader *server_reader = server_txn->get_remote_reader();
+  int64_t const   trailer_bytes = std::min(server_txn->get_received_trailer_length(), server_reader->read_avail());
+
+  // A response with no length ends when the server ends it. If an HTTP/2 origin has already
+  // ended the stream, no later event will say so, since the stream has delivered or dropped
+  // its final read event, so take that like an EOS. is_read_closed() is false for every other
+  // server transaction.
+  if (server_entry->eos == true ||
+      (t_state.hdr_info.response_content_length == HTTP_UNDEFINED_CL && server_txn->is_read_closed())) {
     // The server has shutdown on us already so the only data
     //  we'll get is already in the buffer
-    nbytes = server_txn->get_remote_reader()->read_avail() + hdr_size;
+    to_copy = server_reader->read_avail() - trailer_bytes;
+    nbytes  = to_copy + hdr_size;
   } else if (t_state.hdr_info.response_content_length == HTTP_UNDEFINED_CL) {
     // Chunked or otherwise, no length is defined. Pass -1 to tell the
     // tunnel that the size is unknown.
@@ -7738,14 +7830,14 @@ HttpSM::server_transfer_init(MIOBuffer *buf, int hdr_size)
   }
 
   // Next order of business if copy the remaining data from the header buffer into new buffer.
-  int64_t server_response_pre_read_bytes = buf->write(server_txn->get_remote_reader(), to_copy);
-  server_txn->get_remote_reader()->consume(server_response_pre_read_bytes);
+  int64_t server_response_pre_read_bytes = buf->write(server_reader, to_copy);
+  server_reader->consume(server_response_pre_read_bytes);
 
   //  If we know the length & copied the entire body
   //   of the document out of the header buffer make
   //   sure the server isn't screwing us by having sent too
   //   much.  If it did, we want to close the server connection
-  if (server_response_pre_read_bytes == to_copy && server_txn->get_remote_reader()->read_avail() > 0) {
+  if (server_response_pre_read_bytes == to_copy && server_reader->read_avail() > trailer_bytes) {
     t_state.current.server->keep_alive = HTTPKeepAlive::NO_KEEPALIVE;
   }
 
@@ -7776,7 +7868,7 @@ HttpSM::setup_server_transfer_to_transform()
 
   if (t_state.current.server->transfer_encoding == HttpTransact::TransferEncoding_t::CHUNKED) {
     client_response_hdr_bytes       = 0; // fixed by YTS Team, yamsat
-    bool const parse_chunk_strictly = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+    bool const parse_chunk_strictly = t_state.txn_conf->http_strict_chunk_parsing == 1;
     tunnel.set_producer_chunking_action(p, client_response_hdr_bytes, TunnelChunkingAction_t::DECHUNK_CONTENT,
                                         HttpTunnel::DROP_CHUNKED_TRAILERS, parse_chunk_strictly);
   }
@@ -7818,8 +7910,8 @@ HttpSM::setup_transfer_from_transform()
   this->setup_client_response_plugin_agents(p, client_response_hdr_bytes);
 
   if (t_state.client_info.receive_chunked_response) {
-    bool const drop_chunked_trailers = t_state.http_config_param->oride.http_drop_chunked_trailers == 1;
-    bool const parse_chunk_strictly  = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+    bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+    bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
     tunnel.set_producer_chunking_action(p, client_response_hdr_bytes, TunnelChunkingAction_t::CHUNK_CONTENT, drop_chunked_trailers,
                                         parse_chunk_strictly);
     tunnel.set_producer_chunking_size(p, t_state.txn_conf->http_chunking_size);
@@ -7875,6 +7967,13 @@ HttpSM::setup_server_transfer()
 
   nbytes = server_transfer_init(buf, hdr_size);
 
+  // If an HTTP/2 origin's trailer has already ended the stream, the client write is sized to the
+  // response header and body, so an HTTP/2 client could end its stream on the last DATA frame
+  // before tunnel_handler_server() marks that a trailer follows. Mark it now.
+  if (server_txn->expect_receive_trailer() && _ua.get_txn()->can_send_h2_trailer()) {
+    _ua.get_txn()->set_expect_send_trailer();
+  }
+
   HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::tunnel_handler);
 
   HttpTunnelProducer *p = tunnel.add_producer(server_entry->vc, nbytes, buf_start, &HttpSM::tunnel_handler_server,
@@ -7888,8 +7987,8 @@ HttpSM::setup_server_transfer()
 
   this->setup_client_response_plugin_agents(p, client_response_hdr_bytes);
 
-  bool const drop_chunked_trailers = t_state.http_config_param->oride.http_drop_chunked_trailers == 1;
-  bool const parse_chunk_strictly  = t_state.http_config_param->oride.http_strict_chunk_parsing == 1;
+  bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+  bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
   tunnel.set_producer_chunking_action(p, client_response_hdr_bytes, action, drop_chunked_trailers, parse_chunk_strictly);
   tunnel.set_producer_chunking_size(p, t_state.txn_conf->http_chunking_size);
   return p;
@@ -8341,106 +8440,6 @@ HttpSM::update_stats()
           print_all_http_handler_times();
       }
   */
-
-  // print slow requests if the threshold is set (> 0) and if we are over the time threshold
-  if (t_state.txn_conf->slow_log_threshold != 0 && ink_hrtime_from_msec(t_state.txn_conf->slow_log_threshold) < total_time) {
-    // Use the unmapped (pre-remap) URL so the slow log shows the incoming client URL.
-    // unmapped_url may not be valid if the transaction ended before reaching the remap
-    // stage (e.g. client timeout during header read, malformed request). In that case
-    // fall back to client_request URL which hasn't been remapped yet either.
-    char url_string[256] = "";
-    int  url_length      = 0;
-    if (t_state.unmapped_url.valid()) {
-      t_state.unmapped_url.string_get_buf(url_string, sizeof(url_string) - 1, &url_length);
-    } else {
-      int offset = 0;
-      int skip   = 0;
-      t_state.hdr_info.client_request.url_print(url_string, sizeof(url_string) - 1, &offset, &skip);
-      url_length = offset;
-    }
-    url_string[url_length] = 0; // NULL terminate the string
-
-    // unique id
-    char unique_id_string[128] = "";
-    if (auto field{t_state.hdr_info.client_request.value_get(static_cast<std::string_view>(MIME_FIELD_X_ID))}; !field.empty()) {
-      auto length{std::min(field.length(), sizeof(unique_id_string) - 1)};
-      memcpy(unique_id_string, field.data(), length);
-      unique_id_string[length] = 0; // NULL terminate the string
-    }
-
-    // set the fd for the request
-    int             fd = 0;
-    NetVConnection *vc = nullptr;
-    if (_ua.get_txn() != nullptr) {
-      vc = _ua.get_txn()->get_netvc();
-      if (vc != nullptr) {
-        fd = vc->get_socket();
-      } else {
-        fd = -1;
-      }
-    }
-    int  status = static_cast<int>(status_code);
-    char client_ip[INET6_ADDRSTRLEN];
-    // Log the operator-visible client IP (matches %<chi>) so the slow-request
-    // line is consistent with squid logs when :pp-clnt is in effect.
-    ats_ip_ntop(&t_state.effective_client_addr, client_ip, sizeof(client_ip));
-    Error("[%" PRId64 "] Slow Request: "
-          "client_ip: %s:%u "
-          "protocol: %s "
-          "url: %s "
-          "status: %d "
-          "unique id: %s "
-          "redirection_tries: %d "
-          "bytes: %" PRId64 " "
-          "fd: %d "
-          "client state: %d "
-          "server state: %d "
-          "ua_tls_handshake: %.3f "
-          "ua_begin: %.3f "
-          "ua_first_read: %.3f "
-          "ua_read_header_done: %.3f "
-          "cache_open_read_begin: %.3f "
-          "cache_open_read_end: %.3f "
-          "cache_open_write_begin: %.3f "
-          "cache_open_write_end: %.3f "
-          "dns_lookup_begin: %.3f "
-          "dns_lookup_end: %.3f "
-          "server_connect: %.3f "
-          "server_connect_end: %.3f "
-          "server_tls_handshake: %.3f "
-          "server_first_read: %.3f "
-          "server_read_header_done: %.3f "
-          "server_close: %.3f "
-          "ua_write: %.3f "
-          "ua_close: %.3f "
-          "sm_finish: %.3f "
-          "plugin_active: %.3f "
-          "plugin_total: %.3f",
-          sm_id, client_ip, t_state.effective_client_addr.host_order_port(),
-          _ua.get_txn() ? _ua.get_txn()->get_protocol_string() : "-1", url_string, status, unique_id_string, redirection_tries,
-          client_response_body_bytes, fd, t_state.client_info.state, t_state.server_info.state,
-          milestones.difference_sec(TS_MILESTONE_TLS_HANDSHAKE_START, TS_MILESTONE_TLS_HANDSHAKE_END),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_BEGIN),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_FIRST_READ),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_READ_HEADER_DONE),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_READ_BEGIN),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_READ_END),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_WRITE_BEGIN),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_WRITE_END),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_DNS_LOOKUP_BEGIN),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_DNS_LOOKUP_END),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_CONNECT),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_CONNECT_END),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_TLS_HANDSHAKE_END),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_FIRST_READ),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_READ_HEADER_DONE),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_CLOSE),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_BEGIN_WRITE),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_CLOSE),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_SM_FINISH),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_PLUGIN_ACTIVE),
-          milestones.difference_sec(TS_MILESTONE_SM_START, TS_MILESTONE_PLUGIN_TOTAL));
-  }
 }
 
 //

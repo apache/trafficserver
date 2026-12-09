@@ -27,6 +27,7 @@ The maximum number of certificates to keep in memory. If more certificates are l
 
 --store <path>
 The directory to use as the root of file system certificate store.
+The store also holds certifier-leaf.key, the key pair that every served certificate is issued for. It is created on first start if absent.
 
 Note:
 Use OpenSSL 1.0.2 and above.

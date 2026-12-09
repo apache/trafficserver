@@ -124,12 +124,18 @@ private:
     template <class Duration2> constexpr TimePoint(const time_point<Clock, Duration2> &t) : time_point(t) {}
   };
 
-  /// Time that the last item was emitted.
-  std::atomic<TimePoint> _last_allowed_time{TimePoint()};
+  /** Time that the last item was emitted.
+   *
+   * The constructor starts this at the earliest representable time so that the
+   * first call is allowed. The steady clock's epoch is usually boot time, so
+   * starting there would throttle the first call whenever the host has been up
+   * for less than the interval.
+   */
+  std::atomic<TimePoint> _last_allowed_time;
 
   /// The minimum number of microseconds desired between actions.
   std::atomic<std::chrono::microseconds> _interval{std::chrono::microseconds{0}};
 
-  /// The number of calls to Throttler since the last
-  uint64_t _suppressed_count = 0;
+  /// The number of suppressed calls since the last unsuppressed one or counter reset.
+  std::atomic<uint64_t> _suppressed_count{0};
 };

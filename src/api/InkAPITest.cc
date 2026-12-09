@@ -3193,23 +3193,22 @@ checkHttpTxnClientProtocolStackContains(SocketTest *test, void *data)
   return TS_EVENT_CONTINUE;
 }
 
-// This func is called by us from mytest_handler to check for TSHttpTxnNextStrategyGet
+// This func is called by us from mytest_handler to check TSHttpTxnNextHopStrategySet/Get.
+// No strategies are loaded here, so only rejection of an invalid handle is exercised.
 static int
-checkHttpTxnNextHopStrategyGet(SocketTest *test, void *data)
+checkHttpTxnNextHopStrategySetGet(SocketTest *test, void *data)
 {
   TSHttpTxn txnp = static_cast<TSHttpTxn>(data);
 
-  // this is an invalid pointer but the contents don't matter for this test.
-  void const *const exp = reinterpret_cast<void *>(0x01);
+  test->test_next_hop_strategy_get = true;
 
-  void const *const strategy = TSHttpTxnNextHopStrategyGet(txnp);
-  if (strategy == exp) {
-    test->test_next_hop_strategy_get = true;
-    SDK_RPRINT(test->regtest, "TSHttpTxnNextHopStrategyGet", "TestCase1", TC_PASS, "ok");
+  TSHttpTxnNextHopStrategySet(txnp, reinterpret_cast<TSStrategy>(0x01));
+  if (TSStrategy const strategy = TSHttpTxnNextHopStrategyGet(txnp); strategy == nullptr) {
+    SDK_RPRINT(test->regtest, "TSHttpTxnNextHopStrategySet", "TestCase1", TC_PASS, "ok");
   } else {
     test->test_next_hop_strategy_get = false;
-    SDK_RPRINT(test->regtest, "TSHttpTxnNextHopStrategyGet", "TestCase1", TC_FAIL, "Value's Mismatch [expected '%jx', got '%jx'",
-               exp, strategy);
+    SDK_RPRINT(test->regtest, "TSHttpTxnNextHopStrategySet", "TestCase1", TC_FAIL, "Invalid handle accepted [got '%p']",
+               static_cast<void const *>(strategy));
   }
 
   return TS_EVENT_CONTINUE;
@@ -3545,10 +3544,7 @@ mytest_handler(TSCont contp, TSEvent event, void *data)
     }
     TSHttpTxnCntlSet(static_cast<TSHttpTxn>(data), TS_HTTP_CNTL_SKIP_REMAPPING, true);
 
-    // Set the strategy pointer here
-    // this is an invalid pointer but the contents don't matter for this test.
-    TSHttpTxnNextHopStrategySet(static_cast<TSHttpTxn>(data), (void *)0x01);
-
+    checkHttpTxnNextHopStrategySetGet(test, data);
     checkHttpTxnClientReqGet(test, data);
 
     TSHttpTxnReenable(static_cast<TSHttpTxn>(data), TS_EVENT_HTTP_CONTINUE);
@@ -3565,7 +3561,6 @@ mytest_handler(TSCont contp, TSEvent event, void *data)
 
     checkHttpTxnClientIPGet(test, data);
     checkHttpTxnServerIPGet(test, data);
-    checkHttpTxnNextHopStrategyGet(test, data);
 
     TSHttpTxnReenable(static_cast<TSHttpTxn>(data), TS_EVENT_HTTP_CONTINUE);
     test->reenable_mask |= 8;
@@ -6130,6 +6125,7 @@ REGRESSION_TEST(SDK_API_TSMimeHdrParse)(RegressionTest *test, int /* atype ATS_U
       if (TSMBufferDestroy(bufp2) == TS_ERROR) {
         SDK_RPRINT(test, "TSMimeHdrCopy", "TestCase1", TC_FAIL, "Error in Destroying MBuffer");
       }
+      bufp2 = nullptr;
     } else {
       if (TSMimeHdrCopy(bufp2, mime_hdr_loc2, bufp1, mime_hdr_loc1) == TS_ERROR) {
         SDK_RPRINT(test, "TSMimeHdrCopy", "TestCase1", TC_FAIL, "TSMimeHdrCopy returns TS_ERROR");
@@ -6313,7 +6309,8 @@ REGRESSION_TEST(SDK_API_TSMimeHdrParse)(RegressionTest *test, int /* atype ATS_U
     SDK_RPRINT(test, "TSMimeHdrFieldCopy", "TestCase1", TC_FAIL, "Unable to run test as bufp2 might not have been created");
   }
 
-  if ((TSMimeHdrDestroy(bufp1, mime_hdr_loc1) == TS_ERROR) || (TSMimeHdrDestroy(bufp2, mime_hdr_loc2) == TS_ERROR) ||
+  if ((TSMimeHdrDestroy(bufp1, mime_hdr_loc1) == TS_ERROR) ||
+      (bufp2 != nullptr && TSMimeHdrDestroy(bufp2, mime_hdr_loc2) == TS_ERROR) ||
       (TSMimeHdrDestroy(bufp3, mime_hdr_loc3) == TS_ERROR)) {
     SDK_RPRINT(test, "", "TestCase", TC_FAIL, "TSMimeHdrDestroy returns TS_ERROR");
   }
@@ -6323,7 +6320,7 @@ REGRESSION_TEST(SDK_API_TSMimeHdrParse)(RegressionTest *test, int /* atype ATS_U
     test_passed_handle_mloc_release = false;
   }
 
-  if (TSHandleMLocRelease(bufp2, TS_NULL_MLOC, mime_hdr_loc2) == TS_ERROR) {
+  if (bufp2 != nullptr && TSHandleMLocRelease(bufp2, TS_NULL_MLOC, mime_hdr_loc2) == TS_ERROR) {
     SDK_RPRINT(test, "TSHandleMLocRelease", "TestCase11|12|13", TC_FAIL, "Unable to release mime_hdr_loc2 to Mime Hdrs");
     test_passed_handle_mloc_release = false;
   }
@@ -6337,7 +6334,7 @@ REGRESSION_TEST(SDK_API_TSMimeHdrParse)(RegressionTest *test, int /* atype ATS_U
     SDK_RPRINT(test, "", "TestCase", TC_FAIL, "TSMBufferDestroy(bufp1) returns TS_ERROR");
   }
 
-  if (TSMBufferDestroy(bufp2) == TS_ERROR) {
+  if (bufp2 != nullptr && TSMBufferDestroy(bufp2) == TS_ERROR) {
     SDK_RPRINT(test, "", "TestCase", TC_FAIL, "TSMBufferDestroy(bufp2) returns TS_ERROR");
   }
 

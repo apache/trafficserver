@@ -180,7 +180,8 @@ watchdog_apply_backlog(NetAccept *na)
 static void
 safe_delay(int msec)
 {
-  UnixSocket::poll(nullptr, 0, msec);
+  // A poll on no descriptors is only a sleep and has nothing to report.
+  (void)UnixSocket::poll(nullptr, 0, msec);
 }
 
 //
@@ -960,7 +961,6 @@ NetAccept::acceptFastEvent(int event, void *ep)
     // We must be holding the lock already to do later do_io_read's
     SCOPED_MUTEX_LOCK(lock, vc->mutex, e->ethread);
     vc->handleEvent(EVENT_NONE, nullptr);
-    vc = nullptr;
   } while (count < additional_accepts);
 
 Ldone:

@@ -914,12 +914,22 @@ do_cookies_prevent_caching(int cookies_conf, HTTPHdr *request, HTTPHdr *response
   return false; // Non text objects can be cached
 }
 
+// A method that is not well-known has an index of -1. A non-error response to
+// it invalidates every stored response for the URL unless the method is safe
+// (RFC 9111, Section 4.4).
 inline static bool
-does_method_require_cache_copy_deletion(const OverridableHttpConfigParams *http_config_param, const int method)
+is_unknown_method_unsafe(HttpTransact::State *s)
 {
+  return s->method < 0 && !HttpTransactHeaders::is_method_safe(&s->hdr_info.client_request);
+}
+
+inline static bool
+does_method_require_cache_copy_deletion(HttpTransact::State *s)
+{
+  int const method = s->method;
   return ((method != HTTP_WKSIDX_GET) &&
           (method == HTTP_WKSIDX_DELETE || method == HTTP_WKSIDX_PURGE || method == HTTP_WKSIDX_PUT ||
-           (http_config_param->cache_post_method != 1 && method == HTTP_WKSIDX_POST)));
+           is_unknown_method_unsafe(s) || (s->txn_conf->cache_post_method != 1 && method == HTTP_WKSIDX_POST)));
 }
 
 inline static bool
@@ -2585,9 +2595,13 @@ HttpTransact::issue_revalidate(State *s)
     // request to the server. is_cache_response_returnable will ensure
     // that we forward the request. We now specify what the cache
     // action should be when the response is received.
-    if (does_method_require_cache_copy_deletion(s->txn_conf, s->method)) {
+    if (does_method_require_cache_copy_deletion(s)) {
       s->cache_info.action = CacheAction_t::PREPARE_TO_DELETE;
       TxnDbg(dbg_ctl_http_seq, "cache action: DELETE");
+      // The request stays unconditional and the action stays a delete. With an
+      // update, an error response from the origin counts as a revalidation,
+      // and the client gets the stored response in place of the error.
+      return;
     } else {
       s->cache_info.action = CacheAction_t::PREPARE_TO_UPDATE;
       TxnDbg(dbg_ctl_http_seq, "cache action: UPDATE");
@@ -3547,7 +3561,7 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
   }
   // We do a cache lookup for some non-GET requests as well.
   // We must, however, not cache the responses to these requests.
-  if (does_method_require_cache_copy_deletion(s->txn_conf, s->method) && s->api_req_cacheable == false) {
+  if (does_method_require_cache_copy_deletion(s) && s->api_req_cacheable == false) {
     s->cache_info.action = CacheAction_t::NO_ACTION;
   } else if ((s->hdr_info.client_request.presence(MIME_PRESENCE_RANGE) && !s->txn_conf->cache_range_write) ||
              does_method_effect_cache(s->method) == false || s->range_setup == RangeSetup_t::NOT_SATISFIABLE ||
@@ -5283,8 +5297,11 @@ HttpTransact::handle_transform_cache_write(State *s)
 
   switch (s->cache_info.write_lock_state) {
   case CacheWriteLock_t::SUCCESS:
-    // We were able to get the lock for the URL vector in the cache
-    s->cache_info.transform_action = CacheAction_t::WRITE;
+    // We were able to get the lock for the URL vector in the cache. The source of
+    // the transform can fail while the open write is pending, and the state
+    // machine then clears cache_transformed. Do not store the transform of a
+    // truncated document.
+    s->cache_info.transform_action = s->api_info.cache_transformed ? CacheAction_t::WRITE : CacheAction_t::NO_ACTION;
     break;
   case CacheWriteLock_t::FAIL:
     // No write lock, ignore the cache
@@ -6641,8 +6658,11 @@ HttpTransact::is_request_cache_lookupable(State *s)
     SET_VIA_STRING(VIA_DETAIL_TUNNEL, VIA_DETAIL_TUNNEL_CACHE_OFF);
     return false;
   }
-  // GET, HEAD, POST, DELETE, and PUT are all cache lookupable
-  if (!HttpTransactHeaders::is_method_cache_lookupable(s->method) && s->api_req_cacheable == false) {
+  // GET, HEAD, POST, DELETE, PUT, PURGE and PUSH are cache lookupable. The URL
+  // of an unsafe method that is not well-known is also looked up, to remove the
+  // stored responses.
+  if (!HttpTransactHeaders::is_method_cache_lookupable(s->method) && !is_unknown_method_unsafe(s) &&
+      s->api_req_cacheable == false) {
     SET_VIA_STRING(VIA_DETAIL_TUNNEL, VIA_DETAIL_TUNNEL_METHOD);
     return false;
   }
@@ -9286,10 +9306,6 @@ HttpTransact::client_result_stat(State *s, ink_hrtime total_time, ink_hrtime req
   case ClientTransactionResult_t::ERROR_ABORT:
     Metrics::Counter::increment(http_rsb.ua_counts_errors_aborts);
     Metrics::Counter::increment(http_rsb.ua_msecs_errors_aborts, total_msec);
-    break;
-  case ClientTransactionResult_t::ERROR_POSSIBLE_ABORT:
-    Metrics::Counter::increment(http_rsb.ua_counts_errors_possible_aborts);
-    Metrics::Counter::increment(http_rsb.ua_msecs_errors_possible_aborts, total_msec);
     break;
   case ClientTransactionResult_t::ERROR_CONNECT_FAIL:
     Metrics::Counter::increment(http_rsb.ua_counts_errors_connect_failed);

@@ -373,6 +373,11 @@ protected:
   {
     this->attributes = HttpProxyPort::TRANSPORT_BLIND_TUNNEL;
   }
+  bool
+  _is_handshake_rejected() const override
+  {
+    return sslHandshakeStatus == SSLHandshakeStatus::SSL_HANDSHAKE_ERROR;
+  }
 
 private:
   std::string_view map_tls_protocol_to_tag(const char *proto_string) const;

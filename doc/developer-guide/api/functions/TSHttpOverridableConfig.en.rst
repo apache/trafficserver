@@ -167,7 +167,6 @@ TSOverridableConfigKey Value                                               Confi
 :enumerator:`TS_CONFIG_HTTP_RESPONSE_SERVER_STR`                         :ts:cv:`proxy.config.http.response_server_str`
 :enumerator:`TS_CONFIG_HTTP_SEND_HTTP11_REQUESTS`                        :ts:cv:`proxy.config.http.send_http11_requests`
 :enumerator:`TS_CONFIG_HTTP_SERVER_SESSION_SHARING_MATCH`                :ts:cv:`proxy.config.http.server_session_sharing.match`
-:enumerator:`TS_CONFIG_HTTP_SLOW_LOG_THRESHOLD`                          :ts:cv:`proxy.config.http.slow.log.threshold`
 :enumerator:`TS_CONFIG_HTTP_TRANSACTION_ACTIVE_TIMEOUT_IN`               :ts:cv:`proxy.config.http.transaction_active_timeout_in`
 :enumerator:`TS_CONFIG_HTTP_TRANSACTION_ACTIVE_TIMEOUT_OUT`              :ts:cv:`proxy.config.http.transaction_active_timeout_out`
 :enumerator:`TS_CONFIG_HTTP_TRANSACTION_NO_ACTIVITY_TIMEOUT_IN`          :ts:cv:`proxy.config.http.transaction_no_activity_timeout_in`
@@ -195,6 +194,7 @@ TSOverridableConfigKey Value                                               Confi
 :enumerator:`TS_CONFIG_SSL_CLIENT_PRIVATE_KEY_FILENAME`                  :ts:cv:`proxy.config.ssl.client.private_key.filename`
 :enumerator:`TS_CONFIG_SSL_CLIENT_CA_CERT_FILENAME`                      :ts:cv:`proxy.config.ssl.client.CA.cert.filename`
 :enumerator:`TS_CONFIG_SSL_CLIENT_CA_CERT_PATH`                          :ts:cv:`proxy.config.ssl.client.CA.cert.path`
+:enumerator:`TS_CONFIG_SSL_CLIENT_CA_RPK_FILENAME`                       :ts:cv:`proxy.config.ssl.client.CA.rpk.filename`
 :enumerator:`TS_CONFIG_HTTP_HOST_RESOLUTION_PREFERENCE`                  :ts:cv:`proxy.config.hostdb.ip_resolve`
 :enumerator:`TS_CONFIG_PLUGIN_VC_DEFAULT_BUFFER_INDEX`                   :ts:cv:`proxy.config.plugin.vc.default_buffer_index`
 :enumerator:`TS_CONFIG_PLUGIN_VC_DEFAULT_BUFFER_WATER_MARK`              :ts:cv:`proxy.config.plugin.vc.default_buffer_water_mark`

@@ -74,6 +74,17 @@ SSL/TLS
    The number of SSL connections to origin servers which were terminated due to
    unsupported SSL/TLS protocol versions, since statistics collection began.
 
+.. ts:stat:: global proxy.process.ssl.client_hello_raw_parse_failure integer
+   :type: counter
+
+   The number of inbound TLS handshakes whose raw ClientHello extensions could
+   not be parsed, since statistics collection began. Only OpenSSL builds parse
+   the raw ClientHello. OpenSSL rejects such malformed ClientHellos too, most of
+   them before any plugin sees the ClientHello, so these handshakes do not
+   complete and this counter does not indicate missing fingerprints. If a plugin
+   does see one, ``TSClientHello::get_extension_types()`` falls back to the
+   extensions OpenSSL recognizes.
+
 .. ts:stat:: global proxy.process.ssl.ssl_error_ssl integer
    :type: counter
 
@@ -163,6 +174,31 @@ SSL/TLS
 
    The total number of outbound SSL/TLS handshakes successfully performed since
    statistics collection began.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_sslv3 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated SSLv3.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_tlsv1 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated TLSv1.0.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_tlsv11 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated TLSv1.1.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_tlsv12 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated TLSv1.2.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_tlsv13 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated TLSv1.3.
 
 .. ts:stat:: global proxy.process.ssl.total_ticket_keys_renewed integer
    :type: counter

@@ -121,6 +121,12 @@ MMConditionGeo::get_geo_string(const sockaddr *addr, void *geo_handle) const
     return ret;
   }
 
+  // No address, e.g. INBOUND_IP_SOURCE PROXY on a connection without a PROXY header.
+  if (addr == nullptr) {
+    Dbg(pi_dbg_ctl, "No client address; using default value");
+    return ret;
+  }
+
   MMDB_lookup_result_s result = MMDB_lookup_sockaddr(&handle->db, addr, &mmdb_error);
 
   if (MMDB_SUCCESS != mmdb_error) {
@@ -174,6 +180,12 @@ MMConditionGeo::get_geo_int(const sockaddr *addr, void *geo_handle) const
 
   if (handle == nullptr) {
     Dbg(pi_dbg_ctl, "MaxMind not initialized; using default value");
+    return ret;
+  }
+
+  // No address, e.g. INBOUND_IP_SOURCE PROXY on a connection without a PROXY header.
+  if (addr == nullptr) {
+    Dbg(pi_dbg_ctl, "No client address; using default value");
     return ret;
   }
 

@@ -353,7 +353,7 @@ SSLNetVConnection::read_raw_data()
     }
   }
 
-  if (!this->haveCheckedProxyProtocol) {
+  if (!this->haveCheckedProxyProtocol && r > 0) {
     // The PROXY Protocol, by spec, is designed to require only the first TCP packet of bytes
     // because it is under typical MTU. So we only need to perform the following inspection on the
     // first packet.
@@ -516,6 +516,23 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
     Dbg(dbg_ctl_ssl, "client renegotiation setting read signal error");
     return;
   }
+  // A plugin rejected an inbound connection by reenabling a TLS hook with
+  // TS_EVENT_ERROR. getSSLHandShakeComplete() is true in this state, so without
+  // this check a rejection before or between SSL_accept calls would skip the
+  // handshake and leave the connection open with nothing left to close it.
+  // Outbound connections are excluded: a TS_SSL_VERIFY_SERVER_HOOK error under
+  // a PERMISSIVE policy must let the origin handshake continue. A rejecting
+  // plugin's reenable still hands the connection to any later plugin on the
+  // hook, so wait for that plugin's reenable rather than freeing the VC it holds.
+  if (get_context() == NET_VCONNECTION_IN && is_handshake_rejected()) {
+    if (this->is_invoked_state()) {
+      return;
+    }
+    this->read.triggered = 0;
+    this->_readSignalError(nh, -ENET_SSL_FAILED);
+    Dbg(dbg_ctl_ssl, "plugin rejected the TLS handshake, setting read signal error");
+    return;
+  }
 
   // If it is not enabled, lower its priority.  This allows
   // a fast connection to speed match a slower connection by
@@ -554,7 +571,9 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
       // forwarding on the handshake buffer, so the
       // SSLNextProtocolTrampoline has a chance to do its
       // thing before forwarding the buffers.
-      this->readSignalDone(VC_EVENT_READ_COMPLETE, nh);
+      if (this->readSignalDone(VC_EVENT_READ_COMPLETE, nh) == EVENT_DONE) {
+        return;
+      }
 
       // If the handshake isn't set yet, this means the tunnel
       // decision was make in the SNI callback.  We must move
@@ -587,14 +606,15 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
       this->read.triggered = 0;
       this->_readSignalError(nh, err);
     } else if (ret == SSL_HANDSHAKE_WANT_READ || ret == SSL_HANDSHAKE_WANT_ACCEPT) {
-      if (SSLConfigParams::ssl_handshake_timeout_in > 0) {
+      // The limit is for handshakes with clients. An outbound handshake is left to the timeouts of the code that opened it.
+      if (SSLConfigParams::ssl_handshake_timeout_in > 0 && this->get_context() == NET_VCONNECTION_IN) {
         double handshake_time = (static_cast<double>(ink_get_hrtime() - this->get_tls_handshake_begin_time()) / 1000000000);
         Dbg(dbg_ctl_ssl, "ssl handshake for vc %p, took %.3f seconds, configured handshake_timer: %d", this, handshake_time,
             SSLConfigParams::ssl_handshake_timeout_in);
         if (handshake_time > SSLConfigParams::ssl_handshake_timeout_in) {
           Dbg(dbg_ctl_ssl, "ssl handshake for vc %p, expired, release the connection", this);
           read.triggered = 0;
-          nh->read_ready_list.remove(this);
+          nh->run_queue.read_ready_list.remove(this);
           this->_readSignalError(nh, ETIMEDOUT);
           return;
         }
@@ -612,12 +632,12 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
         read.triggered = 0;
       }
       if (!read.triggered) {
-        nh->read_ready_list.remove(this);
+        nh->run_queue.read_ready_list.remove(this);
       }
       readReschedule(nh);
     } else if (ret == SSL_HANDSHAKE_WANT_CONNECT || ret == SSL_HANDSHAKE_WANT_WRITE) {
       write.triggered = 0;
-      nh->write_ready_list.remove(this);
+      nh->run_queue.write_ready_list.remove(this);
       writeReschedule(nh);
     } else if (ret == EVENT_DONE) {
       Dbg(dbg_ctl_ssl, "ssl handshake EVENT_DONE ntodo=%" PRId64, ntodo);
@@ -629,7 +649,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
       } else {
         read.triggered = 1;
         if (read.enabled) {
-          nh->read_ready_list.in_or_enqueue(this);
+          nh->run_queue.read_ready_list.in_or_enqueue(this);
         }
       }
     } else if (ret == SSL_WAIT_FOR_HOOK || ret == SSL_WAIT_FOR_ASYNC) {
@@ -689,7 +709,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
     // reset the trigger and remove from the ready queue
     // we will need to be retriggered to read from this socket again
     read.triggered = 0;
-    nh->read_ready_list.remove(this);
+    nh->run_queue.read_ready_list.remove(this);
     Dbg(dbg_ctl_ssl, "read finished - would block");
     break;
 
@@ -1275,11 +1295,13 @@ SSLNetVConnection::_sslStartHandShake(int event, int &err)
       SSL_set_verify(this->ssl, SSL_VERIFY_PEER, verify_callback);
 
 #if TS_USE_RPK
-      // Offer and/or pin RFC 7250 raw public keys when this next hop is configured for them.
+      // Offer and/or pin RFC 7250 raw public keys when this next hop or the global configuration asks for them.
       // Both are advertised alongside X.509, so a next hop that doesn't (yet) support RPK -- a
       // normal state during a rolling upgrade -- negotiates down to a certificate exchange.
-      if (nps && (nps->client_rpk_enabled || nps->server_rpk_ca)) {
-        if (!ssl_client_setup_rpk(this->ssl, nps->client_rpk_enabled, nps->server_rpk_ca, nps->server_rpk_ca_digest)) {
+      bool const offer_rpk = nps != nullptr && nps->client_rpk_enabled;
+      auto const trusted   = origin_trusted_rpk(options.ssl_client_ca_rpk_name, options.ssl_client_ca_cert_path, nps, params);
+      if (offer_rpk || trusted.keys != nullptr) {
+        if (!ssl_client_setup_rpk(this->ssl, offer_rpk, trusted.keys, trusted.digest)) {
           SSLErrorVC(this, "failed to configure raw public keys for the outbound connection");
           return EVENT_ERROR;
         }
@@ -1647,13 +1669,13 @@ SSLNetVConnection::sslClientHandShakeEvent(int &err)
         if (total_written > 0) {
           vio.ndone += total_written;
           if (vio.ntodo() != 0) {
-            return SSL_WAIT_FOR_HOOK;
+            return SSL_HANDSHAKE_WANT_WRITE;
           }
         }
 
         if (r < 0) {
           if (r == -EAGAIN || r == -ENOTCONN || -r == EINPROGRESS) {
-            return SSL_WAIT_FOR_HOOK;
+            return SSL_HANDSHAKE_WANT_WRITE;
           } else {
             return EVENT_ERROR;
           }
@@ -1713,6 +1735,7 @@ SSLNetVConnection::sslClientHandShakeEvent(int &err)
     }
 
     Metrics::Counter::increment(ssl_rsb.total_success_handshake_count_out);
+    this->_update_end_of_outbound_handshake_stats();
 
     sslHandshakeStatus = SSLHandshakeStatus::SSL_HANDSHAKE_DONE;
 
@@ -2010,7 +2033,7 @@ SSLNetVConnection::_beReadyToTransferData()
     // we should still be under the connect timeout and shouldn't bother
     // the state machine until the TLS handshake is complete
     this->write.triggered = 0;
-    nh->write_ready_list.remove(this);
+    nh->run_queue.write_ready_list.remove(this);
   }
 
   int err{0}, ret{0};
@@ -2026,16 +2049,16 @@ SSLNetVConnection::_beReadyToTransferData()
     this->_writeSignalError(nh, err);
   } else if (ret == SSL_HANDSHAKE_WANT_READ || ret == SSL_HANDSHAKE_WANT_ACCEPT) {
     this->read.triggered = 0;
-    nh->read_ready_list.remove(this);
+    nh->run_queue.read_ready_list.remove(this);
     this->readReschedule(nh);
   } else if (ret == SSL_HANDSHAKE_WANT_CONNECT || ret == SSL_HANDSHAKE_WANT_WRITE) {
     this->write.triggered = 0;
-    nh->write_ready_list.remove(this);
+    nh->run_queue.write_ready_list.remove(this);
     this->writeReschedule(nh);
   } else if (ret == EVENT_DONE) {
     this->write.triggered = 1;
     if (this->write.enabled) {
-      nh->write_ready_list.in_or_enqueue(this);
+      nh->run_queue.write_ready_list.in_or_enqueue(this);
     }
     // If this was driven by a zero length read, signal complete when
     // the handshake is complete. Otherwise set up for continuing read
@@ -2316,6 +2339,8 @@ SSLNetVConnection::_verify_certificate(X509_STORE_CTX * /* ctx ATS_UNUSED */)
   // We could pass a structure that has both a cert to verify and a NetVC.
   // It would allow us to remove confusing TSSslVerifyCTX and its internal implementation that are only available during a very
   // limited time.
+  SSLHandshakeStatus const status_before_hooks = this->sslHandshakeStatus;
+
   if (get_context() == NET_VCONNECTION_IN) {
     this->callHooks(TS_EVENT_SSL_VERIFY_CLIENT /* , ctx */);
   } else {
@@ -2323,6 +2348,10 @@ SSLNetVConnection::_verify_certificate(X509_STORE_CTX * /* ctx ATS_UNUSED */)
   }
 
   if (this->sslHandshakeStatus == SSLHandshakeStatus::SSL_HANDSHAKE_ERROR) {
+    // The rejection reaches the handshake through the verify callback, which fails it or, for an
+    // origin under PERMISSIVE, lets it continue. Left in place, the error status would mark a
+    // continuing handshake complete before it is, so the steps that run when it completes would be skipped.
+    this->sslHandshakeStatus = status_before_hooks;
     return 1;
   }
 

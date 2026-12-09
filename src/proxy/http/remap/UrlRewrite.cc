@@ -211,6 +211,7 @@ UrlRewrite::_destroyTable(std::unique_ptr<URLTable> &h_table)
     for (auto &it : *h_table) {
       delete it.second;
     }
+    h_table->clear();
   }
 }
 
@@ -261,47 +262,6 @@ UrlRewrite::PrintStore(const MappingsStore &store) const
   }
 }
 
-std::string
-UrlRewrite::PrintRemapHits()
-{
-  std::string result;
-  result += PrintRemapHitsStore(forward_mappings);
-  result += PrintRemapHitsStore(reverse_mappings);
-  result += PrintRemapHitsStore(permanent_redirects);
-  result += PrintRemapHitsStore(temporary_redirects);
-  result += PrintRemapHitsStore(forward_mappings_with_recv_port);
-
-  if (result.size() > 2) {
-    result.pop_back(); // remove the trailing \n
-    result.pop_back(); // remove the trailing ,
-    result = "{\"list\": [\n" + result + " \n]}";
-  }
-
-  return result;
-}
-
-/** Debugging method. */
-std::string
-UrlRewrite::PrintRemapHitsStore(MappingsStore &store)
-{
-  std::string result;
-  if (store.hash_lookup) {
-    for (auto &it : *store.hash_lookup) {
-      result += it.second->PrintUrlMappingPathIndex();
-    }
-  }
-
-  if (!store.regex_list.empty()) {
-    forl_LL(RegexMapping, list_iter, store.regex_list)
-    {
-      result += list_iter->url_map->PrintRemapHitCount();
-      result += ",\n";
-    }
-  }
-
-  return result;
-}
-
 /**
   If a remapping is found, returns a pointer to it otherwise NULL is
   returned.
@@ -318,7 +278,7 @@ UrlRewrite::_tableLookup(std::unique_ptr<URLTable> &h_table, URL *request_url, i
   url_mapping         *um        = nullptr;
   int                  ht_result = 0;
 
-  if (auto it = h_table->find(request_host); it != h_table->end()) {
+  if (auto it = h_table->find(std::string_view{request_host, static_cast<size_t>(request_host_len)}); it != h_table->end()) {
     ht_result = 1;
     ht_entry  = it->second;
   }
@@ -737,7 +697,6 @@ UrlRewrite::_addToStore(MappingsStore &store, url_mapping *new_mapping, RegexMap
   bool retval;
 
   new_mapping->setRank(count); // Use the mapping rules number count for rank
-  new_mapping->setRemapKey();  // Used for remap hit stats
   if (is_cur_mapping_regex) {
     store.regex_list.enqueue(reg_map);
     retval = true;
@@ -918,8 +877,8 @@ UrlRewrite::TableInsert(std::unique_ptr<URLTable> &h_table, url_mapping *mapping
       return false;
     }
   } else {
-    ht_contents = new UrlMappingPathIndex();
-    h_table->emplace(src_host, ht_contents);
+    ht_contents = new UrlMappingPathIndex(src_host);
+    h_table->emplace(ht_contents->host(), ht_contents);
   }
   if (!ht_contents->Insert(mapping)) {
     // Trie::Insert only fails due to an attempt to add a duplicate entry.
@@ -962,9 +921,6 @@ UrlRewrite::_mappingLookup(MappingsStore &mappings, URL *request_url, int reques
                           mapping_container)) {
     Dbg(dbg_ctl_url_rewrite, "Using regex mapping with rank %d", (mapping_container.getMapping())->getRank());
     retval = true;
-  }
-  if (retval) {
-    (mapping_container.getMapping())->incrementCount();
   }
   return retval;
 }

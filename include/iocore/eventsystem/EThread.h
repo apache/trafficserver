@@ -292,13 +292,16 @@ public:
   */
   Event *schedule_every_local(Continuation *c, ink_hrtime aperiod, int callback_event = EVENT_INTERVAL, void *cookie = nullptr);
 
-  /** Schedule an event called once when the thread is spawned.
+  /** Schedule an event called once when the thread starts.
 
-      This is useful only for regular threads and if called before @c Thread::start. The event will be
-      called first before the event loop.
+      Call before @c Thread::start. This replaces any existing start event, including the event
+      passed to a dedicated thread's constructor. At startup, the thread passes @a ev to @a c's
+      handler, before the event loop on regular threads.
 
-      @note This will override the event for a dedicate thread so that this is called instead of the
-      event passed to the constructor.
+      @param[in] c Continuation to call back when the thread starts.
+      @param[in] ev Event code passed to @a c's handler (defaults to @c EVENT_IMMEDIATE).
+      @param[in] cookie User-defined pointer stored in the start event's @c cookie field.
+      @return Start event scheduled on this thread.
   */
   Event *schedule_spawn(Continuation *c, int ev = EVENT_IMMEDIATE, void *cookie = nullptr);
 
@@ -743,3 +746,17 @@ EThread::free_event(Event *e)
 }
 
 extern int thread_max_heartbeat_mseconds;
+/// Whether regular EThreads defer counter increments and apply them at the end of each loop turn.
+extern bool thread_deferred_counters;
+
+/// Per-thread work for components layered above the event loop, so EThread does not depend on them.
+/// Each thread calls @a start when its loop begins and @a stop when its loop ends. @a between_events
+/// runs on every loop iteration after the ready events fire and before the tail handler polls, which
+/// also dispatches network handlers, so no event or network handler is on the stack when it runs.
+/// Set before the event threads start.
+struct EThreadLoopHooks {
+  void (*start)()          = nullptr;
+  void (*between_events)() = nullptr;
+  void (*stop)()           = nullptr;
+};
+extern EThreadLoopHooks ethread_loop_hooks;

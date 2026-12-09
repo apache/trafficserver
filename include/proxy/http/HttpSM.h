@@ -31,6 +31,7 @@
  ****************************************************************************/
 #pragma once
 
+#include <string>
 #include <string_view>
 #include <optional>
 #include <memory>
@@ -344,8 +345,12 @@ public:
 
   // This unfortunately can't go into the t_state, because of circular dependencies. We could perhaps refactor
   // this, with a lot of work, but this is easier for now.
-  std::shared_ptr<UrlRewrite>   m_remap;
+  std::shared_ptr<UrlRewrite> m_remap;
+  // Keeps t_state.http_config_param alive for the transaction when HttpSM::init() acquired it.
+  std::shared_ptr<ConfigInfo>   _http_config_lease;
   Ptr<VirtualHostConfig::Entry> m_virtualhost_entry;
+  // Pins the table owning a plugin-set next_hop_strategy, since m_remap can be replaced by remap.
+  std::shared_ptr<UrlRewrite> m_strategy_owner;
 
   History<HISTORY_DEFAULT_SIZE> history;
   NetVConnection *
@@ -456,6 +461,8 @@ private:
   void do_cache_prepare_update();
   void do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_info, bool retry, bool allow_multiple = false);
   void do_cache_delete_all_alts();
+  void do_cache_remove_url();
+  bool does_response_invalidate_url();
   void do_cache_delete_compat_alts();
   void do_auth_callout();
   int  do_api_callout();
@@ -598,6 +605,13 @@ public:
   const char         *server_protocol       = "-";
   int                 server_transact_count = 0;
 
+  // TLS version, cipher suite and key exchange group negotiated with the origin, captured when a
+  // TLS origin session is attached, new or reused; "-" otherwise. The version and cipher name
+  // point at static TLS library strings, so they outlive the origin connection.
+  const char *server_sec_protocol   = "-";
+  const char *server_cipher_suite   = "-";
+  std::string server_security_group = "-";
+
   TransactionMilestones milestones;
   ink_hrtime            api_timer = 0;
   // The next two enable plugins to tag the state machine for
@@ -607,6 +621,8 @@ public:
   int64_t     plugin_id  = 0;
 
   CompatibilityCacheLookup compatibility_cache_lookup = CompatibilityCacheLookup::COMPAT_CACHE_LOOKUP_NORMAL;
+  // The cache has the URL, but no stored response matched the request.
+  bool cache_lookup_alt_miss = false;
 
 private:
   HttpTunnel tunnel;

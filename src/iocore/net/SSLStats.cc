@@ -33,13 +33,12 @@
 
 SSLStatsBlock                                                   ssl_rsb;
 std::unordered_map<std::string, Metrics::Counter::AtomicType *> cipher_map;
+std::unordered_map<std::string, Metrics::Counter::AtomicType *> origin_cipher_map;
 
-#if defined(OPENSSL_IS_BORINGSSL) || HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS
-std::unordered_map<std::string, Metrics::Counter::AtomicType *> tls_group_map;
-std::unordered_map<std::string, Metrics::Counter::AtomicType *> tls_group_handshake_time_map;
-#elif HAVE_SSL_GET_NEGOTIATED_GROUP
-std::unordered_map<int, Metrics::Counter::AtomicType *> tls_group_map;
-std::unordered_map<int, Metrics::Counter::AtomicType *> tls_group_handshake_time_map;
+#if defined(OPENSSL_IS_BORINGSSL) || HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS || HAVE_SSL_GET_NEGOTIATED_GROUP
+TLSGroupMetricMap tls_group_map;
+TLSGroupMetricMap tls_group_handshake_time_map;
+TLSGroupMetricMap origin_tls_group_map;
 #endif
 
 namespace
@@ -71,6 +70,13 @@ add_group_stat(T key, const std::string &name)
 
     tls_group_handshake_time_map.emplace(key, time_metric);
     Dbg(dbg_ctl_ssl, "registering SSL group handshake time metric '%s.handshake_time'", name.c_str());
+  }
+
+  if (origin_tls_group_map.find(key) == origin_tls_group_map.end()) {
+    Metrics::Counter::AtomicType *metric = Metrics::Counter::createPtr("proxy.process.ssl.group.origin_server." + name);
+
+    origin_tls_group_map.emplace(key, metric);
+    Dbg(dbg_ctl_ssl, "registering SSL origin group metric '%s'", name.c_str());
   }
 }
 #endif // OPENSSL_IS_BORINGSSL or HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS or HAVE_SSL_GET_NEGOTIATED_GROUP
@@ -157,17 +163,57 @@ SSLPeriodicMetricsUpdate()
   Metrics::Gauge::store(ssl_rsb.user_agent_session_timeout, timeouts);
 }
 
-static void
-add_cipher_stat(const char *cipherName, const std::string &statName)
-{
-  // If not already registered ...
-  if (cipherName && cipher_map.find(cipherName) == cipher_map.end()) {
-    Metrics::Counter::AtomicType *metric = Metrics::Counter::createPtr(statName);
+using CipherMetricMap = std::unordered_map<std::string, Metrics::Counter::AtomicType *>;
 
-    cipher_map.emplace(cipherName, metric);
-    Dbg(dbg_ctl_ssl, "registering SSL cipher metric '%s'", statName.c_str());
+constexpr std::string_view USER_AGENT_CIPHER_PREFIX{"proxy.process.ssl.cipher.user_agent."};
+constexpr std::string_view ORIGIN_SERVER_CIPHER_PREFIX{"proxy.process.ssl.cipher.origin_server."};
+
+/** Register a handshake counter for a cipher unless one already exists.
+ *
+ * @param[in,out] map The counters to add to, keyed by cipher name.
+ * @param[in] prefix The metric name prefix the cipher name is appended to.
+ * @param[in] cipher_name The cipher the counter counts handshakes for.
+ */
+static void
+add_cipher_stat(CipherMetricMap &map, std::string_view prefix, const char *cipher_name)
+{
+  if (cipher_name == nullptr || map.find(cipher_name) != map.end()) {
+    return;
   }
+
+  std::string stat_name{prefix};
+
+  stat_name += cipher_name;
+  map.emplace(cipher_name, Metrics::Counter::createPtr(stat_name));
+  Dbg(dbg_ctl_ssl, "registering SSL cipher metric '%s'", stat_name.c_str());
 }
+
+#if !defined(OPENSSL_IS_BORINGSSL)
+/** Register a handshake counter for every cipher a context offers.
+ *
+ * @param[in] ctx The context whose configured cipher list, TLS 1.3 suites included, is registered.
+ * @param[in,out] map The counters to add to, keyed by cipher name.
+ * @param[in] prefix The metric name prefix the cipher name is appended to.
+ */
+static void
+add_cipher_stats(SSL_CTX *ctx, CipherMetricMap &map, std::string_view prefix)
+{
+  SSL *ssl = SSL_new(ctx);
+
+  if (ssl == nullptr) {
+    Error("Failed to create an SSL object to enumerate ciphers for '%.*s*' metrics", static_cast<int>(prefix.size()),
+          prefix.data());
+    return;
+  }
+
+  STACK_OF(SSL_CIPHER) *ciphers = SSL_get_ciphers(ssl);
+
+  for (int index = 0; index < static_cast<int>(sk_SSL_CIPHER_num(ciphers)); index++) {
+    add_cipher_stat(map, prefix, SSL_CIPHER_get_name(sk_SSL_CIPHER_value(ciphers, index)));
+  }
+  SSL_free(ssl);
+}
+#endif
 
 void
 SSLInitializeStatistics()
@@ -188,6 +234,7 @@ SSLInitializeStatistics()
   ssl_rsb.cert_compress_zstd_failure         = Metrics::Counter::createPtr("proxy.process.ssl.cert_compress.zstd_failure");
   ssl_rsb.cert_decompress_zstd               = Metrics::Counter::createPtr("proxy.process.ssl.cert_decompress.zstd");
   ssl_rsb.cert_decompress_zstd_failure       = Metrics::Counter::createPtr("proxy.process.ssl.cert_decompress.zstd_failure");
+  ssl_rsb.client_hello_raw_parse_failure     = Metrics::Counter::createPtr("proxy.process.ssl.client_hello_raw_parse_failure");
   ssl_rsb.early_data_received_count          = Metrics::Counter::createPtr("proxy.process.ssl.early_data_received");
   ssl_rsb.error_async                        = Metrics::Counter::createPtr("proxy.process.ssl.ssl_error_async");
   ssl_rsb.error_ssl                          = Metrics::Counter::createPtr("proxy.process.ssl.ssl_error_ssl");
@@ -204,6 +251,11 @@ SSLInitializeStatistics()
   ssl_rsb.origin_server_revoked_cert         = Metrics::Counter::createPtr("proxy.process.ssl.origin_server_revoked_cert");
   ssl_rsb.origin_server_unknown_ca           = Metrics::Counter::createPtr("proxy.process.ssl.origin_server_unknown_ca");
   ssl_rsb.origin_server_unknown_cert         = Metrics::Counter::createPtr("proxy.process.ssl.origin_server_unknown_cert");
+  ssl_rsb.origin_server_total_sslv3          = Metrics::Counter::createPtr("proxy.process.ssl.origin_server_total_sslv3");
+  ssl_rsb.origin_server_total_tlsv1          = Metrics::Counter::createPtr("proxy.process.ssl.origin_server_total_tlsv1");
+  ssl_rsb.origin_server_total_tlsv11         = Metrics::Counter::createPtr("proxy.process.ssl.origin_server_total_tlsv11");
+  ssl_rsb.origin_server_total_tlsv12         = Metrics::Counter::createPtr("proxy.process.ssl.origin_server_total_tlsv12");
+  ssl_rsb.origin_server_total_tlsv13         = Metrics::Counter::createPtr("proxy.process.ssl.origin_server_total_tlsv13");
   ssl_rsb.origin_server_wrong_version        = Metrics::Counter::createPtr("proxy.process.ssl.origin_server_wrong_version");
   ssl_rsb.origin_session_reused_count        = Metrics::Counter::createPtr("proxy.process.ssl.origin_session_reused");
   ssl_rsb.sni_name_set_failure               = Metrics::Counter::createPtr("proxy.process.ssl.ssl_sni_name_set_failure");
@@ -264,6 +316,10 @@ SSLInitializeStatistics()
   ssl_rsb.tls_handshake_bytes_out_total     = Metrics::Counter::createPtr("proxy.process.ssl.total_handshake_bytes_write_out");
   ssl_rsb.ssl_multicert_load_failures       = Metrics::Counter::createPtr("proxy.process.ssl.ssl_multicert_load_failures");
 
+  // Registered first so that it exists even when no inbound TLS configuration loaded.
+  add_cipher_stat(cipher_map, USER_AGENT_CIPHER_PREFIX, SSL_CIPHER_STAT_OTHER.c_str());
+  add_cipher_stat(origin_cipher_map, ORIGIN_SERVER_CIPHER_PREFIX, SSL_CIPHER_STAT_OTHER.c_str());
+
 #if defined(OPENSSL_IS_BORINGSSL)
   size_t                    n = SSL_get_all_cipher_names(nullptr, 0);
   std::vector<const char *> cipher_list(n);
@@ -273,11 +329,19 @@ SSLInitializeStatistics()
       continue;
     }
 
-    std::string stat_name = "proxy.process.ssl.cipher.user_agent." + std::string(cipher_name);
-
-    add_cipher_stat(cipher_name, stat_name);
+    add_cipher_stat(cipher_map, USER_AGENT_CIPHER_PREFIX, cipher_name);
+    add_cipher_stat(origin_cipher_map, ORIGIN_SERVER_CIPHER_PREFIX, cipher_name);
   }
 #else
+  // Origin handshakes negotiate from the client cipher list, proxy.config.ssl.client.cipher_suite,
+  // rather than the inbound one, so the origin counters come from the client context. That
+  // context is built by SSLConfig::startup(), which runs before this.
+  if (SSLConfig::scoped_config params; params && params->client_ctx) {
+    add_cipher_stats(params->client_ctx.get(), origin_cipher_map, ORIGIN_SERVER_CIPHER_PREFIX);
+  } else {
+    Dbg(dbg_ctl_ssl, "No SSL client context, skipping origin cipher statistics initialization");
+  }
+
   // Acquire the loaded SSL certificate configuration to enumerate ciphers and groups.
   // This must be called AFTER SSLCertificateConfig::startup().
   SSLCertificateConfig::scoped_config lookup;
@@ -287,17 +351,9 @@ SSLInitializeStatistics()
     return;
   }
 
-  SSL_CTX *ctx                  = default_ctx.get();
-  SSL     *ssl                  = SSL_new(ctx);
-  STACK_OF(SSL_CIPHER) *ciphers = SSL_get_ciphers(ssl);
+  SSL_CTX *ctx = default_ctx.get();
 
-  for (int index = 0; index < static_cast<int>(sk_SSL_CIPHER_num(ciphers)); index++) {
-    SSL_CIPHER *cipher     = const_cast<SSL_CIPHER *>(sk_SSL_CIPHER_value(ciphers, index));
-    const char *cipherName = SSL_CIPHER_get_name(cipher);
-    std::string statName   = "proxy.process.ssl.cipher.user_agent." + std::string(cipherName);
-
-    add_cipher_stat(cipherName, statName);
-  }
+  add_cipher_stats(ctx, cipher_map, USER_AGENT_CIPHER_PREFIX);
 
   // TLS Group
 #if HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS
@@ -334,12 +390,7 @@ SSLInitializeStatistics()
     add_group_stat<int>(group.nid, group.name);
   }
 #endif // HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS or HAVE_SSL_GET_NEGOTIATED_GROUP
-
-  SSL_free(ssl);
 #endif
-
-  // Add "OTHER" for ciphers not on the map
-  add_cipher_stat(SSL_CIPHER_STAT_OTHER.c_str(), "proxy.process.ssl.cipher.user_agent." + SSL_CIPHER_STAT_OTHER);
 
 #if defined(OPENSSL_IS_BORINGSSL)
   size_t                    list_size = SSL_get_all_group_names(nullptr, 0);

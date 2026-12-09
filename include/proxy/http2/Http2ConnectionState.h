@@ -184,6 +184,18 @@ public:
   void send_goaway_frame(Http2StreamId id, Http2ErrorCode ec);
   void send_window_update_frame(Http2StreamId id, uint32_t size);
 
+  /** Stop giving an origin session new streams, and close it once the streams on it finish.
+   *
+   * The session leaves the pool now. When its last stream is released it closes the way a session
+   * draining after the origin's GOAWAY does, without sending a GOAWAY of its own: an ATS origin
+   * answers a client's GOAWAY by closing every stream at once. Does nothing for a client session,
+   * or for one that is already half-closed. Takes the connection mutex, so call it on the
+   * session's thread.
+   *
+   * @param[in] reason Why, for the debug log.
+   */
+  void drain_outbound_session(const char *reason);
+
   bool is_state_closed() const;
   bool is_recursing() const;
   bool is_valid_streamid(Http2StreamId id) const;
@@ -457,6 +469,8 @@ private:
 
   static constexpr const int DATA_EVENT_BACKOFF_START = 10;
   static constexpr const int DATA_EVENT_BACKOFF_MAX   = 1000;
+  /// The most times a scheduled FINI waits for queued frames, such as a GOAWAY, to be written.
+  static constexpr const int FINI_WRITE_WAIT_MAX = 5;
 
   // NOTE: Id of stream which MUST receive CONTINUATION frame.
   //   - [RFC 7540] 6.2 HEADERS
@@ -467,10 +481,11 @@ private:
   //     another CONTINUATION frame."
   Http2StreamId      continued_stream_id = 0;
   bool               fini_received       = false;
-  bool               _peer_goaway_drain  = false; ///< Outbound only: an origin's GOAWAY left streams to finish before close.
+  bool               _outbound_drain     = false; ///< Outbound only: half-closed, streams still on it finish before close.
   bool               in_destroy          = false;
   int                recursion           = 0;
   int                _data_event_backoff = DATA_EVENT_BACKOFF_START;
+  int                _fini_write_waits   = 0;
   bool               _data_event_retry   = false;
   Http2ShutdownState shutdown_state      = HTTP2_SHUTDOWN_NONE;
   Http2ErrorCode     shutdown_reason     = Http2ErrorCode::HTTP2_ERROR_MAX;

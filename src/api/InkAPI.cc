@@ -30,6 +30,7 @@
 #include <unordered_map>
 #include <string_view>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -4262,6 +4263,8 @@ TSHttpSsnTransactionCount(TSHttpSsn ssnp)
 TSVConn
 TSHttpSsnClientVConnGet(TSHttpSsn ssnp)
 {
+  sdk_assert(sdk_sanity_check_http_ssn(ssnp) == TS_SUCCESS);
+
   ProxySession *cs = reinterpret_cast<ProxySession *>(ssnp);
   return reinterpret_cast<TSVConn>(cs->get_netvc());
 }
@@ -4337,7 +4340,7 @@ TSHttpSsnReenable(TSHttpSsn ssnp, TSEvent event)
     EThread *affinity_thread = cs->getThreadAffinity();
     if (affinity_thread && affinity_thread->is_event_type(ET_NET)) {
       NetHandler *nh = get_NetHandler(affinity_thread);
-      affinity_thread->schedule_imm(new TSHttpSsnCallback(cs, nh->mutex, event), ET_NET);
+      affinity_thread->schedule_imm(new TSHttpSsnCallback(cs, nh->mutex, event));
     } else {
       eventProcessor.schedule_imm(new TSHttpSsnCallback(cs, cs->mutex, event), ET_NET);
     }
@@ -4347,7 +4350,7 @@ TSHttpSsnReenable(TSHttpSsn ssnp, TSEvent event)
       EThread *affinity_thread = cs->getThreadAffinity();
       if (affinity_thread && affinity_thread->is_event_type(ET_NET)) {
         NetHandler *nh = get_NetHandler(affinity_thread);
-        affinity_thread->schedule_imm(new TSHttpSsnCallback(cs, nh->mutex, event), ET_NET);
+        affinity_thread->schedule_imm(new TSHttpSsnCallback(cs, nh->mutex, event));
       } else {
         eventProcessor.schedule_imm(new TSHttpSsnCallback(cs, cs->mutex, event), ET_NET);
       }
@@ -5472,57 +5475,145 @@ TSHttpTxnServerRequestBodySet(TSHttpTxn txnp, char *buf, int64_t buflength)
   s->internal_msg_buffer_fast_allocator_size = -1;
 }
 
-void const *
+TSStrategy
 TSHttpTxnNextHopStrategyGet(TSHttpTxn txnp)
 {
   sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
 
   auto sm = reinterpret_cast<HttpSM const *>(txnp);
 
-  return static_cast<void *>(sm->t_state.next_hop_strategy);
+  return reinterpret_cast<TSStrategy>(sm->t_state.next_hop_strategy);
 }
 
-void
-TSHttpTxnNextHopStrategySet(TSHttpTxn txnp, void const *stratptr)
-{
-  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
-  // null strategy falls back to parent.config
-  // sdk_assert(sdk_sanity_check_null_ptr(strategy) == TS_SUCCESS);
-
-  auto sm       = reinterpret_cast<HttpSM *>(txnp);
-  auto strategy = reinterpret_cast<NextHopSelectionStrategy const *>(stratptr);
-
-  sm->t_state.next_hop_strategy = const_cast<NextHopSelectionStrategy *>(strategy);
-}
-
-char const *
-TSHttpNextHopStrategyNameGet(void const *stratptr)
-{
-  char const *name = nullptr;
-  if (nullptr != stratptr) {
-    auto strategy = reinterpret_cast<NextHopSelectionStrategy const *>(stratptr);
-    name          = strategy->strategy_name.c_str();
-  }
-
-  return name;
-}
-
-void const *
-TSHttpTxnNextHopNamedStrategyGet(TSHttpTxn txnp, const char *name)
+TSStrategy
+TSHttpTxnNextHopStrategyFind(TSHttpTxn txnp, const char *name)
 {
   sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
   sdk_assert(sdk_sanity_check_null_ptr((void *)name) == TS_SUCCESS);
 
   auto sm = reinterpret_cast<HttpSM const *>(txnp);
 
-  sdk_assert(sdk_sanity_check_null_ptr((void *)sm->m_remap.get()) == TS_SUCCESS);
-  sdk_assert(sdk_sanity_check_null_ptr((void *)sm->m_remap->strategyFactory) == TS_SUCCESS);
+  // m_remap is null if no rewrite table existed when the transaction started.
+  if (sm->m_remap.get() == nullptr || sm->m_remap->strategyFactory == nullptr) {
+    return nullptr;
+  }
 
-  // HttpSM has a reference count handle to UrlRewrite which has a
-  // pointer to NextHopStrategyFactory
-  NextHopSelectionStrategy const *const strat = sm->m_remap->strategyFactory->strategyInstance(name);
+  NextHopSelectionStrategy *const strategy = sm->m_remap->strategyFactory->strategyInstance(name);
 
-  return static_cast<void const *>(strat);
+  return reinterpret_cast<TSStrategy>(strategy);
+}
+
+void
+TSHttpTxnNextHopStrategySet(TSHttpTxn txnp, TSStrategy stratptr)
+{
+  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
+
+  auto sm = reinterpret_cast<HttpSM *>(txnp);
+
+  // A null strategy falls back to parent.config.
+  if (stratptr == nullptr) {
+    sm->t_state.next_hop_strategy = nullptr;
+    sm->m_strategy_owner.reset();
+    return;
+  }
+
+  // The core dereferences this pointer during parent selection, so reject
+  // handles not owned by this transaction's factory (e.g. cached across a reload).
+  auto const candidate = reinterpret_cast<NextHopSelectionStrategy *>(stratptr);
+  if (sm->m_remap == nullptr || sm->m_remap->strategyFactory == nullptr || !sm->m_remap->strategyFactory->contains(candidate)) {
+    SiteThrottledError("%s: strategy %p is not present in the live strategy factory; ignoring", __func__,
+                       static_cast<void const *>(stratptr));
+    Dbg(dbg_ctl_parent_select, "%s: strategy %p is not present in the live strategy factory; ignoring", __func__,
+        static_cast<void const *>(stratptr));
+    return;
+  }
+
+  sm->t_state.next_hop_strategy = candidate;
+  sm->m_strategy_owner          = sm->m_remap;
+}
+
+TSStrategy
+TSRemapNextHopStrategyFind(const char *name)
+{
+  sdk_assert(sdk_sanity_check_null_ptr((void *)name) == TS_SUCCESS);
+
+  auto const um = url_mapping::loading_instance();
+  if (um == nullptr) {
+    SiteThrottledError("%s: must be called during remap plugin initialization (no loading remap rule); returning nullptr",
+                       __func__);
+    return nullptr;
+  }
+
+  // No strategies.yaml is loaded.
+  if (um->strategyFactory == nullptr) {
+    return nullptr;
+  }
+
+  return reinterpret_cast<TSStrategy>(um->strategyFactory->strategyInstance(name));
+}
+
+void
+TSRemapNextHopStrategySet(TSStrategy strategy)
+{
+  auto const um = url_mapping::loading_instance();
+  if (um == nullptr) {
+    SiteThrottledError("%s: must be called during remap plugin initialization (no loading remap rule); ignoring", __func__);
+    return;
+  }
+
+  if (strategy == nullptr) {
+    um->strategy = nullptr;
+    return;
+  }
+
+  auto const candidate = reinterpret_cast<NextHopSelectionStrategy *>(strategy);
+  if (um->strategyFactory == nullptr || !um->strategyFactory->contains(candidate)) {
+    TSError("%s: strategy %p is not present in the loading strategy factory; ignoring", __func__,
+            static_cast<void const *>(strategy));
+    return;
+  }
+
+  um->strategy = candidate;
+}
+
+TSStrategy
+TSRemapNextHopStrategyGet()
+{
+  auto const um = url_mapping::loading_instance();
+  if (um == nullptr) {
+    SiteThrottledError("%s: must be called during remap plugin initialization (no loading remap rule); returning nullptr",
+                       __func__);
+    return nullptr;
+  }
+  return reinterpret_cast<TSStrategy>(um->strategy);
+}
+
+char const *
+TSNextHopStrategyNameGet(TSStrategy stratptr)
+{
+  if (stratptr == nullptr) {
+    return nullptr;
+  }
+  auto const *const strategy = reinterpret_cast<NextHopSelectionStrategy const *>(stratptr);
+  return strategy->strategy_name.c_str();
+}
+
+void const *
+TSHttpTxnNextHopNamedStrategyGet(TSHttpTxn txnp, const char *name)
+{
+  return TSHttpTxnNextHopStrategyFind(txnp, name);
+}
+
+char const *
+TSHttpNextHopStrategyNameGet(void const *strategy)
+{
+  return TSNextHopStrategyNameGet(reinterpret_cast<TSStrategy>(const_cast<void *>(strategy)));
+}
+
+void
+TSHttpTxnNextHopStrategySet(TSHttpTxn txnp, void const *strategy)
+{
+  TSHttpTxnNextHopStrategySet(txnp, reinterpret_cast<TSStrategy>(const_cast<void *>(strategy)));
 }
 
 TSReturnCode
@@ -6974,8 +7065,11 @@ TSTextLogObjectCreate(const char *filename, int mode, TSTextLogObject *new_objec
     return TS_ERROR;
   }
 
-  int err = (mode & TS_LOG_MODE_DO_NOT_RENAME ? Log::config->log_object_manager.manage_api_object(tlog, 0) :
-                                                Log::config->log_object_manager.manage_api_object(tlog));
+  int err;
+  do {
+    LogObjectManager &manager = Log::config->log_object_manager;
+    err = (mode & TS_LOG_MODE_DO_NOT_RENAME ? manager.manage_api_object(tlog, 0) : manager.manage_api_object(tlog));
+  } while (err == LogObjectManager::MANAGER_RETIRED);
   if (err != LogObjectManager::NO_FILENAME_CONFLICTS) {
     delete tlog;
     *new_object = nullptr;
@@ -8085,6 +8179,9 @@ TSHttpTxnConfigStringSet(TSHttpTxn txnp, TSOverridableConfigKey conf, const char
   case TS_CONFIG_SSL_CLIENT_CA_CERT_PATH:
     set_txn_string(s->t_state.my_txn_conf().ssl_client_ca_cert_path, s->t_state.my_txn_conf().ssl_client_ca_cert_path_len);
     break;
+  case TS_CONFIG_SSL_CLIENT_CA_RPK_FILENAME:
+    set_txn_string(s->t_state.my_txn_conf().ssl_client_ca_rpk_filename, s->t_state.my_txn_conf().ssl_client_ca_rpk_filename_len);
+    break;
   case TS_CONFIG_SSL_CLIENT_ALPN_PROTOCOLS:
     set_txn_string(s->t_state.my_txn_conf().ssl_client_alpn_protocols, s->t_state.my_txn_conf().ssl_client_alpn_protocols_len);
     break;
@@ -8189,6 +8286,10 @@ TSHttpTxnConfigStringGet(TSHttpTxn txnp, TSOverridableConfigKey conf, const char
   case TS_CONFIG_SSL_CLIENT_CA_CERT_PATH:
     *value  = sm->t_state.txn_conf->ssl_client_ca_cert_path;
     *length = sm->t_state.txn_conf->ssl_client_ca_cert_path_len;
+    break;
+  case TS_CONFIG_SSL_CLIENT_CA_RPK_FILENAME:
+    *value  = sm->t_state.txn_conf->ssl_client_ca_rpk_filename;
+    *length = sm->t_state.txn_conf->ssl_client_ca_rpk_filename_len;
     break;
   case TS_CONFIG_SSL_CLIENT_ALPN_PROTOCOLS:
     *value  = sm->t_state.txn_conf->ssl_client_alpn_protocols;
@@ -8481,6 +8582,8 @@ TSVConnTunnel(TSVConn sslp)
 TSSslConnection
 TSVConnSslConnectionGet(TSVConn sslp)
 {
+  sdk_assert(sdk_sanity_check_null_ptr(sslp) == TS_SUCCESS);
+
   TSSslConnection ssl   = nullptr;
   NetVConnection *netvc = reinterpret_cast<NetVConnection *>(sslp);
   if (auto tbs = netvc->get_service<TLSBasicSupport>(); tbs) {
@@ -8553,6 +8656,8 @@ TSClientHelloExtensionGet(TSClientHello ch, unsigned int type, const unsigned ch
 TSSslVerifyCTX
 TSVConnSslVerifyCTXGet(TSVConn sslp)
 {
+  sdk_assert(sdk_sanity_check_null_ptr(sslp) == TS_SUCCESS);
+
   NetVConnection  *vc    = reinterpret_cast<NetVConnection *>(sslp);
   TLSBasicSupport *tlsbs = vc->get_service<TLSBasicSupport>();
   if (tlsbs != nullptr) {
@@ -8670,6 +8775,18 @@ TSSslSecretGet(const char *secret_name, int secret_name_length, int *secret_data
   return data;
 }
 
+// Plugins keep the names from TSSslClientContextsNamesGet() across SSL configuration reloads, so
+// the names must live longer than the configuration that they come from.
+static const char *
+intern_client_context_name(const std::string &name)
+{
+  static std::mutex                      mutex;
+  static std::unordered_set<std::string> names;
+  std::lock_guard                        lock(mutex);
+
+  return names.insert(name).first->c_str();
+}
+
 /**
  * This function retrieves an array of lookup keys for client contexts loaded in
  * traffic server. Given a 2-level mapping for client contexts, every 2 lookup keys
@@ -8688,22 +8805,18 @@ TSSslClientContextsNamesGet(int n, const char **result, int *actual)
   if (params) {
     auto &ctx_map_lock = params->ctxMapLock;
     auto &ca_map       = params->top_level_ctx_map;
-    auto  mem          = static_cast<std::string_view *>(alloca(sizeof(std::string_view) * n));
     ink_mutex_acquire(&ctx_map_lock);
     for (auto &ca_pair : ca_map) {
-      // Populate mem array with 2 strings each time
+      // Populate the result array with 2 strings each time
       for (auto &ctx_pair : ca_pair.second) {
         if (idx + 1 < n) {
-          mem[idx++] = ca_pair.first;
-          mem[idx++] = ctx_pair.first;
+          result[idx++] = intern_client_context_name(ca_pair.first);
+          result[idx++] = intern_client_context_name(ctx_pair.first);
         }
         count += 2;
       }
     }
     ink_mutex_release(&ctx_map_lock);
-    for (int i = 0; i < idx; i++) {
-      result[i] = mem[i].data();
-    }
   }
   if (actual) {
     *actual = count;
@@ -9336,6 +9449,34 @@ TSHttpSsnClientProtocolStackContains(TSHttpSsn ssnp, const char *tag)
   return cs->protocol_contains(std::string_view{tag});
 }
 
+TSReturnCode
+TSVConnProtocolStackGet(TSVConn vconn, int count, const char **result, int *actual)
+{
+  sdk_assert(sdk_sanity_check_iocore_structure(vconn) == TS_SUCCESS);
+  sdk_assert(count == 0 || result != nullptr);
+  auto const *vc        = reinterpret_cast<NetVConnection *>(vconn);
+  int         new_count = 0;
+  if (count > 0) {
+    auto mem  = static_cast<std::string_view *>(alloca(sizeof(std::string_view) * count));
+    new_count = vc->populate_protocol(mem, count);
+    for (int i = 0; i < new_count; ++i) {
+      result[i] = mem[i].data();
+    }
+  }
+  if (actual) {
+    *actual = new_count;
+  }
+  return TS_SUCCESS;
+}
+
+const char *
+TSVConnProtocolStackContains(TSVConn vconn, const char *tag)
+{
+  sdk_assert(sdk_sanity_check_iocore_structure(vconn) == TS_SUCCESS);
+  NetVConnection *vc = reinterpret_cast<NetVConnection *>(vconn);
+  return vc->protocol_contains(std::string_view{tag});
+}
+
 const char *
 TSHttpTxnServerProtocolStackContains(TSHttpTxn txnp, const char *tag)
 {
@@ -9457,6 +9598,9 @@ TSHostStatusSet(const char *hostname, const size_t hostname_len, TSHostStatus st
 void
 TSHttpTxnResponseActionSet(TSHttpTxn txnp, TSResponseAction *action)
 {
+  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
+  sdk_assert(sdk_sanity_check_null_ptr(action) == TS_SUCCESS);
+
   HttpSM              *sm    = reinterpret_cast<HttpSM *>(txnp);
   HttpTransact::State *s     = &(sm->t_state);
   s->response_action.handled = true;
@@ -9473,6 +9617,9 @@ TSHttpTxnResponseActionSet(TSHttpTxn txnp, TSResponseAction *action)
 void
 TSHttpTxnResponseActionGet(TSHttpTxn txnp, TSResponseAction *action)
 {
+  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
+  sdk_assert(sdk_sanity_check_null_ptr(action) == TS_SUCCESS);
+
   HttpSM              *sm = reinterpret_cast<HttpSM *>(txnp);
   HttpTransact::State *s  = &(sm->t_state);
   if (!s->response_action.handled) {
@@ -9720,7 +9867,8 @@ TSLogStringUnmarshal(char **buf, char *dest, int len)
   // of the alignment.
   if (int l = strlen(*buf); l < len) {
     memcpy(dest, *buf, l);
-    return {l, l};
+    // TSLogStringMarshal also wrote the terminating NUL, so the field occupies one more byte than was written to dest.
+    return {l + 1, l};
   } else {
     return {-1, -1};
   }

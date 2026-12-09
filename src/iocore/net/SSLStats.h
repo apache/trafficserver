@@ -37,6 +37,7 @@ using ts::Metrics;
 // for ssl_rsb.total_ticket_keys_renewed needs this initialization, but lets be
 // consistent at least.
 struct SSLStatsBlock {
+  Metrics::Counter::AtomicType *client_hello_raw_parse_failure                 = nullptr;
   Metrics::Counter::AtomicType *cert_compress_zlib                             = nullptr;
   Metrics::Counter::AtomicType *cert_compress_zlib_failure                     = nullptr;
   Metrics::Counter::AtomicType *cert_compress_cache_hit                        = nullptr;
@@ -66,6 +67,11 @@ struct SSLStatsBlock {
   Metrics::Counter::AtomicType *origin_server_revoked_cert                     = nullptr;
   Metrics::Counter::AtomicType *origin_server_unknown_ca                       = nullptr;
   Metrics::Counter::AtomicType *origin_server_unknown_cert                     = nullptr;
+  Metrics::Counter::AtomicType *origin_server_total_sslv3                      = nullptr;
+  Metrics::Counter::AtomicType *origin_server_total_tlsv1                      = nullptr;
+  Metrics::Counter::AtomicType *origin_server_total_tlsv11                     = nullptr;
+  Metrics::Counter::AtomicType *origin_server_total_tlsv12                     = nullptr;
+  Metrics::Counter::AtomicType *origin_server_total_tlsv13                     = nullptr;
   Metrics::Counter::AtomicType *origin_server_wrong_version                    = nullptr;
   Metrics::Counter::AtomicType *origin_session_cache_hit                       = nullptr;
   Metrics::Counter::AtomicType *origin_session_cache_miss                      = nullptr;
@@ -135,16 +141,26 @@ struct SSLStatsBlock {
     nullptr; ///< Incremented per cert that fails to load during ssl_multicert reload.
 };
 
-extern SSLStatsBlock                                                   ssl_rsb;
+extern SSLStatsBlock ssl_rsb;
+/// Inbound (client) handshake counts, keyed by negotiated cipher name.
 extern std::unordered_map<std::string, Metrics::Counter::AtomicType *> cipher_map;
+/// Outbound (origin) handshake counts, keyed by negotiated cipher name.
+extern std::unordered_map<std::string, Metrics::Counter::AtomicType *> origin_cipher_map;
 
 #if defined(OPENSSL_IS_BORINGSSL) || HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS
-extern std::unordered_map<std::string, Metrics::Counter::AtomicType *> tls_group_map;
-extern std::unordered_map<std::string, Metrics::Counter::AtomicType *> tls_group_handshake_time_map;
+using TLSGroupMetricMap = std::unordered_map<std::string, Metrics::Counter::AtomicType *>;
 #elif HAVE_SSL_GET_NEGOTIATED_GROUP
-extern std::unordered_map<int, Metrics::Counter::AtomicType *> tls_group_map;
-extern std::unordered_map<int, Metrics::Counter::AtomicType *> tls_group_handshake_time_map;
-constexpr int                                                  SSL_GROUP_STAT_OTHER_KEY = 0;
+using TLSGroupMetricMap                = std::unordered_map<int, Metrics::Counter::AtomicType *>;
+constexpr int SSL_GROUP_STAT_OTHER_KEY = 0;
+#endif
+
+#if defined(OPENSSL_IS_BORINGSSL) || HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS || HAVE_SSL_GET_NEGOTIATED_GROUP
+/// Inbound (client) handshake counts, keyed by negotiated key exchange group.
+extern TLSGroupMetricMap tls_group_map;
+/// Handshake time totals, keyed by negotiated key exchange group.
+extern TLSGroupMetricMap tls_group_handshake_time_map;
+/// Outbound (origin) handshake counts, keyed by negotiated key exchange group.
+extern TLSGroupMetricMap origin_tls_group_map;
 #endif
 
 // Initialize SSL statistics.

@@ -78,6 +78,7 @@ if(BUILD_TESTING)
     test_tsutil
     unit_tests/test_AtomicSharedPtr.cc
     unit_tests/test_Bravo.cc
+    unit_tests/test_DbgCtl.cc
     unit_tests/test_LocalBuffer.cc
     unit_tests/test_Metrics.cc
     unit_tests/test_PostScript.cc
@@ -87,6 +88,7 @@ if(BUILD_TESTING)
     unit_tests/test_Regex.cc
     unit_tests/test_ts_meta.cc
     unit_tests/test_thread_safety.cc
+    unit_tests/test_ThreadLeasedGlobal.cc
     unit_tests/test_time_parser.cc
     unit_tests/test_UdiTable.cc
   )

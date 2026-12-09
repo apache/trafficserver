@@ -76,11 +76,12 @@ public:
   VIO *do_io_write(Continuation *c, int64_t nbytes, IOBufferReader *abuffer, bool owner = false) override;
   void do_io_close(int lerrno = -1) override;
 
-  bool expect_send_trailer() const override;
-  bool can_send_h2_trailer() const override;
-  void set_expect_send_trailer() override;
-  bool expect_receive_trailer() const override;
-  void set_expect_receive_trailer() override;
+  bool    expect_send_trailer() const override;
+  bool    can_send_h2_trailer() const override;
+  void    set_expect_send_trailer() override;
+  bool    expect_receive_trailer() const override;
+  void    set_expect_receive_trailer() override;
+  int64_t get_received_trailer_length() const override;
 
   Http2ErrorCode decode_header_blocks(HpackHandle &hpack_handle, uint32_t maximum_table_size, uint32_t header_field_max_size);
   void           send_headers(Http2ConnectionState &cstate);
@@ -192,6 +193,8 @@ public:
   void             set_peer_rwnd(Http2WindowSize new_size);
   void             set_local_rwnd(Http2WindowSize new_size);
   bool             trailing_header_is_possible() const;
+  bool             has_received_header() const;
+  bool             is_send_trailer_next() const;
   void             set_trailing_header_is_possible();
   void             set_receive_headers(HTTPHdr &h2_headers);
   void             reset_receive_headers();
@@ -263,8 +266,20 @@ private:
    * "possible" is added because the peer may or may not send trailing headers.
    */
   bool _trailing_header_is_possible = false;
-  bool _expect_send_trailer         = false;
-  bool _expect_receive_trailer      = false;
+  /** The header block, not counting interim responses and trailers, has been handed to the SM.
+   *
+   * On an origin stream this is the final response header.
+   */
+  bool _received_header        = false;
+  bool _expect_send_trailer    = false;
+  bool _expect_receive_trailer = false;
+  /** The next header block to send is the trailer, which keeps send_headers_frame() from
+   * converting it as a response header. Set by set_expect_send_trailer() once the response header
+   * and the body have gone out.
+   */
+  bool _send_trailer_next = false;
+  /** The length of the trailer that send_headers() wrote into _receive_buffer after the body. */
+  int64_t _received_trailer_length = 0;
 
   bool has_body = false;
 
@@ -411,6 +426,13 @@ inline bool
 Http2Stream::trailing_header_is_possible() const
 {
   return _trailing_header_is_possible;
+}
+
+/** Whether the header block, not counting interim responses and trailers, has been handed to the SM. */
+inline bool
+Http2Stream::has_received_header() const
+{
+  return _received_header;
 }
 
 inline void
