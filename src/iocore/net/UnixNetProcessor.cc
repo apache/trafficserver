@@ -226,6 +226,10 @@ UnixNetProcessor::connect_re(Continuation *cont, sockaddr const *target, NetVCOp
     if (!ats_is_ip(&socksEntry->server_addr)) {
       socksEntry->lerrno = ESOCK_NO_SOCK_SERVER_CONN;
       socksEntry->free();
+      // SocksEntry::free() only closes its own netVConnection, which is not set
+      // yet, so free the vc here. t may be a different thread than this one,
+      // and free_thread() must run on the calling thread.
+      vc->free_thread(this_ethread());
       return ACTION_RESULT_DONE;
     }
     // At the end of socksEntry->init(), a socks server will be selected and saved to socksEntry->server_addr.
