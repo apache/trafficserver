@@ -1,0 +1,168 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'Verify that a plugin that marks the request cacheable does not change the QUERY cache key'
+
+  server:
+    name: 'server'
+
+  client:
+    name: 'client'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    copy_to_config_dir:
+      - 'query-req-cacheable.conf'
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache'
+      proxy.config.http.cache.query_method: 1
+    remap_config:
+      - from: "http://example.com/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+        plugins:
+          - name: header_rewrite.so
+            args: ['query-req-cacheable.conf']
+
+sessions:
+- transactions:
+
+  - client-request:
+      method: QUERY
+      url: /search
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/sql]
+        - [Content-Length, "8"]
+        - [uuid, body-a]
+      content:
+        data: "select-a"
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "8"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        data: "answer-a"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "answer-a", as: equal}
+
+  # Different content is a different query, so it must reach the origin.
+  - client-request:
+      delay: 100ms
+      method: QUERY
+      url: /search
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/sql]
+        - [Content-Length, "8"]
+        - [uuid, body-b]
+      content:
+        data: "select-b"
+
+    proxy-request:
+      method: QUERY
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "8"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        data: "answer-b"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "answer-b", as: equal}
+
+  # A QUERY without content has no cache key, so it must reach the origin and
+  # must not be stored under the key of a GET for the same URL.
+  - client-request:
+      delay: 100ms
+      method: QUERY
+      url: /search
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/sql]
+        - [Content-Length, "0"]
+        - [uuid, empty-query]
+
+    proxy-request:
+      method: QUERY
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "12"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        data: "empty-answer"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "empty-answer", as: equal}
+
+  - client-request:
+      delay: 100ms
+      method: GET
+      url: /search
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, get-after-empty-query]
+
+    proxy-request:
+      method: GET
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "10"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        data: "get-answer"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "get-answer", as: equal}

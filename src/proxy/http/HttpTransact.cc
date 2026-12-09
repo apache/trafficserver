@@ -549,12 +549,17 @@ simple_or_unavailable_server_retry(HttpTransact::State *s)
 }
 
 inline static bool
+is_method_conditionalizable(int method)
+{
+  return method == HTTP_WKSIDX_GET || method == HTTP_WKSIDX_HEAD || method == HTTP_WKSIDX_QUERY;
+}
+
+inline static bool
 is_request_conditional(HTTPHdr *header)
 {
   uint64_t mask = (MIME_PRESENCE_IF_UNMODIFIED_SINCE | MIME_PRESENCE_IF_MODIFIED_SINCE | MIME_PRESENCE_IF_RANGE |
                    MIME_PRESENCE_IF_MATCH | MIME_PRESENCE_IF_NONE_MATCH);
-  return (header->presence(mask) &&
-          (header->method_get_wksidx() == HTTP_WKSIDX_GET || header->method_get_wksidx() == HTTP_WKSIDX_HEAD));
+  return header->presence(mask) && is_method_conditionalizable(header->method_get_wksidx());
 }
 
 static inline bool
@@ -936,7 +941,7 @@ inline static bool
 does_method_effect_cache(int method)
 {
   return ((method == HTTP_WKSIDX_GET || method == HTTP_WKSIDX_DELETE || method == HTTP_WKSIDX_PURGE || method == HTTP_WKSIDX_PUT ||
-           method == HTTP_WKSIDX_POST));
+           method == HTTP_WKSIDX_POST || method == HTTP_WKSIDX_QUERY));
 }
 
 inline static HttpTransact::StateMachineAction_t
@@ -1718,7 +1723,18 @@ HttpTransact::HandleRequest(State *s)
         }
       }
     }
-    if (s->txn_conf->request_buffer_enabled && s->http_config_param->post_copy_size > 0 &&
+    // The content of a QUERY is part of its cache key, so the key needs the
+    // full body before the lookup. A QUERY that cannot get a key is not held
+    // for the cache: its body is chunked or larger than post_copy_size, or it
+    // has no Content-Type. request_buffer_enabled may still hold such a body,
+    // but it gets no key.
+    bool const buffer_for_query_cache_key =
+      s->method == HTTP_WKSIDX_QUERY && s->txn_conf->cache_query_method == 1 && s->txn_conf->cache_http &&
+      s->hdr_info.client_request.presence(MIME_PRESENCE_CONTENT_TYPE) &&
+      s->client_info.transfer_encoding != TransferEncoding_t::CHUNKED && s->hdr_info.request_content_length > 0 &&
+      s->hdr_info.request_content_length <= s->http_config_param->post_copy_size;
+
+    if ((s->txn_conf->request_buffer_enabled || buffer_for_query_cache_key) && s->http_config_param->post_copy_size > 0 &&
         s->state_machine->get_ua_txn()->has_request_body(s->hdr_info.request_content_length,
                                                          s->client_info.transfer_encoding == TransferEncoding_t::CHUNKED)) {
       TRANSACT_RETURN(StateMachineAction_t::WAIT_FOR_FULL_BODY, nullptr);
@@ -2200,13 +2216,14 @@ HttpTransact::OSDNSLookup(State *s)
       } else if (s->cache_lookup_result == CacheLookupResult_t::MISS || s->cache_info.action == CacheAction_t::NO_ACTION) {
         TRANSACT_RETURN(StateMachineAction_t::API_OS_DNS, HandleCacheOpenReadMiss);
         // DNS lookup is done if the lookup failed and need to call Handle Cache Open Read Miss
-      } else if (s->cache_info.action == CacheAction_t::PREPARE_TO_WRITE && s->txn_conf->cache_post_method == 1 &&
-                 s->method == HTTP_WKSIDX_POST) {
+      } else if (s->cache_info.action == CacheAction_t::PREPARE_TO_WRITE &&
+                 ((s->txn_conf->cache_post_method == 1 && s->method == HTTP_WKSIDX_POST) ||
+                  (s->txn_conf->cache_query_method == 1 && s->method == HTTP_WKSIDX_QUERY))) {
         // By virtue of being here, we are intending to forward the request on
         // to the server. If we marked this as CacheAction_t::PREPARE_TO_WRITE and this
-        // is a POST request whose response we intend to write, then we have to
-        // proceed from here by calling the function that handles this as a
-        // miss.
+        // is a POST or QUERY request whose response we intend to write, then we
+        // have to proceed from here by calling the function that handles this
+        // as a miss.
         TRANSACT_RETURN(StateMachineAction_t::API_OS_DNS, HandleCacheOpenReadMiss);
       } else {
         build_error_response(s, HTTPStatus::INTERNAL_SERVER_ERROR, "Invalid Cache Lookup result", "default");
@@ -2331,6 +2348,16 @@ HttpTransact::DecideCacheLookup(State *s)
   }
 
   return;
+}
+
+// Goes to the origin as a miss does, but without a cache write. For a request that must not use the cache although
+// the state machine is set to look up, for example a QUERY without a cache key after HandleRequest() follows a redirect.
+void
+HttpTransact::SkipCacheLookup(State *s)
+{
+  s->cache_info.action   = CacheAction_t::NO_ACTION;
+  s->cache_lookup_result = CacheLookupResult_t::SKIPPED;
+  TRANSACT_RETURN(StateMachineAction_t::API_CACHE_LOOKUP_COMPLETE, HandleCacheOpenReadMissGoToOrigin);
 }
 
 void
@@ -2670,9 +2697,7 @@ HttpTransact::issue_revalidate(State *s)
     // ok, request is either a conditional or does not have a no-cache.
     //   (or is method that we don't conditionalize but lookup the
     //    cache on like DELETE)
-    if (c_resp->get_last_modified() > 0 &&
-        (s->hdr_info.server_request.method_get_wksidx() == HTTP_WKSIDX_GET ||
-         s->hdr_info.server_request.method_get_wksidx() == HTTP_WKSIDX_HEAD) &&
+    if (c_resp->get_last_modified() > 0 && is_method_conditionalizable(s->hdr_info.server_request.method_get_wksidx()) &&
         s->range_setup == RangeSetup_t::NONE) {
       // make this a conditional request
       if (auto str{c_resp->value_get(static_cast<std::string_view>(MIME_FIELD_LAST_MODIFIED))}; !str.empty()) {
@@ -2681,8 +2706,7 @@ HttpTransact::issue_revalidate(State *s)
       dump_header(dbg_ctl_http_hdrs, &s->hdr_info.server_request, s->state_machine_id(), "Proxy's Request (Conditionalized)");
     }
     // if Etag exists, also add if-non-match header
-    if (c_resp->presence(MIME_PRESENCE_ETAG) && (s->hdr_info.server_request.method_get_wksidx() == HTTP_WKSIDX_GET ||
-                                                 s->hdr_info.server_request.method_get_wksidx() == HTTP_WKSIDX_HEAD)) {
+    if (c_resp->presence(MIME_PRESENCE_ETAG) && is_method_conditionalizable(s->hdr_info.server_request.method_get_wksidx())) {
       auto etag{c_resp->value_get(static_cast<std::string_view>(MIME_FIELD_ETAG))};
       if (!etag.empty()) {
         if (etag.starts_with("W/"sv)) {
@@ -3234,7 +3258,7 @@ HttpTransact::build_response_from_cache(State *s, HTTPWarningCode warning_code)
   default:
     SET_VIA_STRING(VIA_DETAIL_CACHE_LOOKUP, VIA_DETAIL_HIT_SERVED);
     if (s->method == HTTP_WKSIDX_GET || (s->txn_conf->cache_post_method == 1 && s->method == HTTP_WKSIDX_POST) ||
-        s->api_resp_cacheable == true) {
+        (s->txn_conf->cache_query_method == 1 && s->method == HTTP_WKSIDX_QUERY) || s->api_resp_cacheable == true) {
       // send back the full document to the client.
       TxnDbg(dbg_ctl_http_trans, "Match! Serving full document.");
       s->cache_info.action = CacheAction_t::SERVE;
@@ -3329,7 +3353,10 @@ HttpTransact::handle_cache_write_lock(State *s)
   case CacheWriteLock_t::FAIL:
     // No write lock, ignore the cache and proxy only;
     // FIX: Should just serve from cache if this is a revalidate
-    Metrics::Counter::increment(http_rsb.cache_open_write_fail_count);
+    // A QUERY without a cache key did not try to get the lock.
+    if (!is_query_without_cache_key(s)) {
+      Metrics::Counter::increment(http_rsb.cache_open_write_fail_count);
+    }
     s->cache_info.action = CacheAction_t::NO_ACTION;
     switch (static_cast<CacheOpenWriteFailAction_t>(s->cache_open_write_fail_action)) {
     case CacheOpenWriteFailAction_t::ERROR_ON_MISS:
@@ -6666,6 +6693,10 @@ HttpTransact::is_request_cache_lookupable(State *s)
     SET_VIA_STRING(VIA_DETAIL_TUNNEL, VIA_DETAIL_TUNNEL_METHOD);
     return false;
   }
+  if (is_query_without_cache_key(s)) {
+    SET_VIA_STRING(VIA_DETAIL_TUNNEL, VIA_DETAIL_TUNNEL_METHOD);
+    return false;
+  }
   // don't cache page if URL "looks dynamic" and this filter is enabled
   // We can do the check in is_response_cacheable() or here.
   // It may be more efficient if we are not going to cache dynamic looking urls
@@ -6871,6 +6902,17 @@ HttpTransact::is_response_cacheable(State *s, HTTPHdr *request, HTTPHdr *respons
   // do not cache partial content - Range response
   if (response_code == HTTPStatus::PARTIAL_CONTENT || response_code == HTTPStatus::RANGE_NOT_SATISFIABLE) {
     TxnDbg(dbg_ctl_http_trans, "response code %d - don't cache", static_cast<int>(response_code));
+    return false;
+  }
+
+  // A QUERY response needs explicit freshness information, because heuristic
+  // freshness is not defined for it. This check comes before the Cache-Control
+  // indicators, since directives such as public do not give a lifetime.
+  // A 304 response is exempt: the cached response that it validates passed this check.
+  if (req_method == HTTP_WKSIDX_QUERY && response_code != HTTPStatus::NOT_MODIFIED && s->cache_control.ttl_in_cache <= 0 &&
+      !response->presence(MIME_PRESENCE_EXPIRES) &&
+      !(response->get_cooked_cc_mask() & (MIME_COOKED_MASK_CC_MAX_AGE | MIME_COOKED_MASK_CC_S_MAXAGE))) {
+    TxnDbg(dbg_ctl_http_trans, "NO QUERY w/o Expires, max-age or a ttl");
     return false;
   }
 
@@ -8290,14 +8332,24 @@ HttpTransact::handle_server_down(State *s)
   return;
 }
 
+bool
+HttpTransact::is_query_without_cache_key(State *s)
+{
+  return s->hdr_info.client_request.method_get_wksidx() == HTTP_WKSIDX_QUERY &&
+         (s->txn_conf->cache_query_method != 1 || !s->cache_info.request_body_digest_valid);
+}
+
 // return true if the response to the given request is likely cacheable
 // This function is called by build_request() to determine if the conditional
 // headers should be removed from server request.
 bool
 HttpTransact::is_request_likely_cacheable(State *s, HTTPHdr *request)
 {
-  if ((s->method == HTTP_WKSIDX_GET || s->api_req_cacheable) && !s->api_server_response_no_store &&
-      !request->presence(MIME_PRESENCE_AUTHORIZATION) &&
+  if (is_query_without_cache_key(s)) {
+    return false;
+  }
+  if ((s->method == HTTP_WKSIDX_GET || s->method == HTTP_WKSIDX_QUERY || s->api_req_cacheable) &&
+      !s->api_server_response_no_store && !request->presence(MIME_PRESENCE_AUTHORIZATION) &&
       (!request->presence(MIME_PRESENCE_RANGE) || s->txn_conf->cache_range_write)) {
     return true;
   }
