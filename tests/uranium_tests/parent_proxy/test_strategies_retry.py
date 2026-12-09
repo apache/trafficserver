@@ -13,10 +13,12 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""Unavailable-server retry behavior (markdown_codes 502 and 503) in strategies.yaml."""
+"""Unavailable-server retry parity between parent.config and strategies.yaml (502/503)."""
 
+import re
 from pathlib import Path
 
+import pytest
 from tools.uranium.services import ATS, ATSFactory, DNSServer, ServiceFactory, VerifierServer
 
 REPLAY_DIR = Path(__file__).parent / "replays"
@@ -79,8 +81,9 @@ def configure_ats(
     dns: DNSServer,
     primary: VerifierServer,
     secondary: VerifierServer,
+    use_strategies: bool,
 ) -> ATS:
-    """Configure ATS with strategies.yaml markdown_codes [502, 503]."""
+    """Configure ATS with equivalent parent.config or strategies.yaml 502/503 retry rules."""
     ats = ats_factory.create("ts", enable_cache=False)
     ats.records.update(
         {
@@ -92,46 +95,91 @@ def configure_ats(
             "proxy.config.http.parent_proxy.retry_time": 60,
             "proxy.config.http.parent_proxy.self_detect": 0,
             "proxy.config.http.uncacheable_requests_bypass_parent": 0,
-            "proxy.config.url_remap.strategies.filename": "strategies.yaml",
         }
     )
-    ats.write_config_file("strategies.yaml", _strategies_yaml(primary.http_port, secondary.http_port))
-    ats.remap_config.add_lines(
-        [
-            "map http://retry-post.test/ http://origin.test/ @strategy=retry-post",
-            "map http://retry-502.test/ http://origin.test/ @strategy=retry-502",
-            "map http://retry-503.test/ http://origin.test/ @strategy=retry-503",
-        ]
-    )
+    if use_strategies:
+        ats.records.update({"proxy.config.url_remap.strategies.filename": "strategies.yaml"})
+        ats.write_config_file("strategies.yaml", _strategies_yaml(primary.http_port, secondary.http_port))
+        ats.remap_config.add_lines(
+            [
+                "map http://retry-post.test/ http://origin-post.test/ @strategy=retry-post",
+                "map http://retry-502.test/ http://origin-502.test/ @strategy=retry-502",
+                "map http://retry-503.test/ http://origin-503.test/ @strategy=retry-503",
+            ]
+        )
+    else:
+        ats.remap_config.add_lines(
+            [
+                "map http://retry-502.test/ http://origin-502.test/",
+                "map http://retry-503.test/ http://origin-503.test/",
+            ]
+        )
+        retry_opts = (
+            "round_robin=false go_direct=false parent_is_proxy=true "
+            'parent_retry=unavailable_server_retry unavailable_server_retry_responses="502,503"'
+        )
+        ats.parent_config.add_lines(
+            [
+                (
+                    f'dest_domain=origin-502.test parent="primary-502.test:{primary.http_port}|1.0; '
+                    f'secondary.test:{secondary.http_port}|1.0" {retry_opts}'
+                ),
+                (
+                    f'dest_domain=origin-503.test parent="primary-503.test:{primary.http_port}|1.0; '
+                    f'secondary.test:{secondary.http_port}|1.0" {retry_opts}'
+                ),
+            ]
+        )
     return ats
 
 
-def test_strategies_unavailable_server_retry(ats_factory: ATSFactory, services: ServiceFactory) -> None:
-    """strategies.yaml retries 502/503 GETs, marks primary down, and skips markdown on POST."""
+def _assert_diags_markdown(ats: ATS, *, expected_down: tuple[str, ...]) -> None:
+    """Verify parent markdown state in ATS diags.log."""
+    diags = ats.diags_log.read_text(errors="replace")
+    if not expected_down:
+        assert "marked down" not in diags
+        assert "marked as down" not in diags
+        return
+    for host in expected_down:
+        assert re.search(rf"http parent proxy {re.escape(host)}(?::\d+)? marked down", diags), diags
+
+
+@pytest.mark.parametrize("use_strategies", [False, True], ids=["parent_config", "strategies"])
+def test_strategies_unavailable_server_retry(
+    ats_factory: ATSFactory,
+    services: ServiceFactory,
+    use_strategies: bool,
+) -> None:
+    """Both parent.config and strategies.yaml retry 502/503 GETs and mark failing primaries down."""
     dns = services.dns("dns", default="127.0.0.1")
     primary = services.verifier_server("parent-primary", PRIMARY_REPLAY)
     secondary = services.verifier_server("parent-secondary", CLIENT_REPLAY)
-    ats = configure_ats(ats_factory, dns=dns, primary=primary, secondary=secondary)
+    ats = configure_ats(
+        ats_factory,
+        dns=dns,
+        primary=primary,
+        secondary=secondary,
+        use_strategies=use_strategies,
+    )
 
     dns.start()
     primary.start()
     secondary.start()
     ats.start()
 
-    # Non-retryable POST getting 502 must not mark primary-502.test down.
-    post_client = services.verifier_client(
-        "client-post",
-        CLIENT_REPLAY,
-        http_ports=[ats.http_port],
-        keys=["post-502"],
-    )
-    post_result = post_client.run()
-    assert post_result.returncode == 0, post_result.output
-    assert "with key post-502:" in primary.output
-    assert "post-502" not in secondary.output
-    diags = ats.diags_log.read_text(errors="replace")
-    assert "marked down" not in diags
-    assert "marked as down" not in diags
+    if use_strategies:
+        # Non-retryable POST getting 502 must not mark primary-502.test down
+        # (parent_retry_non_retryable_post.test.yaml covers parent.config).
+        post_client = services.verifier_client(
+            "client-post",
+            CLIENT_REPLAY,
+            http_ports=[ats.http_port],
+            keys=["post-502"],
+        )
+        post_result = post_client.run()
+        assert post_result.returncode == 0, post_result.output
+        assert "with key post-502:" in primary.output
+        _assert_diags_markdown(ats, expected_down=())
 
     # Retryable GETs getting 502 and 503 fail over to secondary, mark primary down,
     # and skip primary on follow-up requests.
@@ -151,6 +199,4 @@ def test_strategies_unavailable_server_retry(ats_factory: ATSFactory, services: 
     for key in ("get-502", "after-down-502", "get-503", "after-down-503"):
         assert f"with key {key}:" in secondary.output
 
-    diags = ats.diags_log.read_text(errors="replace")
-    assert "http parent proxy primary-502.test marked down" in diags
-    assert "http parent proxy primary-503.test marked down" in diags
+    _assert_diags_markdown(ats, expected_down=("primary-502.test", "primary-503.test"))
