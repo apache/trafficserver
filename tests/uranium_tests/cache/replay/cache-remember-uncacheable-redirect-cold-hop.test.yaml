@@ -14,17 +14,16 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-# /c/start answers 302 to /c/mid, which answers 302 to /c/target. The first
-# two requests get no-store from the target, which remembers /c/target and
-# /c/start; /c/mid only ever answers with a followed 302, which is not an
-# answer, so it is never noted, while /c/start is noted under the first leg's
-# key. The third
+# /c/start answers 302 to /c/mid, which answers 302 to /c/target. The first two
+# requests get no-store from the target, which remembers /c/target and /c/start;
+# /c/mid only ever answers with a followed 302, which is not an answer, so it is
+# never noted, while /c/start is noted under the first leg's key. The third
 # request for /c/start skips the write lock on its first leg. Its second leg,
 # for /c/mid, has no memo entry, so it takes a lock of its own, and the third
-# leg reuses that lock and gets a cacheable answer. With the lock the first
-# leg would have held had it not deferred, the answer would go under
-# /c/start, so the second leg's lock goes there too, and the fourth request
-# hits on its first leg and never reaches the origin.
+# leg reuses that lock and gets a cacheable answer. With the lock the first leg
+# would have held had it not deferred, the answer would go under /c/start, so
+# the second leg's lock goes there too, and the fourth request hits on its first
+# leg and never reaches the origin.
 
 meta:
   version: "1.0"
@@ -125,6 +124,9 @@ urtest:
                 min: 1
                 max: 1
               - expression: 'redirect leg locks under the saved write URL \S+/c/start(\s|$)'
+                min: 1
+                max: 1
+              - expression: 'the saved write URL replaces \S+/c/mid(\s|$)'
                 min: 1
                 max: 1
               - expression: 'writing to cache with URL \S+/c/mid(\s|$)'
