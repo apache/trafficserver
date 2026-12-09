@@ -136,6 +136,22 @@ EThread::~EThread()
     this_ethread_ptr = nullptr;
   }
 
+  // Close the wakeup descriptor that EThread(ThreadType, int) opened. Plugin threads (TSThreadCreate,
+  // TSThreadInit) are made that way and deleted by TSThreadDestroy, so each one would leak it otherwise.
+#if HAVE_EVENTFD
+  if (evfd != ts::NO_FD) {
+    close(evfd);
+    evfd = ts::NO_FD;
+  }
+#else
+  for (int &fd : evpipe) {
+    if (fd != ts::NO_FD) {
+      close(fd);
+      fd = ts::NO_FD;
+    }
+  }
+#endif
+
   mutex->nthread_holding -= THREAD_MUTEX_THREAD_HOLDING;
   MUTEX_UNTAKE_LOCK(mutex, this);
 }

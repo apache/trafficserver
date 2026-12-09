@@ -353,7 +353,7 @@ public:
 #if HAVE_EVENTFD
   int evfd = ts::NO_FD;
 #else
-  int evpipe[2];
+  int evpipe[2] = {ts::NO_FD, ts::NO_FD};
 #endif
   EventIO *ep = nullptr;
 
