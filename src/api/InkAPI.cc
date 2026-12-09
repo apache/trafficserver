@@ -2583,6 +2583,11 @@ TSHttpHdrCreate(TSMBuffer bufp)
 {
   sdk_assert(sdk_sanity_check_mbuffer(bufp) == TS_SUCCESS);
 
+  // A header is allocated in the buffer's heap, so a read-only buffer, such as a cached document's, cannot take one.
+  if (!isWriteable(bufp)) {
+    return TS_NULL_MLOC;
+  }
+
   HTTPHdr h;
   h.m_heap = (reinterpret_cast<HdrHeapSDKHandle *>(bufp))->m_heap;
   h.create(HTTPType::UNKNOWN);

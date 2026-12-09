@@ -1277,14 +1277,18 @@ Lunlocked: {
 Lremove:
   // A bad entry found after the lock was released. Fail the read first, so the miss does not wait for the stripe lock,
   // then remove the entry, as the DOC_MAGIC check above does: the client will fetch and store a new copy, and the bad
-  // entry, earlier in the bucket chain, would hide it. Until the removal lands, a reader that finds the entry fails
-  // here the same way. key and dir still name the bad entry, since key changes only once an alternate is chosen.
+  // entry, earlier in the bucket chain, would hide it. Until the removal lands, another reader that finds the entry may
+  // fail here too and start its own removal; whichever runs second finds the entry gone. key and dir still name the bad
+  // entry, since key changes only once an alternate is chosen.
   ink_assert(!f.lookup);
   ts::Metrics::Counter::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
   ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
   _action.call_back(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<void *>(-err));
   SET_HANDLER(&CacheVC::openReadHeadRemove);
-  return openReadHeadRemove(EVENT_IMMEDIATE, nullptr);
+  openReadHeadRemove(EVENT_IMMEDIATE, nullptr);
+  // The client has had its answer, so this read is done even if the removal has to wait for the lock: a caller that
+  // runs this synchronously, as Cache::open_read does on a RAM cache hit, must not hand the client an Action for it.
+  return EVENT_DONE;
 Ldone:
   if (!f.lookup) {
     ts::Metrics::Counter::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
@@ -1318,7 +1322,8 @@ Learliest:
 /*
    Remove the directory entry openReadStartHead found bad after it released
    the stripe lock, retrying until the lock is free. openReadStartHead has
-   already failed the read, so this calls nobody back.
+   already failed the read, so this calls nobody back, and the client may be
+   gone: it touches only the stripe and this VC.
 */
 int
 CacheVC::openReadHeadRemove(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
@@ -1330,7 +1335,7 @@ CacheVC::openReadHeadRemove(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED 
       VC_SCHED_LOCK_RETRY();
     }
     if (!stripe->directory.remove(&key, stripe, &dir)) {
-      DDbg(dbg_ctl_cache_read, "openReadHeadRemove: the entry for cachekey %X had already moved or gone", key.slice32(0));
+      Dbg(dbg_ctl_cache_read, "openReadHeadRemove: the entry for cachekey %X had already moved or gone", key.slice32(0));
     }
   }
   return free_CacheVC(this);
