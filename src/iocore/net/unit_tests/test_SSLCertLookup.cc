@@ -25,6 +25,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <openssl/ssl.h>
+
 #include <string>
 
 TEST_CASE("SSLCertLookup handles high-bit bytes while normalizing hostnames")
@@ -51,3 +53,106 @@ TEST_CASE("SSLCertLookup handles high-bit bytes while normalizing hostnames")
   REQUIRE(matched != nullptr);
   CHECK(matched->getCtx().get() == ctx);
 }
+
+// The lookup keeps contexts of each key type apart only on BoringSSL builds.
+#ifdef OPENSSL_IS_BORINGSSL
+#include "tscore/ink_inet.h"
+
+#include <memory>
+
+namespace
+{
+// The endpoint the text names, with a port if the text has one.
+IpEndpoint
+endpoint(const char *text)
+{
+  IpEndpoint address;
+
+  REQUIRE(ats_ip_pton(text, &address) == 0);
+  return address;
+}
+
+// A context of the key type, with a TLS context of its own so that lookups can be told apart.
+SSLCertContext
+typed_context(SSLCertContextType type)
+{
+  shared_SSL_CTX ctx{SSL_CTX_new(TLS_server_method()), SSL_CTX_free};
+
+  REQUIRE(ctx != nullptr);
+  return SSLCertContext(ctx, type, std::make_shared<SSLMultiCertConfigParams>());
+}
+
+// The TLS context a lookup found, or null if it found none.
+SSL_CTX *
+found(SSLCertContext *cc)
+{
+  return cc != nullptr ? cc->getCtx().get() : nullptr;
+}
+} // namespace
+
+TEST_CASE("find_for_client gives a client classified as RSA the RSA context of an address entry that has both")
+{
+  SSLCertLookup  lookup;
+  SSLCertContext rsa = typed_context(SSLCertContextType::RSA);
+  SSLCertContext ec  = typed_context(SSLCertContextType::EC);
+
+  REQUIRE(lookup.insert(endpoint("127.0.0.1"), rsa) >= 0);
+  REQUIRE(lookup.insert(endpoint("127.0.0.1"), ec) >= 0);
+  CHECK(found(lookup.find_for_client(endpoint("127.0.0.1:443"), SSLCertContextType::RSA)) == rsa.getCtx().get());
+}
+
+TEST_CASE("find_for_client keeps a client classified as RSA on the address and port entry")
+{
+  SECTION("an RSA entry for the address and port over an EC entry for the address")
+  {
+    SSLCertLookup  lookup;
+    SSLCertContext rsa = typed_context(SSLCertContextType::RSA);
+    SSLCertContext ec  = typed_context(SSLCertContextType::EC);
+
+    REQUIRE(lookup.insert(endpoint("127.0.0.1:443"), rsa) >= 0);
+    REQUIRE(lookup.insert(endpoint("127.0.0.1"), ec) >= 0);
+    CHECK(found(lookup.find_for_client(endpoint("127.0.0.1:443"), SSLCertContextType::RSA)) == rsa.getCtx().get());
+  }
+
+  SECTION("an EC entry for the address and port over an RSA entry for the address")
+  {
+    SSLCertLookup  lookup;
+    SSLCertContext ec  = typed_context(SSLCertContextType::EC);
+    SSLCertContext rsa = typed_context(SSLCertContextType::RSA);
+
+    REQUIRE(lookup.insert(endpoint("127.0.0.1:443"), ec) >= 0);
+    REQUIRE(lookup.insert(endpoint("127.0.0.1"), rsa) >= 0);
+    CHECK(found(lookup.find_for_client(endpoint("127.0.0.1:443"), SSLCertContextType::RSA)) == ec.getCtx().get());
+  }
+}
+
+TEST_CASE("find_for_client gives a client classified as RSA the EC context of an entry without an RSA one")
+{
+  SSLCertLookup  lookup;
+  SSLCertContext ec = typed_context(SSLCertContextType::EC);
+
+  REQUIRE(lookup.insert(endpoint("127.0.0.1"), ec) >= 0);
+  CHECK(found(lookup.find_for_client(endpoint("127.0.0.1:443"), SSLCertContextType::RSA)) == ec.getCtx().get());
+}
+
+TEST_CASE("find_for_client finds nothing for an address without an entry")
+{
+  SSLCertLookup  lookup;
+  SSLCertContext rsa = typed_context(SSLCertContextType::RSA);
+
+  REQUIRE(lookup.insert(endpoint("127.0.0.1"), rsa) >= 0);
+  CHECK(lookup.find_for_client(endpoint("127.0.0.2:443"), SSLCertContextType::RSA) == nullptr);
+  CHECK(lookup.find_for_client(endpoint("127.0.0.2:443"), SSLCertContextType::EC) == nullptr);
+}
+
+TEST_CASE("find_for_client gives a client classified as EC an EC context before an RSA one for a more specific entry")
+{
+  SSLCertLookup  lookup;
+  SSLCertContext rsa = typed_context(SSLCertContextType::RSA);
+  SSLCertContext ec  = typed_context(SSLCertContextType::EC);
+
+  REQUIRE(lookup.insert(endpoint("127.0.0.1:443"), rsa) >= 0);
+  REQUIRE(lookup.insert(endpoint("127.0.0.1"), ec) >= 0);
+  CHECK(found(lookup.find_for_client(endpoint("127.0.0.1:443"), SSLCertContextType::EC)) == ec.getCtx().get());
+}
+#endif
