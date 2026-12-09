@@ -916,10 +916,20 @@ TEST_CASE("Comma value mutators keep their strings during a string heap coalesce
     mime_field_value_set_comma_val(hdr.m_heap, hdr.m_mime, list, 0, piece->value_get());
     CHECK(list->value_get() == "z, b, c"sv);
   }
+  SECTION("set after the first value")
+  {
+    mime_field_value_set_comma_val(hdr.m_heap, hdr.m_mime, list, 1, piece->value_get());
+    CHECK(list->value_get() == "a, z, c"sv);
+  }
   SECTION("insert")
   {
     mime_field_value_insert_comma_val(hdr.m_heap, hdr.m_mime, list, 0, piece->value_get());
     CHECK(list->value_get() == "z, a, b, c"sv);
+  }
+  SECTION("insert at the end")
+  {
+    mime_field_value_insert_comma_val(hdr.m_heap, hdr.m_mime, list, 3, piece->value_get());
+    CHECK(list->value_get() == "a, b, c, z"sv);
   }
   SECTION("extend")
   {
