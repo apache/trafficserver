@@ -90,6 +90,9 @@ urtest:
           - expression: 'writing to cache with URL \S+/c/mid(\s|$)'
             min: 0
             max: 0
+      # The second leg did not defer, so it never passes the save.
+      - path: "{LOG_DIR}/traffic.out"
+        matches:
           - expression: "kept the late write URL"
             min: 0
             max: 0
@@ -98,17 +101,15 @@ urtest:
   # they are.
   variants:
     - name: default
-    # Redirect legs look up the start URL's key, so the second leg's cache
-    # lookup is not for /c/mid; its lock must still go where the first leg's
-    # would have.
+    # The lock must go under the saved key with this setting on too.
     - name: orig-key
       ats:
         records_config:
           proxy.config.http.redirect_use_orig_cache_key: 1
     # The first leg runs its held cache lookup complete hook just after its key
-    # is saved and passes the save again after it; the second leg, which did
-    # not defer, runs it once its lock is won. A variant's file_checks list
-    # replaces the base list.
+    # is saved and passes the save again after it, so it keeps its own key once.
+    # A variant's file_checks list replaces the base list, so the shared checks
+    # come in through the anchor.
     - name: read-retry
       ats:
         records_config:
@@ -123,15 +124,6 @@ urtest:
               - expression: 'kept the late write URL \S+/c/start saved by an earlier pass'
                 min: 1
                 max: 1
-              - expression: 'redirect leg locks under the saved write URL \S+/c/start(\s|$)'
-                min: 1
-                max: 1
-              - expression: 'the saved write URL replaces \S+/c/mid(\s|$)'
-                min: 1
-                max: 1
-              - expression: 'writing to cache with URL \S+/c/mid(\s|$)'
-                min: 0
-                max: 0
 
 sessions:
 - transactions:

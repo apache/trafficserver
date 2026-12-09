@@ -718,7 +718,7 @@ public:
     /// Only a redirect leg reads it.
     std::optional<CryptoHash> uncacheable_memo_first_leg_key;
 
-    /// The URL a lock under the saved key is taken under: a deferred miss's late write lock, or the
+    /// The URL the saved key lock is taken under: a deferred miss's late write lock, or the
     /// lock of a redirect leg that does not defer while it is kept. It is the URL the first leg
     /// whose deferred miss reached how_to_open_connection() would have locked under had it not
     /// deferred, or, after a lost lock under it, the one the next such leg would have. Saved there,

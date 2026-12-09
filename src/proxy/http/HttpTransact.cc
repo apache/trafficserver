@@ -3353,9 +3353,9 @@ HttpTransact::handle_cache_write_lock(State *s)
              s->cache_info.action == CacheAction_t::PREPARE_TO_WRITE);
   // A lost lock taken under the saved key leaves no lock for a later leg to reuse, as a lost late
   // lock does, so the key goes with it and the next leg locks or saves under its own. With a read
-  // retry fail action, the retry looks up this leg's own URL rather than the saved key, unless
-  // redirect_use_orig_cache_key is set, so a leg that lost to a writer under the saved key does not
-  // find that writer's object and goes to the origin.
+  // retry fail action, the retry looks up HttpSM::cache_lookup_url(), which on a redirect leg is
+  // normally this leg's own URL rather than the saved key, so a leg that lost to a writer under the
+  // saved key does not find that writer's object and goes to the origin.
   if (s->cache_info.write_lock_state != CacheWriteLock_t::SUCCESS && locks_under_saved_write_key(s)) {
     s->uncacheable_memo_write_url.destroy();
     s->uncacheable_memo_write_hash.reset();
