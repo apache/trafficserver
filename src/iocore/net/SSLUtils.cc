@@ -817,6 +817,50 @@ ssl_msg_callback(int write_p, int /* version ATS_UNUSED */, int content_type, co
 #endif
 
 /**
+ * Selects the connection's certificate for the key type the client can use.
+ *
+ * @param[in,out] tcss The connection's certificate selection.
+ * @param[in,out] ssl The connection, which gets the selected context.
+ * @param[in] arg The ClientHello where the library passes one to ssl_cert_callback; nullptr otherwise.
+ * @return 1 to continue the handshake, 0 to fail it, as selectCertificate returns.
+ */
+static int
+select_certificate(TLSCertSwitchSupport *tcss, SSL *ssl, [[maybe_unused]] void *arg)
+{
+#ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
+  if (arg != nullptr) {
+    const SSL_CLIENT_HELLO *client_hello = static_cast<const SSL_CLIENT_HELLO *>(arg);
+
+    // A client that can't use RSA, such as one that supports only P-384, can only be served an EC certificate.
+    if (BoringSSLUtils::isClientEcdsaCapable(client_hello) || !BoringSSLUtils::isClientRsaCapable(client_hello)) {
+      return tcss->selectCertificate(ssl, SSLCertContextType::EC);
+    }
+
+    int const          retval   = tcss->selectCertificate(ssl, SSLCertContextType::RSA);
+    SSLNetVConnection *sslnetvc = dynamic_cast<SSLNetVConnection *>(tcss);
+
+    // A connection that the lookup turned into a blind tunnel serves no certificate, so there is nothing to select again.
+    // Where renegotiation isn't allowed, as by default, a second selection would also take the tunnel's finished handshake
+    // for a renegotiation and fail the connection.
+    if (retval != 1 || (sslnetvc != nullptr && sslnetvc->attributes == HttpProxyPort::TRANSPORT_BLIND_TUNNEL)) {
+      return retval;
+    }
+
+    EVP_PKEY const *key = SSL_get_privatekey(ssl);
+
+    // Asked with the chosen key, isClientRsaCapable tells whether the server may be able to complete the handshake on it.
+    // Where it can't, the client is served as one that can't use RSA.
+    if (key != nullptr && EVP_PKEY_id(key) == EVP_PKEY_RSA && BoringSSLUtils::isRsaKeyTooSmallForSomeScheme(key) &&
+        !BoringSSLUtils::isClientRsaCapable(client_hello, key)) {
+      return tcss->selectCertificate(ssl, SSLCertContextType::EC);
+    }
+    return retval;
+  }
+#endif
+  return tcss->selectCertificate(ssl, SSLCertContextType::GENERIC);
+}
+
+/**
  * Called before either the server or the client certificate is used
  * Return 1 on success, 0 on error, or -1 to pause, -2 to retry
  */
@@ -853,15 +897,6 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
     return 0;
   }
 
-  SSLCertContextType ctxType = SSLCertContextType::GENERIC;
-#ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
-  if (arg != nullptr) {
-    const SSL_CLIENT_HELLO *client_hello         = (const SSL_CLIENT_HELLO *)arg;
-    const bool              client_ecdsa_capable = BoringSSLUtils::isClientEcdsaCapable(client_hello);
-    ctxType                                      = client_ecdsa_capable ? SSLCertContextType::EC : SSLCertContextType::RSA;
-  }
-#endif
-
   if (tcss) {
     if (tes) {
       bool const hooks_finished = tes->finished_cert_hooks();
@@ -869,7 +904,7 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
       // On retry, keep a context selected by a completed cert hook. A new handshake
       // must retain the existing certificate lookup behavior.
       if ((!hooks_finished || is_renegotiation) && !tes->calledHooks(TS_EVENT_SSL_CERT)) {
-        retval = tcss->selectCertificate(ssl, ctxType);
+        retval = select_certificate(tcss, ssl, arg);
         if (retval != 1) {
           return retval;
         }
@@ -888,7 +923,7 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
         }
       }
     } else {
-      if (tcss->selectCertificate(ssl, ctxType) == 1) {
+      if (select_certificate(tcss, ssl, arg) == 1) {
         retval = 1;
       } else {
         retval = 0;
