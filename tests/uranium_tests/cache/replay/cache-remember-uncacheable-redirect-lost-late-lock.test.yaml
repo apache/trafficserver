@@ -14,14 +14,15 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-# /f9/start answers 302 to /f9/target. The first two requests get no-store
-# from the target, which remembers both URLs. The third request skips the
-# write lock on its first leg and gets a cacheable 302, whose late write lock
-# is lost. Its redirect leg skips the lock too and gets a cacheable answer.
-# That leg holds no lock and kept none from the first leg, as a leg after an
-# eager first leg that lost its lock would, so it locks the target under the
-# target's own key and stores it there. The fourth request, for /f9/target,
-# hits what the third stored and never reaches the origin.
+# /lost-late/start answers 302 to /lost-late/target. The first two requests
+# get no-store from the target, which remembers both URLs. The third request
+# skips the write lock on its first leg and gets a cacheable 302, whose late
+# write lock is lost. Its redirect leg skips the lock too and gets a cacheable
+# answer. That leg holds no lock and has no saved key, since the first leg
+# dropped its key with its lost lock, as a leg after a first leg that lost its
+# write lock would, so it locks the target under the target's own key and
+# stores it there. The fourth request, for /lost-late/target, hits what the
+# third stored and never reaches the origin.
 
 meta:
   version: "1.0"
@@ -39,7 +40,7 @@ urtest:
   client:
     name: 'client'
     process_config:
-      keys: "/f9/start-r1 /f9/start-r2 /f9/start-r3 /f9/target-r4"
+      keys: "/lost-late/start-r1 /lost-late/start-r2 /lost-late/start-r3 /lost-late/target-r4"
       other_args: '--format "{url}{field.uuid}"'
 
   ats:
@@ -62,7 +63,8 @@ urtest:
             args: ['cache-write-lock-fail-by-response.conf']
 
     # The third request's two legs skip the write lock, the first leg loses
-    # its late lock, and the fourth request hits what the second leg stored.
+    # its late lock, and the fourth request hits what the third request's
+    # redirect leg stored.
     metric_checks:
       - metric: proxy.process.http.cache.remember_uncacheable.admits
         value: 2
@@ -81,24 +83,35 @@ urtest:
       - path: "{LOG_DIR}/traffic.out"
         contains: '\[hdcwc\] cache write lock failed, continuing without cache'
         matches:
-          - expression: 'saved the late write URL \S+/f9/start(\s|$)'
+          - expression: 'saved the late write URL \S+/lost-late/start(\s|$)'
             min: 1
             max: 1
-          - expression: 'saved the late write URL \S+/f9/target(\s|$)'
+          - expression: 'saved the late write URL \S+/lost-late/target(\s|$)'
             min: 1
             max: 1
           - expression: "kept the late write URL"
             min: 0
             max: 0
-          - expression: 'writing to cache with URL \S+/f9/target(\s|$)'
+          - expression: 'writing to cache with URL \S+/lost-late/target(\s|$)'
             min: 1
             max: 1
+
+  # Variants replace the base run, so the first one runs the base settings as
+  # they are. With redirect_use_orig_cache_key the redirect leg looks the start
+  # URL up, but a late write of its own still goes under the target, as a lock
+  # of its own would.
+  variants:
+    - name: default
+    - name: orig-key
+      ats:
+        records_config:
+          proxy.config.http.redirect_use_orig_cache_key: 1
 
 sessions:
 - transactions:
   - client-request:
       method: GET
-      url: /f9/start
+      url: /lost-late/start
       version: '1.1'
       headers:
         fields:
@@ -109,7 +122,7 @@ sessions:
       reason: Found
       headers:
         fields:
-        - [Location, /f9/target]
+        - [Location, /lost-late/target]
         - [Content-Length, "0"]
     proxy-response:
       status: 200
@@ -118,7 +131,7 @@ sessions:
         - [X-Response, {value: target-r1, as: equal}]
   - client-request:
       method: GET
-      url: /f9/start
+      url: /lost-late/start
       version: '1.1'
       headers:
         fields:
@@ -129,7 +142,7 @@ sessions:
       reason: Found
       headers:
         fields:
-        - [Location, /f9/target]
+        - [Location, /lost-late/target]
         - [Content-Length, "0"]
     proxy-response:
       status: 200
@@ -139,7 +152,7 @@ sessions:
   # A cacheable 302 whose late write lock is lost.
   - client-request:
       method: GET
-      url: /f9/start
+      url: /lost-late/start
       version: '1.1'
       headers:
         fields:
@@ -150,7 +163,7 @@ sessions:
       reason: Found
       headers:
         fields:
-        - [Location, /f9/target]
+        - [Location, /lost-late/target]
         - [Cache-Control, "max-age=300"]
         - [X-Fail-Cache-Write, "1"]
         - [Content-Length, "0"]
@@ -160,11 +173,11 @@ sessions:
         fields:
         - [X-Response, {value: target-r3, as: equal}]
   # The delay gives the third request's cache write time to close. Must not
-  # reach the origin: the third request stored /f9/target.
+  # reach the origin: the third request stored /lost-late/target.
   - client-request:
-      delay: 300ms
+      delay: 500ms
       method: GET
-      url: /f9/target
+      url: /lost-late/target
       version: '1.1'
       headers:
         fields:
@@ -191,7 +204,7 @@ sessions:
 - transactions:
   - client-request:
       method: GET
-      url: /f9/target
+      url: /lost-late/target
       version: '1.1'
       headers:
         fields:
@@ -212,7 +225,7 @@ sessions:
       status: 200
   - client-request:
       method: GET
-      url: /f9/target
+      url: /lost-late/target
       version: '1.1'
       headers:
         fields:
@@ -234,7 +247,7 @@ sessions:
   # A cacheable answer whose late write lock is won.
   - client-request:
       method: GET
-      url: /f9/target
+      url: /lost-late/target
       version: '1.1'
       headers:
         fields:
