@@ -909,7 +909,12 @@ STATUS
 
     cond %{STATUS} <operand>
 
-Numeric HTTP status code of the response.
+Numeric HTTP status code captured when the plugin starts processing the response
+hook. A `set-status`_ operator changes the response header, but later
+``STATUS`` conditions in the same hook invocation still see the captured
+value. For example, if the response status was 400 at the start of the hook,
+a later ``cond %{STATUS} =404`` does not match just because an earlier rule ran
+``set-status 404``.
 
 TO-URL
 ~~~~~~
