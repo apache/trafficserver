@@ -211,6 +211,53 @@ TEST_CASE("MUTEX_RELEASE invoked twice on the same MUTEX_TRY_LOCK guard is a no-
   REQUIRE(m->nthread_holding == 0);
 }
 
+TEST_CASE("A MUTEX_TRY_LOCK guard moved into an empty MutexTryLock passes its hold to the target", "[inkevent][lock]")
+{
+  Ptr<ProxyMutex> m{new_ProxyMutex()};
+  EThread        *t = this_ethread();
+
+  MutexTryLock target;
+  {
+    MUTEX_TRY_LOCK(source, m, t);
+    REQUIRE(source.is_locked());
+    target = std::move(source);
+    CHECK_FALSE(source.is_locked());
+  }
+
+  // The source going out of scope released nothing: the hold is the target's.
+  CHECK(target.is_locked());
+  CHECK(m->thread_holding == t);
+  CHECK(m->nthread_holding == 1);
+
+  target.release();
+  REQUIRE(m->nthread_holding == 0);
+}
+
+TEST_CASE("Moving a MUTEX_TRY_LOCK guard into a held MutexTryLock swaps, so the source releases the old hold", "[inkevent][lock]")
+{
+  Ptr<ProxyMutex> a{new_ProxyMutex()};
+  Ptr<ProxyMutex> b{new_ProxyMutex()};
+  EThread        *t = this_ethread();
+
+  MUTEX_TRY_LOCK(target, a, t);
+  REQUIRE(target.is_locked());
+  {
+    MUTEX_TRY_LOCK(source, b, t);
+    REQUIRE(source.is_locked());
+    target = std::move(source);
+    CHECK(source.is_locked());
+    CHECK(a->nthread_holding == 1);
+    CHECK(b->nthread_holding == 1);
+  }
+
+  CHECK(a->nthread_holding == 0);
+  CHECK(b->nthread_holding == 1);
+  CHECK(target.is_locked());
+
+  target.release();
+  REQUIRE(b->nthread_holding == 0);
+}
+
 TEST_CASE("SCOPED_MUTEX_LOCK on an unheld ProxyMutex acquires the lock during construction", "[inkevent][lock]")
 {
   Ptr<ProxyMutex> m{new_ProxyMutex()};

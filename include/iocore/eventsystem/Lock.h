@@ -567,7 +567,7 @@ public:
     lock_acquired = false;
   }
 
-  /** Spin till lock is acquired
+  /** Block until the lock is acquired.
    */
   void
   acquire(EThread *t)
@@ -603,8 +603,8 @@ public:
 /** The scoped try-lock logic MutexTryLock and NonOwningMutexTryLock share.
 
   MutexRef is Ptr<ProxyMutex> for a lock that keeps the mutex alive while the lock lives, or ProxyMutex * for one whose
-  caller guarantees the mutex outlives it. Neither keeps the mutex alive after hand_off, while the hold waits to be
-  adopted.
+  caller guarantees the mutex outlives it. Once the lock object is gone, neither keeps the mutex alive for a hold it
+  handed off with hand_off while that hold waits to be adopted.
  */
 template <typename MutexRef> class BasicMutexTryLock
 {
@@ -617,6 +617,7 @@ public:
   void
   acquire(EThread *t)
   {
+    ink_assert(!lock_acquired);
     MUTEX_TAKE_LOCK(raw(m), t);
     lock_acquired = true;
   }
@@ -680,7 +681,8 @@ protected:
 
   ~BasicMutexTryLock() { release(); }
 
-  /** Exchange mutex and hold with @a other. A hold this lock had passes to @a other, which releases it in turn. */
+  /** Exchange mutex and hold with @a other. A hold this lock had passes to @a other, which releases it in turn. For
+      MutexTryLock's move-assign. */
   void
   swap(BasicMutexTryLock &other)
   {
@@ -743,9 +745,9 @@ public:
 /** Scoped try-lock that holds a raw pointer to the mutex.
 
   MutexTryLock's Ptr copy does an atomic increment and decrement of the mutex's reference count on every try, failed or
-  not, and on a hot, long-lived mutex that count can be the most contended cache line. Use this only for a mutex that is
-  certain to outlive the lock and, after hand_off, the hold until it is adopted or released with Mutex_release_unadopted,
-  such as one owned by an object that lives until shutdown.
+  not, and on a hot, long-lived mutex that count can be the most contended cache line. Use this only for a mutex certain
+  to outlive both the lock and any hold it hands off, until that hold is adopted or released with
+  Mutex_release_unadopted, such as one owned by an object that lives until shutdown.
  */
 class NonOwningMutexTryLock : public BasicMutexTryLock<ProxyMutex *>
 {
@@ -761,6 +763,7 @@ public:
 #endif // DEBUG
         am, t)
   {
+    ink_assert(am != nullptr);
   }
 };
 

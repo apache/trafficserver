@@ -139,19 +139,20 @@ struct Reader : public Continuation {
     return EVENT_DONE;
   }
 
-  StripeSM             *stripe;
-  int                   close_error;
-  int                   calls        = 0;
-  int                   event        = 0;
-  intptr_t              result       = 0;
-  int                   hit_evacuate = -1;
-  int                   from_memory  = -1;
-  bool                  held_here    = false; ///< this thread held the stripe mutex during the callback
-  bool                  adopt        = false; ///< a handed off stripe hold was pending during the callback
-  Gauges                gauges;
-  CacheKey const       *watch        = nullptr; ///< if set, the callback probes for this key
-  int64_t               watch_offset = -1;      ///< what that probe found, as probe_offset reports it
-  std::function<void()> on_call;                ///< if set, run at the end of each callback
+  StripeSM       *stripe;
+  int             close_error;
+  int             calls        = 0;
+  int             event        = 0;
+  intptr_t        result       = 0;
+  int             hit_evacuate = -1;
+  int             from_memory  = -1;
+  bool            held_here    = false; ///< this thread held the stripe mutex during the callback
+  bool            adopt        = false; ///< a handed off stripe hold was pending during the callback
+  Gauges          gauges;
+  CacheKey const *watch        = nullptr; ///< if set, the callback probes for this key
+  int64_t         watch_offset = -1;      ///< what that probe found, as probe_offset reports it
+  std::function<void()>
+    on_call; ///< if set, run once the callback has recorded its state and probe, before a hit's VC is closed; not for OPEN_READ_RWW
 };
 
 /** Holds a stripe mutex from another thread, under an EThread of its own, until release(). */
@@ -611,6 +612,8 @@ OpenReadStartHeadTest::add_cases()
     auto reader  = std::make_shared<Reader *>();
     auto entry   = std::make_shared<Entry>();
     auto failure = std::make_shared<int64_t>();
+    auto gauges  = std::make_shared<Gauges>();
+    auto ret     = std::make_shared<int>(EVENT_CONT);
     begin("2 bad vector, lock free");
     then([=, this] {
       rand_CacheKey(key.get());
@@ -618,7 +621,8 @@ OpenReadStartHeadTest::add_cases()
       *reader          = new_reader(_stripe);
       (*reader)->watch = key.get();
       *failure         = read_failures();
-      start_head(*reader, *key, *entry, make_zero_vector_doc(*key));
+      *gauges          = read_gauges(_stripe);
+      *ret             = start_head(*reader, *key, *entry, make_zero_vector_doc(*key));
     });
     wait_for([=] { return (*reader)->calls > 0; }, "the read to fail");
     then([=, this] {
@@ -628,11 +632,14 @@ OpenReadStartHeadTest::add_cases()
       EXPECT((*reader)->watch_offset == 0);
       EXPECT(read_failures() == *failure + 1);
       EXPECT(probe_offset(_stripe, *key) == 0);
+      // The VC was freed at once, as 3c also checks.
+      EXPECT(*ret == EVENT_DONE);
+      EXPECT(read_gauges(_stripe) == *gauges);
     });
   }
 
   // 3. The stripe is busy when the bad entry is to be removed. fail_and_remove_head has failed the read and left the
-  // removal to openReadHeadRemove, and these cases start at that handler. It retries until the lock is free, removes
+  // removal to openReadHeadRemove, and cases 3a and 3b start at that handler. It retries until the lock is free, removes
   // the entry and frees the VC, and calls nobody back. With moved set the entry is moved, as evacuation would, while
   // the removal waits, and the moved entry must survive.
   for (bool moved : {false, true}) {
@@ -688,8 +695,8 @@ OpenReadStartHeadTest::add_cases()
 
   // 3c. Another thread takes the stripe while the client is called back. The stripe was free at the removal, so the
   // entry is already gone and nothing waits on the lock: openReadStartHead returns EVENT_DONE, with the VC freed.
-  // Cache::open_read runs it synchronously on a RAM cache hit, and anything else would hand the client an Action for a
-  // read that has already called it back. Case 3d covers a stripe already busy when the removal is tried.
+  // Cache::open_read runs it synchronously on a RAM cache hit, and any other return would make Cache::open_read return
+  // &c->_action for a read that has already called the client back. Case 3d covers a stripe already busy when the removal is tried.
   {
     auto key     = std::make_shared<CacheKey>();
     auto reader  = std::make_shared<Reader *>();
@@ -725,9 +732,9 @@ OpenReadStartHeadTest::add_cases()
     });
   }
 
-  // 3d. As 3c, but the stripe is busy when fail_and_remove_head tries it, which nothing in openReadStartHead between its
-  // unlock and the try-lock can arrange, so the test calls it directly. The read fails at once rather than wait for the
-  // lock, returns EVENT_DONE for the reason 3c gives, and leaves the removal to openReadHeadRemove's retry.
+  // 3d. Unlike 3c, the stripe is already busy when fail_and_remove_head tries it. A test has no hook between
+  // openReadStartHead's unlock and that try-lock, so it calls fail_and_remove_head directly. The read fails at once rather than
+  // wait for the lock, returns EVENT_DONE for the reason 3c gives, and leaves the removal to openReadHeadRemove's retry.
   {
     auto key     = std::make_shared<CacheKey>();
     auto reader  = std::make_shared<Reader *>();
@@ -754,7 +761,7 @@ OpenReadStartHeadTest::add_cases()
       EXPECT((*reader)->result == -ECACHE_BAD_META_DATA);
       EXPECT(read_failures() == *failure + 1);
       EXPECT(ret == EVENT_DONE);
-      // openReadHeadRemove's try-lock failed and scheduled the retry.
+      // Only openReadHeadRemove's scheduled retry counts contention; fail_and_remove_head's failed try does not.
       EXPECT(ts::Metrics::Counter::load(cache_rsb.stripe_lock_contention) == contention + 1);
       (*holder)->release();
       EXPECT(probe_offset(_stripe, *key) == dir_offset(&entry->dir));
@@ -886,6 +893,61 @@ OpenReadStartHeadTest::add_cases()
       *baseline      = read_gauges(stripe);
       *reader        = new_reader(stripe);
       Action *action = cacheProcessor.open_read(*reader, &key, _request.request_get(), &_params);
+      EXPECT(action != ACTION_RESULT_DONE);
+      EXPECT((*reader)->calls == 0);
+      EXPECT(read_gauges(stripe) == plus(*baseline, 1));
+      (*holder)->release();
+    });
+    wait_for([=] { return (*reader)->calls > 0; }, "the retried read to miss");
+    wait_for([=] { return read_gauges((*reader)->stripe) == *baseline; }, "the gauges to return to the baseline");
+    then([=, this] {
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
+      EXPECT((*reader)->result == -ECACHE_NO_DOC);
+      EXPECT(read_gauges((*reader)->stripe) == *baseline);
+      holder->reset();
+    });
+  }
+  {
+    // 6d. As 6a, through the open_read for documents that are not HTTP, which counts its gauges the same way.
+    auto reader   = std::make_shared<Reader *>();
+    auto baseline = std::make_shared<Gauges>();
+    auto attempts = std::make_shared<int>(0);
+    begin("6d gauges, miss, not HTTP");
+    wait_for(
+      [=, this] {
+        CacheKey key;
+        rand_CacheKey(&key);
+        StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key, std::string_view{});
+        *baseline        = read_gauges(stripe);
+        *reader          = new_reader(stripe);
+        cacheProcessor.open_read(*reader, &key, CACHE_FRAG_TYPE_HTTP);
+        return (*reader)->calls == 1 || ++*attempts == 50;
+      },
+      "a miss that took the stripe lock");
+    then([=, this] {
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
+      EXPECT((*reader)->result == -ECACHE_NO_DOC);
+      EXPECT((*reader)->gauges == *baseline);
+      EXPECT(read_gauges((*reader)->stripe) == *baseline);
+    });
+  }
+  {
+    // 6e. As 6b, through the open_read for documents that are not HTTP.
+    auto reader   = std::make_shared<Reader *>();
+    auto baseline = std::make_shared<Gauges>();
+    auto holder   = std::make_shared<std::unique_ptr<StripeLockHolder>>();
+    begin("6e gauges, busy lock retry, not HTTP");
+    then([=, this] {
+      CacheKey key;
+      rand_CacheKey(&key);
+      StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key, std::string_view{});
+      *holder          = std::make_unique<StripeLockHolder>(stripe->mutex.get());
+      REQUIRE((*holder)->held());
+      *baseline      = read_gauges(stripe);
+      *reader        = new_reader(stripe);
+      Action *action = cacheProcessor.open_read(*reader, &key, CACHE_FRAG_TYPE_HTTP);
       EXPECT(action != ACTION_RESULT_DONE);
       EXPECT((*reader)->calls == 0);
       EXPECT(read_gauges(stripe) == plus(*baseline, 1));

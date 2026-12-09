@@ -1311,21 +1311,26 @@ Learliest:
    stripe lock, and remove the entry, as its DOC_MAGIC check does: the client
    will fetch and store a new copy, which the bad entry, earlier in the bucket
    chain, would hide. If the stripe is free the entry goes before the client
-   is called back, so the client's write of the new copy cannot find it. If
-   the stripe is busy the read fails first, so the miss does not wait for the
-   lock, and openReadHeadRemove removes the entry after. Until then another
-   reader that finds the entry may fail here too and start its own removal;
-   whichever runs second finds the entry gone. key and dir still name the bad
-   entry, since key changes only once an alternate is chosen.
+   is called back, so the write the client starts for the new copy cannot
+   probe it, read its bad vector and fail. If the stripe is busy the read
+   fails first, so the miss does not wait for the lock, and
+   openReadHeadRemove removes the entry after; a write that probes before
+   then can still fail. Another reader that finds the entry meanwhile may
+   fail here too and start its own removal; whichever runs second finds the
+   entry gone. key and dir still name the bad entry, since key changes only
+   once an alternate is chosen.
 
-   Returns EVENT_DONE when the stripe is busy: the client has had its answer,
-   so a caller that runs this synchronously, as Cache::open_read does on a RAM
-   cache hit, must not hand the client an Action for this read.
+   Always returns EVENT_DONE, with this VC freed or left to
+   openReadHeadRemove's retry, whose EVENT_CONT it hides: the client has had
+   its answer, so a caller that runs this synchronously, as Cache::open_read
+   does on a RAM cache hit, must not hand the client an Action for this read.
 */
 int
 CacheVC::fail_and_remove_head(intptr_t err)
 {
   ink_assert(!f.lookup);
+  // The client must not be called back under the stripe lock.
+  ink_assert(stripe->mutex->thread_holding != this_ethread());
   bool removed = false;
   {
     STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
@@ -1359,8 +1364,8 @@ CacheVC::remove_head_entry()
 }
 
 /*
-   Remove the bad entry openReadStartHead could not remove because the
-   stripe was busy, retrying until the lock is free. openReadStartHead has
+   Remove the bad entry fail_and_remove_head could not remove because the
+   stripe was busy, retrying until the lock is free. fail_and_remove_head has
    already failed the read, so this calls nobody back, and the client may be
    gone: it touches only the stripe and this VC.
 */
