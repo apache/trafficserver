@@ -33,13 +33,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         '--abort-after', type=int, help='Body bytes to read before holding the response until the process is stopped.'
     )
+    parser.add_argument('--range', help='The byte range to request, such as 0-99.')
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    range_header = ''
+    if args.range:
+        range_header = f'Range: bytes={args.range}\r\n'
     with socket.create_connection(('127.0.0.1', args.port)) as connection:
-        connection.sendall(f'GET {args.path} HTTP/1.1\r\nHost: {args.host}\r\n\r\n'.encode())
+        connection.sendall(f'GET {args.path} HTTP/1.1\r\nHost: {args.host}\r\n{range_header}\r\n'.encode())
         received = b''
         while b'\r\n\r\n' not in received:
             chunk = connection.recv(65536)
