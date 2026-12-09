@@ -61,12 +61,12 @@ struct EvacuationBlock;
 
 /** Try-lock for a stripe mutex.
 
-  MutexTryLock holds a Ptr<ProxyMutex> copy, so every try, failed or not, does an atomic increment and decrement of the
-  mutex's reference count. On a hot stripe that count is the most contended cache line. A stripe and its mutex live
-  until shutdown, so a raw pointer is safe here. The constructor takes the stripe, not a mutex, so the compiler keeps
-  this lock to a stripe's own mutex; another mutex could be freed while the lock still pointed at it.
+  A NonOwningMutexTryLock, which skips the reference count increment and decrement MutexTryLock does on every try. On a
+  hot stripe that count is the most contended cache line. A stripe and its mutex live until shutdown, so a raw pointer
+  is safe here. The constructor takes the stripe, not a mutex, so the compiler keeps this lock to a stripe's own mutex;
+  another mutex could be freed while the lock still pointed at it.
  */
-class StripeTryLock
+class StripeTryLock : public NonOwningMutexTryLock
 {
 public:
   StripeTryLock(
@@ -74,57 +74,13 @@ public:
     const SourceLocation &location, const char *ahandler,
 #endif
     StripeSM *s, EThread *t)
-    : m(s->mutex.get())
-  {
-    lock_acquired = Mutex_trylock(
+    : NonOwningMutexTryLock(
 #ifdef DEBUG
-      location, ahandler,
+        location, ahandler,
 #endif
-      m, t);
-  }
-
-  StripeTryLock(const StripeTryLock &)            = delete;
-  StripeTryLock &operator=(const StripeTryLock &) = delete;
-
-  ~StripeTryLock() { release(); }
-
-  void
-  release()
+        s->mutex.get(), t)
   {
-    if (lock_acquired) {
-      Mutex_unlock(m, m->thread_holding);
-    }
-    lock_acquired = false;
   }
-
-  /** Leave the mutex held for the next handler this thread runs, as MutexTryLock::hand_off does. */
-  bool
-  hand_off()
-  {
-    if (!lock_acquired || m->nthread_holding != 1) {
-      release();
-      return false;
-    }
-    m->adopt_pending = true;
-    lock_acquired    = false;
-    return true;
-  }
-
-  bool
-  is_locked() const
-  {
-    return lock_acquired;
-  }
-
-  const ProxyMutex *
-  get_mutex() const
-  {
-    return m;
-  }
-
-private:
-  ProxyMutex *m;
-  bool        lock_acquired = false;
 };
 
 #ifdef DEBUG

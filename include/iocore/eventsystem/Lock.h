@@ -27,6 +27,8 @@
 #include "tscore/Diags.h"
 #include "iocore/eventsystem/Thread.h"
 
+#include <utility>
+
 #define MAX_LOCK_TIME               HRTIME_MSECONDS(200)
 #define THREAD_MUTEX_THREAD_HOLDING (-1024 * 1024)
 
@@ -598,14 +600,105 @@ public:
   }
 };
 
-/** Scoped try lock class for ProxyMutex
- */
-class MutexTryLock
-{
-private:
-  Ptr<ProxyMutex> m;
-  bool            lock_acquired{false};
+/** The scoped try-lock that MutexTryLock and NonOwningMutexTryLock share, so the two cannot drift apart.
 
+  MutexRef is Ptr<ProxyMutex> for a lock that keeps the mutex alive, or ProxyMutex * for one whose caller guarantees the
+  mutex outlives it.
+ */
+template <typename MutexRef> class BasicMutexTryLock
+{
+public:
+  BasicMutexTryLock(const BasicMutexTryLock &)            = delete;
+  BasicMutexTryLock &operator=(const BasicMutexTryLock &) = delete;
+
+  /** Spin till lock is acquired
+   */
+  void
+  acquire(EThread *t)
+  {
+    MUTEX_TAKE_LOCK(raw(m), t);
+    lock_acquired = true;
+  }
+
+  void
+  release()
+  {
+    if (lock_acquired) {
+      Mutex_unlock(raw(m), raw(m)->thread_holding);
+    }
+    lock_acquired = false;
+  }
+
+  /** Leave the mutex held for the next handler this thread runs, whose first lock of it adopts the hold.
+
+    Only an outermost hold is handed off; a nested one is released as usual. The caller calls Mutex_release_unadopted
+    once the handler returns, for handlers that end without locking the mutex.
+
+    @return Whether the hold was handed off.
+   */
+  bool
+  hand_off()
+  {
+    if (!lock_acquired || raw(m)->nthread_holding != 1) {
+      release();
+      return false;
+    }
+    raw(m)->adopt_pending = true;
+    lock_acquired         = false;
+    return true;
+  }
+
+  bool
+  is_locked() const
+  {
+    return lock_acquired;
+  }
+
+  const ProxyMutex *
+  get_mutex() const
+  {
+    return raw(m);
+  }
+
+protected:
+  BasicMutexTryLock() = default;
+
+  BasicMutexTryLock(
+#ifdef DEBUG
+    const SourceLocation &location, const char *ahandler,
+#endif // DEBUG
+    MutexRef am, EThread *t)
+    : m(std::move(am))
+  {
+    lock_acquired = Mutex_trylock(
+#ifdef DEBUG
+      location, ahandler,
+#endif // DEBUG
+      raw(m), t);
+  }
+
+  ~BasicMutexTryLock() { release(); }
+
+  static ProxyMutex *
+  raw(const Ptr<ProxyMutex> &p)
+  {
+    return p.get();
+  }
+
+  static ProxyMutex *
+  raw(ProxyMutex *p)
+  {
+    return p;
+  }
+
+  MutexRef m{};
+  bool     lock_acquired{false};
+};
+
+/** Scoped try-lock that holds a reference to the mutex for as long as the lock lives.
+ */
+class MutexTryLock : public BasicMutexTryLock<Ptr<ProxyMutex>>
+{
 public:
   MutexTryLock() = default;
 
@@ -614,13 +707,12 @@ public:
     const SourceLocation &location, const char *ahandler,
 #endif // DEBUG
     Ptr<ProxyMutex> &am, EThread *t)
-    : m(am)
-  {
-    lock_acquired = Mutex_trylock(
+    : BasicMutexTryLock(
 #ifdef DEBUG
-      location, ahandler,
+        location, ahandler,
 #endif // DEBUG
-      m, t);
+        am, t)
+  {
   }
 
   MutexTryLock(MutexTryLock &)                  = delete;
@@ -636,63 +728,119 @@ public:
     }
     return *this;
   }
+};
 
-  ~MutexTryLock()
+/** Scoped try-lock that holds a raw pointer to the mutex.
+
+  MutexTryLock's Ptr copy does an atomic increment and decrement of the mutex's reference count on every try, failed or
+  not, and on a hot, long-lived mutex that count can be the most contended cache line. Use this only for a mutex that is
+  certain to outlive the lock, such as one owned by an object that lives until shutdown.
+ */
+class NonOwningMutexTryLock : public BasicMutexTryLock<ProxyMutex *>
+{
+public:
+  NonOwningMutexTryLock(
+#ifdef DEBUG
+    const SourceLocation &location, const char *ahandler,
+#endif // DEBUG
+    ProxyMutex *am, EThread *t)
+    : BasicMutexTryLock(
+#ifdef DEBUG
+        location, ahandler,
+#endif // DEBUG
+        am, t)
   {
-    if (lock_acquired) {
-      Mutex_unlock(m, m->thread_holding);
-    }
-  }
-
-  /** Spin till lock is acquired
-   */
-  void
-  acquire(EThread *t)
-  {
-    MUTEX_TAKE_LOCK(m, t);
-    lock_acquired = true;
-  }
-
-  void
-  release()
-  {
-    if (lock_acquired) {
-      Mutex_unlock(m, m->thread_holding);
-    }
-    lock_acquired = false;
-  }
-
-  /** Leave the mutex held for the next handler this thread runs, whose first lock of it adopts the hold.
-
-    Only an outermost hold is handed off; a nested one is released as usual. The caller calls Mutex_release_unadopted
-    once the handler returns, for handlers that end without locking the mutex.
-
-    @return Whether the hold was handed off.
-   */
-  bool
-  hand_off()
-  {
-    if (!lock_acquired || m->nthread_holding != 1) {
-      release();
-      return false;
-    }
-    m->adopt_pending = true;
-    lock_acquired    = false;
-    return true;
-  }
-
-  bool
-  is_locked() const
-  {
-    return lock_acquired;
-  }
-
-  const ProxyMutex *
-  get_mutex() const
-  {
-    return m.get();
   }
 };
+
+public:
+MutexTryLock() = default;
+
+MutexTryLock(
+#ifdef DEBUG
+  const SourceLocation &location, const char *ahandler,
+#endif // DEBUG
+  Ptr<ProxyMutex> &am, EThread *t)
+  : m(am)
+{
+  lock_acquired = Mutex_trylock(
+#ifdef DEBUG
+    location, ahandler,
+#endif // DEBUG
+    m, t);
+}
+
+MutexTryLock(MutexTryLock &)                  = delete;
+MutexTryLock &operator=(const MutexTryLock &) = delete;
+MutexTryLock(MutexTryLock &&)                 = delete;
+
+MutexTryLock &
+operator=(MutexTryLock &&orig)
+{
+  if (&orig != this) {
+    std::swap(m, orig.m);
+    std::swap(lock_acquired, orig.lock_acquired);
+  }
+  return *this;
+}
+
+~MutexTryLock()
+{
+  if (lock_acquired) {
+    Mutex_unlock(m, m->thread_holding);
+  }
+}
+
+/** Spin till lock is acquired
+ */
+void
+acquire(EThread *t)
+{
+  MUTEX_TAKE_LOCK(m, t);
+  lock_acquired = true;
+}
+
+void
+release()
+{
+  if (lock_acquired) {
+    Mutex_unlock(m, m->thread_holding);
+  }
+  lock_acquired = false;
+}
+
+/** Leave the mutex held for the next handler this thread runs, whose first lock of it adopts the hold.
+
+  Only an outermost hold is handed off; a nested one is released as usual. The caller calls Mutex_release_unadopted
+  once the handler returns, for handlers that end without locking the mutex.
+
+  @return Whether the hold was handed off.
+ */
+bool
+hand_off()
+{
+  if (!lock_acquired || m->nthread_holding != 1) {
+    release();
+    return false;
+  }
+  m->adopt_pending = true;
+  lock_acquired    = false;
+  return true;
+}
+
+bool
+is_locked() const
+{
+  return lock_acquired;
+}
+
+const ProxyMutex *
+get_mutex() const
+{
+  return m.get();
+}
+}
+;
 
 inline void
 ProxyMutex::free()
