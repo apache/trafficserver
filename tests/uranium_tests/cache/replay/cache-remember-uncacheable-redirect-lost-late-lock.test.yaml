@@ -18,11 +18,11 @@
 # no-store from the target, which remembers both URLs. The third request skips
 # the write lock on its first leg and gets a cacheable 302, whose late write
 # lock is lost. Its redirect leg skips the lock too and gets a cacheable answer.
-# That leg holds no lock and no saved key, since the first leg dropped its key
-# with its lost lock. Like a leg after a first leg that lost its write lock, it
-# locks the target under the target's own key and stores it there. The fourth
-# request, for /lost-late/target, hits what the third stored and never reaches
-# the origin.
+# That leg finds no lock and no saved key, since the first leg dropped its key
+# with its lost lock. Like a leg after a first leg that did not defer and lost
+# its write lock, it locks the target under the target's own key and stores it
+# there. The fourth request, for /lost-late/target, hits what the third stored
+# and never reaches the origin.
 
 meta:
   version: "1.0"

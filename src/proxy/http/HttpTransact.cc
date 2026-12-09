@@ -939,7 +939,7 @@ how_to_open_connection(HttpTransact::State *s)
 
   // A miss that does not defer issues its write lock here, so this is where a deferred miss saves
   // the URL and key its late lock will use, or, on a followed redirect, keeps the ones an earlier
-  // leg saved, if one did and did not lose its late lock.
+  // leg saved, if one did and no late lock taken under them was lost.
   if (s->cache_open_write_deferred) {
     save_uncacheable_memo_write_key(s);
     // With a cache open write fail action of 5 or 6, a miss that does not defer runs the held-back
@@ -3591,9 +3591,9 @@ HttpTransact::handle_deferred_cache_write_complete(State *s)
   }
 
   // The saved key stands in for the lock the leg that saved it would have held had it not deferred,
-  // so that a redirect leg writes where that lock would have. That lock is lost, so the key goes too:
-  // a redirect leg that defers then saves its own, the target's, as a leg after a miss that did not
-  // defer and lost its lock takes a lock of its own under the target.
+  // so that a redirect leg writes where that lock would have. That lock is lost, so the key goes
+  // too: a redirect leg that defers then saves its own, the target's, as a leg after a miss that
+  // did not defer and lost its lock takes a lock of its own under the target.
   s->uncacheable_memo_write_url.destroy();
   s->uncacheable_memo_write_hash.reset();
   handle_no_cache_operation_on_forward_server_response(s);
@@ -3638,10 +3638,10 @@ HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
 
 /** Save the URL and key a deferred miss's late write lock uses. They are taken in
     how_to_open_connection(), where a miss that does not defer issues its lock, so they reflect any
-    origin DNS hook just as that lock would. Saved by the first deferred miss to get there, and kept
-    until a late lock that uses them is lost, so an origin retry that passes through there again
-    keeps them, as it keeps a lock taken there, and a followed redirect keeps them, as it keeps a
-    lock an earlier leg holds. A lost late lock leaves no lock to keep, so
+    origin DNS hook just as that lock would. Saved by the first deferred miss to get there while
+    none is kept, and kept until a late lock taken under them is lost, so an origin retry that
+    passes through there again keeps them, as it keeps a lock taken there, and a followed redirect
+    keeps them, as it keeps a lock an earlier leg holds. A lost late lock leaves no lock to keep, so
     handle_deferred_cache_write_complete() drops them and the next leg that defers saves its own.
     With a cache open write fail action of 5 or 6, how_to_open_connection() runs the held-back cache
     lookup complete hook just after this save, as a miss that does not defer runs it just after its
@@ -3716,11 +3716,12 @@ HttpTransact::start_uncacheable_memo_leg(State *s)
   }
   s->uncacheable_memo_leg_key.reset();
   // The saved write key is kept. A redirect leg that reuses an earlier leg's lock writes under the
-  // key that lock was opened with; a leg that defers keeps the key an earlier leg saved, unless that
-  // leg lost its late lock, so its late write goes where that leg's lock would have. A leg after legs
-  // that saved nothing, or whose late lock was lost, saves its own key, the target's, which is what a
-  // lock of its own would use. A leg that does not defer and holds no lock takes one of its own under
-  // the target, so its write goes there even after a deferred first leg saved a key.
+  // key that lock was opened with; a leg that defers keeps the key an earlier leg saved, unless a
+  // late lock taken under it was lost, so its late write goes where that leg's lock would have. A
+  // leg after legs that saved nothing, or after a late lock under the saved key was lost, saves its
+  // own key, the target's, which is what a lock of its own would use. A leg that does not defer and
+  // holds no lock takes one of its own under the target, so its write goes there even after a
+  // deferred first leg saved a key.
   // HttpSM::do_cache_prepare_action() clears the late lock flag as it opens the late lock, so it is
   // already clear here. It is cleared again anyway, so a new leg never starts with a late lock that
   // its own response did not ask for.
