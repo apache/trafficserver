@@ -570,12 +570,17 @@ next_hop_property_key(std::string_view sni, sockaddr const *remote_addr, char (&
 bool
 next_hop_properties_match(NetVConnection *netvc, std::string_view property_key)
 {
-  char                     buffer[INET6_ADDRSTRLEN];
-  char const              *sni = netvc->options.sni_servername;
+  auto const *ssl_netvc = dynamic_cast<SSLNetVConnection *>(netvc);
+  if (ssl_netvc == nullptr || ssl_netvc->next_hop_config_generation == 0) {
+    return false;
+  }
+
   SNIConfig::scoped_config sni_config;
 
-  return sni_config->get_property_config(next_hop_property_key(sni != nullptr ? sni : "", netvc->get_remote_addr(), buffer)) ==
-         sni_config->get_property_config(property_key);
+  // The connection keeps the settings of the snapshot its handshake read. Entries from different
+  // snapshots cannot be compared, so a connection from before a reload carries no new requests.
+  return sni_config->generation == ssl_netvc->next_hop_config_generation &&
+         sni_config->get_property_config(property_key) == ssl_netvc->next_hop_property;
 }
 
 bool

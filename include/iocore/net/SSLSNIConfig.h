@@ -36,6 +36,7 @@
 #include <string_view>
 #include <strings.h>
 #include <memory>
+#include <atomic>
 
 #include "tsutil/ts_ip.h"
 #include "tsutil/Regex.h"
@@ -113,7 +114,13 @@ public:
   std::vector<NextHopItem>                            next_hop_list;
   YamlSNIConfig                                       yaml_sni;
 
+  /// Identifies this snapshot among all those loaded in the process, so that state derived from it,
+  /// such as an origin connection's next-hop entry, can be recognized as stale after a reload. Never zero.
+  uint64_t const generation = ++_generation_counter;
+
 private:
+  static inline std::atomic<uint64_t> _generation_counter{0};
+
   bool set_next_hop_properties(YamlSNIConfig::Item const &item);
   bool load_certs_if_client_cert_specified(YamlSNIConfig::Item const &item, NextHopItem &nps);
 };

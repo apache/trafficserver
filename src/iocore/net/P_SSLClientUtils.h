@@ -62,8 +62,9 @@ std::string_view next_hop_property_key(std::string_view sni, sockaddr const *rem
 
 // Whether an established origin connection runs under the sni.yaml next-hop entry that a new
 // connection with property_key would select. The entry supplies the client certificate and the
-// verification settings, which a reused connection keeps from its own handshake. Both keys are
-// resolved against the sni.yaml in force now.
+// verification settings, which a reused connection keeps from its own handshake. The connection's
+// entry is the one its handshake selected, so a connection from before an sni.yaml reload never
+// matches; neither does one that never started an outbound TLS handshake.
 bool next_hop_properties_match(NetVConnection *netvc, std::string_view property_key);
 
 /** @return true if the next hop presented an RFC 7250 raw public key on this origin connection.

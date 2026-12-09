@@ -86,6 +86,7 @@ constexpr int64_t  SSL_DEF_TLS_RECORD_BYTE_THRESHOLD = 1000000;
 constexpr int      SSL_DEF_TLS_RECORD_MSEC_THRESHOLD = 1000;
 
 struct SSLCertLookup;
+struct NextHopProperty;
 
 enum class SslVConnOp {
   SSL_HOOK_OP_DEFAULT, ///< Null / initialization value. Do normal processing.
@@ -268,6 +269,13 @@ public:
 
   /// Set by asynchronous hooks to request a specific operation.
   SslVConnOp hookOpRequested = SslVConnOp::SSL_HOOK_OP_DEFAULT;
+
+  /// The SNIConfigParams::generation of the sni.yaml snapshot an outbound handshake took its next-hop
+  /// TLS settings from, or zero before an outbound handshake starts.
+  uint64_t next_hop_config_generation = 0;
+  /// The next-hop entry the outbound handshake selected from that snapshot, or nullptr if none
+  /// matched. It may be dereferenced only while that snapshot is held.
+  const NextHopProperty *next_hop_property = nullptr;
 
   // noncopyable
   SSLNetVConnection(const SSLNetVConnection &)            = delete;
