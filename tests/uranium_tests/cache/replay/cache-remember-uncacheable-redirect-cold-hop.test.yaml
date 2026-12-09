@@ -90,7 +90,8 @@ urtest:
           - expression: 'writing to cache with URL \S+/c/mid(\s|$)'
             min: 0
             max: 0
-      # The second leg did not defer, so it never passes the save.
+      # With no held hook the first leg passes the save once, and the second
+      # leg did not defer, so no pass keeps a key.
       - path: "{LOG_DIR}/traffic.out"
         matches:
           - expression: "kept the late write URL"
