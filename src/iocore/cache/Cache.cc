@@ -371,15 +371,16 @@ Cache::open_read(Continuation *cont, const CacheKey *key, CacheFragType type, st
   ProxyMutex   *mutex = cont->mutex.get();
   OpenDirEntry *od    = nullptr;
   CacheVC      *c     = nullptr;
+  // Counted before the try-lock, as the HTTP open_read below does; see there.
+  ts::Metrics::Gauge::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].active);
+  ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].active);
   {
     STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked() || (od = stripe->open_read(key)) || stripe->directory.probe(key, stripe, &result, &last_collision)) {
       c = new_CacheVC(cont);
       SET_CONTINUATION_HANDLER(c, &CacheVC::openReadStartHead);
-      c->vio.op  = VIO::READ;
-      c->op_type = static_cast<int>(CacheOpType::Read);
-      ts::Metrics::Gauge::increment(cache_rsb.status[c->op_type].active);
-      ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.status[c->op_type].active);
+      c->vio.op    = VIO::READ;
+      c->op_type   = static_cast<int>(CacheOpType::Read);
       c->first_key = c->key = c->earliest_key = *key;
       c->stripe                               = stripe;
       c->frag_type                            = type;
@@ -407,6 +408,8 @@ Cache::open_read(Continuation *cont, const CacheKey *key, CacheFragType type, st
     }
   }
 Lmiss:
+  ts::Metrics::Gauge::decrement(cache_rsb.status[static_cast<int>(CacheOpType::Read)].active);
+  ts::Metrics::Gauge::decrement(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].active);
   ts::Metrics::Counter::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
   ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
   cont->handleEvent(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<void *>(-ECACHE_NO_DOC));
