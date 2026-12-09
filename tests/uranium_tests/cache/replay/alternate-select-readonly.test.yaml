@@ -1,0 +1,148 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing,
+#  software distributed under the License is distributed on an
+#  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+#  KIND, either express or implied.  See the License for the
+#  specific language governing permissions and limitations
+#  under the License.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'Verify a TS_HTTP_SELECT_ALT_HOOK plugin cannot write the cached request and response'
+
+  dns:
+    name: 'dns_alt_readonly'
+
+  server:
+    name: 'server_alt_readonly'
+
+  client:
+    name: 'client_alt_readonly'
+
+  ats:
+    name: 'ts_alt_readonly'
+    copy_custom_plugin:
+      - "{ATS_TEST_PLUGINS_DIR}/http_alt_info_readonly.so"
+    process_config:
+      enable_cache: true
+
+    records_config:
+      proxy.config.cache.select_alternate: 1
+
+    plugin_config:
+      - "xdebug.so --enable=x-cache"
+      - "http_alt_info_readonly.so"
+
+    remap_config:
+      - from: "http://example.com/"
+        to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
+
+# The plugin tries 10 writes each time it is shown the cached alternate: on the cached request, set and delete X-Orig,
+# add X-Plugin, and set the URL host and path; on the cached response, set and delete X-Orig, add X-Plugin, and set
+# the status and reason. Every one must be refused, and the cached copy must come back unchanged.
+sessions:
+- transactions:
+  # A miss stores the response. No alternate is selected, so the plugin has not run.
+  - all: { headers: { fields: [[ uuid, 1 ]]}}
+    client-request:
+      method: "GET"
+      version: "1.1"
+      scheme: "http"
+      url: /readonly
+      delay: 100ms
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ X-Orig, client ]
+        - [ X-Debug, X-Cache ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 0 ]
+        - [ Cache-Control, max-age=300 ]
+        - [ X-Orig, origin ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Orig, { value: origin, as: equal } ]
+        - [ X-Cache, { value: miss, as: equal } ]
+        - [ X-Alt-Writes-Accepted, { value: "0", as: equal } ]
+        - [ X-Alt-Writes-Refused, { value: "0", as: equal } ]
+
+  # A hit. The plugin is shown the cached alternate once, and all 10 writes are refused.
+  - all: { headers: { fields: [[ uuid, 2 ]]}}
+    client-request:
+      method: "GET"
+      version: "1.1"
+      scheme: "http"
+      url: /readonly
+      delay: 100ms
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ X-Debug, X-Cache ]
+
+    proxy-request:
+      expect: absent
+
+    server-response:
+      status: 500
+      reason: NOT USED
+
+    proxy-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ X-Orig, { value: origin, as: equal } ]
+        - [ X-Plugin, { as: absent } ]
+        - [ X-Cache, { value: hit-fresh, as: equal } ]
+        - [ X-Alt-Writes-Accepted, { value: "0", as: equal } ]
+        - [ X-Alt-Writes-Refused, { value: "10", as: equal } ]
+
+  # Another hit sees the same cached copy.
+  - all: { headers: { fields: [[ uuid, 3 ]]}}
+    client-request:
+      method: "GET"
+      version: "1.1"
+      scheme: "http"
+      url: /readonly
+      delay: 100ms
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ X-Debug, X-Cache ]
+
+    proxy-request:
+      expect: absent
+
+    server-response:
+      status: 500
+      reason: NOT USED
+
+    proxy-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ X-Orig, { value: origin, as: equal } ]
+        - [ X-Plugin, { as: absent } ]
+        - [ X-Cache, { value: hit-fresh, as: equal } ]
+        - [ X-Alt-Writes-Accepted, { value: "0", as: equal } ]
+        - [ X-Alt-Writes-Refused, { value: "20", as: equal } ]
