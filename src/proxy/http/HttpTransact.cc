@@ -3590,6 +3590,10 @@ HttpTransact::handle_deferred_cache_write_complete(State *s)
     break;
   }
 
+  // The late lock is lost, so this leg holds no lock, and neither does a redirect leg that follows.
+  // That leg keys its own write, as a leg after an eager first leg that lost its lock does.
+  s->uncacheable_memo_write_url.destroy();
+  s->uncacheable_memo_write_hash.reset();
   handle_no_cache_operation_on_forward_server_response(s);
 }
 
