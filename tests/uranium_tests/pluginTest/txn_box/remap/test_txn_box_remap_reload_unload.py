@@ -39,9 +39,9 @@ txn_box:
   - rxp: "^reload/(.*)$"
     do:
     - var<tail>: "{1}"
-- when: proxy-rsp
-  do:
-  - proxy-rsp-field<X-Rxp-Tail>: var<tail>
+    - when: proxy-rsp
+      do:
+      - proxy-rsp-field<X-Rxp-Tail>: var<tail>
 """
 
 REQUEST_COUNT = 8
@@ -103,7 +103,7 @@ def request(ats: ATS, curl: Curl) -> None:
 
     result = curl.run_for(
         ats,
-        f"-s -i --resolve 'base.ex:{ats.http_port}:127.0.0.1' 'http://base.ex:{ats.http_port}/reload/one'",
+        f"-s -i -H 'Host: base.ex' 'http://127.0.0.1:{ats.http_port}/reload/one'",
     )
     assert result.returncode == 0, result.output
     assert "X-Rxp-Tail: one" in result.output, result.output
