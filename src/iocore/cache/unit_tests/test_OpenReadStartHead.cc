@@ -604,8 +604,8 @@ OpenReadStartHeadTest::add_cases()
   }
 
   // 2. The header block holds no alternate. The read fails and the entry goes, so a fresh copy can be stored and found.
-  // The client is called back before the entry is removed, so the removal, which needs the stripe lock again, never
-  // delays the miss.
+  // The stripe is free, so the entry is gone before the client is called back, and the client's own write of a fresh
+  // copy cannot find it. Case 3c covers a busy stripe, where the client is called back first.
   {
     auto key     = std::make_shared<CacheKey>();
     auto reader  = std::make_shared<Reader *>();
@@ -625,7 +625,7 @@ OpenReadStartHeadTest::add_cases()
       EXPECT((*reader)->calls == 1);
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
       EXPECT((*reader)->result == -ECACHE_BAD_META_DATA);
-      EXPECT((*reader)->watch_offset == dir_offset(&entry->dir));
+      EXPECT((*reader)->watch_offset == 0);
       EXPECT(read_failures() == *failure + 1);
       EXPECT(probe_offset(_stripe, *key) == 0);
     });
