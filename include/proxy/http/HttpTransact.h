@@ -722,10 +722,12 @@ public:
     /// whose deferred miss reached how_to_open_connection() would have used, had that leg not
     /// deferred. Saved there, where that lock would have been issued, as the request goes to the
     /// origin and so after any origin DNS hook but before a held-back cache lookup complete hook
-    /// (see save_uncacheable_memo_write_key()), and kept for the rest of the transaction, so a
-    /// deferred redirect leg writes where that lock would have, as it would reusing it. Valid
-    /// exactly when uncacheable_memo_write_hash is set: only save_uncacheable_memo_write_key() and
-    /// destroy() write either. Only the lock taken under uncacheable_memo_late_lock uses it.
+    /// (see save_uncacheable_memo_write_key()). It is kept across a followed redirect, so a
+    /// deferred redirect leg writes where that lock would have, as it would reusing it. A lost late
+    /// lock drops it, since there is then no lock for a later leg to reuse, and the next leg that
+    /// defers saves its own. Valid exactly when uncacheable_memo_write_hash is set: only
+    /// save_uncacheable_memo_write_key(), handle_deferred_cache_write_complete() and destroy() write
+    /// either. Only the lock taken under uncacheable_memo_late_lock uses it.
     URL uncacheable_memo_write_url;
 
     /// The cache key hash of uncacheable_memo_write_url, computed when it is saved. The hash also

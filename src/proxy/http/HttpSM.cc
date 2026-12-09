@@ -2874,9 +2874,9 @@ HttpSM::state_cache_open_read(int event, void *data)
     // without a retry; and from how_to_open_connection for a miss that defers its
     // write lock, just after save_uncacheable_memo_write_key() saves the key that
     // lock will use. On a followed redirect that call keeps the key an earlier leg
-    // saved, if one did. A miss that waits for its write lock, or defers it, and
-    // ends before the origin, as an only-if-cached request does, never fires it.
-    // Neither does a miss on a followed redirect leg that reuses the write lock an
+    // saved, unless that leg lost its late lock and dropped it. A miss that waits
+    // for its write lock, or defers it, and ends before the origin, as an
+    // only-if-cached request does, never fires it. Neither does a miss on a followed redirect leg that reuses the write lock an
     // earlier leg won: it will write to the cache, so HandleCacheOpenReadMiss
     // holds the hook for a lock attempt, but it issues no lock and defers none, so
     // no later site runs it, unlike fail actions 0 to 4, where each leg's lookup
