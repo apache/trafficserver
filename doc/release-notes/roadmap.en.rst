@@ -38,7 +38,7 @@ Versions, compatibility and schedules
 
 1. We aim to make 1 major release every two years, but the RM and
    community can of course make more as necessary.
-2. We cut LTS major and minor releases straight off the master branch.
+2. We cut major and minor releases straight off the master branch.
    We will make release branches in a timely manner before making any
    release candidates.
 3. Master is always open for compatible changes.
@@ -49,10 +49,9 @@ Versions, compatibility and schedules
 7. Minor and patch releases are made at the discretion of the community and
    the RM.
 8. Minor releases can include new (small / safe) features, but must be
-   compatible within the LTS major version.
-9. The LTS cycle, approximately 4 years, does not reset when we make a minor
-   release.
-10. The goal is that within a major LTS version, only one minor version is
+   compatible within the major version.
+9. A minor release does not extend support for its major version.
+10. The goal is that within a major version, only one minor version is
     continuously supported. For example, if we have made a v9.1.2, and the
     RM makes a v9.2.0 release, do not expect any more releases of v9.1.x.
     The exception here would be serious issues, or security problems.
@@ -75,11 +74,12 @@ is taken whole sale from the master branch. For managing your PRs, this means:
 1. You do not need to nominate your PR for a backport to a minor release, unless
    the release branch has been cut. A goal here is that the release branches
    are stable in preparation of the minor release, while master is still open.
-2. An exception for this are the older LTS releases and minor critical fixes.
-   For such changes, always nominate your PR for backport to those Projects.
+2. Exceptions apply to the previous major version and to critical fixes for
+   minor releases. For such changes, always nominate your PR for backport to
+   those Projects.
 3. The default ``Milestone`` changes for every major and minor release. For
-   example, if the current LTS release is `10.0.1`, the milestone for all new
-   PRs will be `10.1.0` going forward.
+   example, if the latest release on a major branch is ``10.0.1``, the
+   milestone for new PRs will be ``10.1.0`` going forward.
 4. We will create tags on the master branch regularly, for coordinating testing
    efforts. These are not releases!
 5. We will regularly (weekly) merge master to the current ``-Dev`` branch,
@@ -91,14 +91,14 @@ fields appropriate in this process. This is how we will manage the releases!
 Current Release Schedule and support
 ------------------------------------
 
-The roadmap below illustrates the release cadence.
+The roadmap below illustrates the release cadence. Every date in the figure,
+including the start and end of each support bar, is an example. See the
+download page linked above for currently supported versions.
 
 .. figure:: images/roadmap.png
    :align: left
 
-**Note:** These are examples, only the first minor release number of each
-major LTS branch is guaranteed to be made. The dates for point releases
-are also for illustration.
+Only the first minor release number of each major branch is guaranteed.
 
 Burning release numbers, or how our release process works
 ---------------------------------------------------------
