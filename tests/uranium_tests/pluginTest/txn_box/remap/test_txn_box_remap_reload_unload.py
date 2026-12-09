@@ -23,6 +23,7 @@ such as per thread match state, or if it defines a GCC unique symbol.
 """
 
 from pathlib import Path
+import os
 import shutil
 import sys
 import time
@@ -41,9 +42,16 @@ txn_box:
     - when: proxy-rsp
       do:
       - proxy-rsp-field<X-Rxp-Tail>: var<tail>
+  - rxp: "^deep/((?:a|b)*)$"
+    do:
+    - when: proxy-rsp
+      do:
+      - proxy-rsp-field<X-Rxp-Tail>: "deep"
 """
 
 REQUEST_COUNT = 8
+# Long enough that matching the deep expression exhausts PCRE2's default JIT stack.
+DEEP_PATH = "/deep/" + "a" * 10000
 
 
 def configure_origin(services: ServiceFactory) -> OriginServer:
@@ -53,10 +61,11 @@ def configure_origin(services: ServiceFactory) -> OriginServer:
     """
 
     origin = services.origin("origin")
-    origin.add_response(
-        {"headers": "GET /reload/one HTTP/1.1\r\nHost: base.ex\r\n\r\n"},
-        {"headers": "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"},
-    )
+    for path in ("/reload/one", DEEP_PATH):
+        origin.add_response(
+            {"headers": f"GET {path} HTTP/1.1\r\nHost: base.ex\r\n\r\n"},
+            {"headers": "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"},
+        )
     return origin
 
 
@@ -93,19 +102,18 @@ def configure_ats(ats_factory: ATSFactory, origin: OriginServer) -> ATS:
     return ats
 
 
-def request(ats: ATS, curl: Curl) -> None:
-    """Send one request through the regular expression and check it matched.
+def request(ats: ATS, curl: Curl, path: str = "/reload/one", tail: str = "one") -> None:
+    """Send one request through a regular expression and check it matched.
 
     :param ats: Traffic Server receiving the request.
     :param curl: Transport-aware curl command runner.
+    :param path: Request path.
+    :param tail: Expected value of the response field the match sets.
     """
 
-    result = curl.run_for(
-        ats,
-        f"-s -i -H 'Host: base.ex' 'http://127.0.0.1:{ats.http_port}/reload/one'",
-    )
+    result = curl.run_for(ats, f"-s -i -H 'Host: base.ex' 'http://127.0.0.1:{ats.http_port}{path}'")
     assert result.returncode == 0, result.output
-    assert "X-Rxp-Tail: one" in result.output, result.output
+    assert f"X-Rxp-Tail: {tail}" in result.output, result.output[:2000]
 
 
 def mapped_copies(ats: ATS) -> set[str]:
@@ -135,21 +143,34 @@ def replace_plugin_file(ats: ATS) -> None:
     """
 
     plugin = Path(ats.environment["PROXY_CONFIG_PLUGIN_PLUGIN_DIR"]) / "txn_box.so"
-    installed = plugin.resolve()
-    plugin.unlink()
-    shutil.copy(installed, plugin)
+    staged = plugin.with_name("txn_box.so.new")
+    shutil.copy(plugin.resolve(), staged)
+    # Renaming over the link replaces the link itself, never the installed file it points to.
+    os.replace(staged, plugin)
 
 
-def unloaded(ats: ATS) -> bool:
-    """Return whether Traffic Server logged closing a txn_box copy.
+def log_sizes(ats: ATS) -> dict[Path, int]:
+    """Return the current size of each log that may hold debug output.
 
-    :param ats: Traffic Server whose logs are read.
+    :param ats: Traffic Server whose logs are measured.
     """
 
-    return any(
-        log.is_file() and "unloading plugin DSO 'txn_box.so'" in log.read_text(errors="replace")
-        for log in (ats.diags_log, ats.traffic_out)
-    )
+    return {log: log.stat().st_size if log.is_file() else 0 for log in (ats.diags_log, ats.traffic_out)}
+
+
+def unloaded(since: dict[Path, int]) -> bool:
+    """Return whether Traffic Server logged closing a txn_box copy after the given log sizes.
+
+    :param since: Log sizes from before the reload, by log path.
+    """
+
+    for log, offset in since.items():
+        if log.is_file():
+            with log.open("rb") as stream:
+                stream.seek(offset)
+                if b"unloading plugin DSO 'txn_box.so'" in stream.read():
+                    return True
+    return False
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/<pid>/maps")
@@ -168,9 +189,11 @@ def test_txn_box_remap_reload_unload(ats_factory: ATSFactory, services: ServiceF
     ats.start()
     for _ in range(REQUEST_COUNT):
         request(ats, curl)
+    request(ats, curl, DEEP_PATH, "deep")
     before = mapped_copies(ats)
     assert len(before) == 1, before
 
+    since = log_sizes(ats)
     replace_plugin_file(ats)
     ats.remap_config.path.write_text(remap_line(ats, origin) + "\n")
     result = ats.traffic_ctl("config", "reload", "-m", "-t", "remap-new-plugin", "-T", "15s")
@@ -180,8 +203,8 @@ def test_txn_box_remap_reload_unload(ats_factory: ATSFactory, services: ServiceF
 
     deadline = time.monotonic() + 30
     after = mapped_copies(ats)
-    while (after & before or not unloaded(ats)) and time.monotonic() < deadline:
+    while (after & before or not unloaded(since)) and time.monotonic() < deadline:
         time.sleep(0.5)
         after = mapped_copies(ats)
-    assert unloaded(ats), f"the old txn_box copy was never closed; mapped: {after}"
+    assert unloaded(since), f"the old txn_box copy was never closed; mapped: {after}"
     assert len(after) == 1 and not after & before, f"closed, but still mapped. Before reload: {before}, after reload: {after}"

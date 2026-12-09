@@ -56,7 +56,9 @@ struct RxpProbe : Rxp {
     auto code    = (rxp.*(&RxpProbe::_rxp)).get();
     auto s       = reinterpret_cast<PCRE2_SPTR>(subject.data());
     auto context = pcre2_match_context_create(nullptr);
-    auto stack   = stack_max ? pcre2_jit_stack_create(32 * 1024, stack_max, nullptr) : nullptr;
+    REQUIRE(context != nullptr);
+    auto stack = stack_max ? pcre2_jit_stack_create(32 * 1024, stack_max, nullptr) : nullptr;
+    REQUIRE((stack_max == 0 || stack != nullptr));
     pcre2_jit_stack_assign(context, nullptr, stack);
     int rc = pcre2_match(code, s, subject.size(), 0, 0, md, stack_max ? context : nullptr);
     if (stack != nullptr) {
@@ -80,7 +82,7 @@ bool
 interpreter_uses_heap()
 {
   uint32_t stack_p = 1;
-  return pcre2_config(PCRE2_CONFIG_STACKRECURSE, &stack_p) >= 0 && stack_p == 0;
+  return pcre2_config(PCRE2_CONFIG_STACKRECURSE, &stack_p) < 0 || stack_p == 0;
 }
 
 /// Whether PCRE2 can JIT compile @a pattern on this host. PCRE2_CONFIG_JIT reports only build time
@@ -170,6 +172,9 @@ TEST_CASE("Rxp retries a match that exhausts the JIT stack", "[rxp][jit]")
     SKIP("PCRE2 JIT is not available");
   }
   auto md = match_data(rxp);
+#if PCRE2_MAJOR > 10 || PCRE2_MINOR >= 30
+  REQUIRE(interpreter_uses_heap());
+#endif
   // Each repetition of the group leaves a backtracking frame. 10,000 characters exhaust the default
   // 32 KiB JIT stack but fit in 1 MiB, so Rxp retries on a larger JIT stack.
   std::string mid(10000, 'a');

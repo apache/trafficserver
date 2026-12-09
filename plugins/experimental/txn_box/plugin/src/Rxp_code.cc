@@ -32,12 +32,13 @@ namespace
 /// @return @c true if the interpreter keeps its backtracking frames on the heap. PCRE2 10.30 and
 /// later always do. Older releases are usually built to recurse on the thread stack instead, so a
 /// subject long enough to exhaust the JIT stack would overflow the thread stack in the interpreter.
+/// Every release before 10.30 knows the option, so a release that rejects it uses the heap.
 bool
 interpreter_uses_heap()
 {
   static bool const heap_p = [] {
     uint32_t stack_p = 1;
-    return pcre2_config(PCRE2_CONFIG_STACKRECURSE, &stack_p) >= 0 && stack_p == 0;
+    return pcre2_config(PCRE2_CONFIG_STACKRECURSE, &stack_p) < 0 || stack_p == 0;
   }();
   return heap_p;
 }
