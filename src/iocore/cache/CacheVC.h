@@ -158,8 +158,8 @@ struct CacheVC : public CacheVConnection {
 
   // For a bad entry openReadStartHead finds once it has released the stripe lock; key and dir must still name it.
   // fail_and_remove_head fails the read with -err and removes the entry, before the callback if the stripe is free,
-  // else by openReadHeadRemove's retry. The caller must not hold the stripe lock. It consumes this VC and always
-  // returns EVENT_DONE, so tail-call it.
+  // else by openReadHeadRemove's retry. Not for a lookup. The caller must not hold the stripe lock. It consumes this VC
+  // and always returns EVENT_DONE, so tail-call it.
   int fail_and_remove_head(intptr_t err);
   // Removes the entry key and dir name if it is still there. The caller holds the stripe lock.
   void remove_head_entry();

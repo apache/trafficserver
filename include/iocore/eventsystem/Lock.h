@@ -572,6 +572,7 @@ public:
   void
   acquire(EThread *t)
   {
+    ink_assert(!lock_acquired);
     lock_acquired = true;
     if (m.get()) {
       MUTEX_TAKE_LOCK(m, t);
@@ -603,8 +604,8 @@ public:
 /** The scoped try-lock logic MutexTryLock and NonOwningMutexTryLock share.
 
   MutexRef is Ptr<ProxyMutex> for a lock that keeps the mutex alive while the lock lives, or ProxyMutex * for one whose
-  caller guarantees the mutex outlives it. Once the lock object is gone, neither keeps the mutex alive for a hold it
-  handed off with hand_off while that hold waits to be adopted.
+  caller guarantees the mutex outlives it. After hand_off the hold outlives the lock object, and neither variant keeps
+  the mutex alive for it: until the hold is adopted, whoever calls Mutex_release_unadopted must.
  */
 template <typename MutexRef> class BasicMutexTryLock
 {
@@ -672,6 +673,7 @@ protected:
     MutexRef am, EThread *t)
     : m(std::move(am))
   {
+    ink_assert(raw(m) != nullptr);
     lock_acquired = Mutex_trylock(
 #ifdef DEBUG
       location, ahandler,
@@ -746,7 +748,7 @@ public:
 
   MutexTryLock's Ptr copy does an atomic increment and decrement of the mutex's reference count on every try, failed or
   not, and on a hot, long-lived mutex that count can be the most contended cache line. Use this only for a mutex certain
-  to outlive both the lock and any hold it hands off, until that hold is adopted or released with
+  to outlive the lock and, after hand_off, to stay alive until the handed-off hold is adopted or released with
   Mutex_release_unadopted, such as one owned by an object that lives until shutdown.
  */
 class NonOwningMutexTryLock : public BasicMutexTryLock<ProxyMutex *>
@@ -763,7 +765,6 @@ public:
 #endif // DEBUG
         am, t)
   {
-    ink_assert(am != nullptr);
   }
 };
 

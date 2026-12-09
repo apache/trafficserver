@@ -49,9 +49,9 @@ urtest:
         to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
 
 # The plugin tries 12 writes each time it is shown the cached alternate: on the cached request, set and delete X-Orig,
-# add X-Plugin, set the URL host and path, and create a header; on the cached response, set and delete
-# X-Orig, add X-Plugin, set the status and reason, and create a header. Every one must be refused, and the cached copy
-# must come back unchanged.
+# add X-Plugin, set the URL host and path, and create a header; on the cached response, set and delete X-Orig, add
+# X-Plugin, set the status and reason, and create a header. Every one must be refused, and the cached copy must come
+# back unchanged.
 sessions:
 - transactions:
   # A miss stores the response. No alternate is selected, so the plugin has not run.

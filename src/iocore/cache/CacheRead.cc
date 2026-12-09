@@ -1320,10 +1320,11 @@ Learliest:
    entry gone. key and dir still name the bad entry, since key changes only
    once an alternate is chosen.
 
-   Always returns EVENT_DONE, with this VC freed or left to
-   openReadHeadRemove's retry, whose EVENT_CONT it hides: the client has had
-   its answer, so a caller that runs this synchronously, as Cache::open_read
-   does on a RAM cache hit, must not hand the client an Action for this read.
+   Always returns EVENT_DONE. If the stripe is busy the VC lives on in
+   openReadHeadRemove, which returns EVENT_CONT while it waits; this returns
+   EVENT_DONE regardless, because the client has had its answer, so a caller
+   that runs this synchronously, as Cache::open_read does on a RAM cache hit,
+   must not hand the client an Action for this read.
 */
 int
 CacheVC::fail_and_remove_head(intptr_t err)
@@ -1358,6 +1359,7 @@ CacheVC::fail_and_remove_head(intptr_t err)
 void
 CacheVC::remove_head_entry()
 {
+  ink_assert(stripe->mutex->thread_holding == this_ethread());
   if (!stripe->directory.remove(&key, stripe, &dir)) {
     Dbg(dbg_ctl_cache_read, "remove_head_entry: the entry for cachekey %X had already moved or gone", key.slice32(0));
   }

@@ -151,8 +151,9 @@ struct Reader : public Continuation {
   Gauges          gauges;
   CacheKey const *watch        = nullptr; ///< if set, the callback probes for this key
   int64_t         watch_offset = -1;      ///< what that probe found, as probe_offset reports it
-  std::function<void()>
-    on_call; ///< if set, run once the callback has recorded its state and probe, before a hit's VC is closed; not for OPEN_READ_RWW
+  /// If set, run after the event, result, gauges, lock state and probe are recorded, and before a hit's flags are read
+  /// and its VC is closed. Not called for OPEN_READ_RWW.
+  std::function<void()> on_call;
 };
 
 /** Holds a stripe mutex from another thread, under an EThread of its own, until release(). */
@@ -623,6 +624,9 @@ OpenReadStartHeadTest::add_cases()
       *failure         = read_failures();
       *gauges          = read_gauges(_stripe);
       *ret             = start_head(*reader, *key, *entry, make_zero_vector_doc(*key));
+      // start_head returned EVENT_DONE and the gauges show the VC already freed, as 3c also checks.
+      EXPECT(*ret == EVENT_DONE);
+      EXPECT(read_gauges(_stripe) == *gauges);
     });
     wait_for([=] { return (*reader)->calls > 0; }, "the read to fail");
     then([=, this] {
@@ -632,9 +636,6 @@ OpenReadStartHeadTest::add_cases()
       EXPECT((*reader)->watch_offset == 0);
       EXPECT(read_failures() == *failure + 1);
       EXPECT(probe_offset(_stripe, *key) == 0);
-      // The VC was freed at once, as 3c also checks.
-      EXPECT(*ret == EVENT_DONE);
-      EXPECT(read_gauges(_stripe) == *gauges);
     });
   }
 
@@ -856,7 +857,7 @@ OpenReadStartHeadTest::add_cases()
     // 6a. A miss holds no VC, so the gauges are back at the baseline by the time the caller hears of it.
     auto reader   = std::make_shared<Reader *>();
     auto baseline = std::make_shared<Gauges>();
-    auto attempts = std::make_shared<int>(0);
+    auto attempts = std::make_shared<std::vector<Reader *>>();
     begin("6a gauges, miss");
     wait_for(
       [=, this] {
@@ -865,11 +866,15 @@ OpenReadStartHeadTest::add_cases()
         StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key.hash, key.hostname);
         *baseline        = read_gauges(stripe);
         *reader          = new_reader(stripe);
+        attempts->push_back(*reader);
         cacheProcessor.open_read(*reader, &key, _request.request_get(), &_params);
         // A busy stripe sends open_read down its retry path, which is part 6b; try again for the try-lock miss.
-        return (*reader)->calls == 1 || ++*attempts == 50;
+        return (*reader)->calls == 1 || attempts->size() == 50;
       },
       "a miss that took the stripe lock");
+    // An attempt that found the stripe busy is still retrying; let it finish so it cannot move a later part's baseline.
+    wait_for([=] { return std::all_of(attempts->begin(), attempts->end(), [](Reader *r) { return r->calls > 0; }); },
+             "every attempt's read to finish");
     then([=, this] {
       EXPECT((*reader)->calls == 1);
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
@@ -893,61 +898,6 @@ OpenReadStartHeadTest::add_cases()
       *baseline      = read_gauges(stripe);
       *reader        = new_reader(stripe);
       Action *action = cacheProcessor.open_read(*reader, &key, _request.request_get(), &_params);
-      EXPECT(action != ACTION_RESULT_DONE);
-      EXPECT((*reader)->calls == 0);
-      EXPECT(read_gauges(stripe) == plus(*baseline, 1));
-      (*holder)->release();
-    });
-    wait_for([=] { return (*reader)->calls > 0; }, "the retried read to miss");
-    wait_for([=] { return read_gauges((*reader)->stripe) == *baseline; }, "the gauges to return to the baseline");
-    then([=, this] {
-      EXPECT((*reader)->calls == 1);
-      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
-      EXPECT((*reader)->result == -ECACHE_NO_DOC);
-      EXPECT(read_gauges((*reader)->stripe) == *baseline);
-      holder->reset();
-    });
-  }
-  {
-    // 6d. As 6a, through the open_read for documents that are not HTTP, which counts its gauges the same way.
-    auto reader   = std::make_shared<Reader *>();
-    auto baseline = std::make_shared<Gauges>();
-    auto attempts = std::make_shared<int>(0);
-    begin("6d gauges, miss, not HTTP");
-    wait_for(
-      [=, this] {
-        CacheKey key;
-        rand_CacheKey(&key);
-        StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key, std::string_view{});
-        *baseline        = read_gauges(stripe);
-        *reader          = new_reader(stripe);
-        cacheProcessor.open_read(*reader, &key, CACHE_FRAG_TYPE_HTTP);
-        return (*reader)->calls == 1 || ++*attempts == 50;
-      },
-      "a miss that took the stripe lock");
-    then([=, this] {
-      EXPECT((*reader)->calls == 1);
-      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
-      EXPECT((*reader)->result == -ECACHE_NO_DOC);
-      EXPECT((*reader)->gauges == *baseline);
-      EXPECT(read_gauges((*reader)->stripe) == *baseline);
-    });
-  }
-  {
-    // 6e. As 6b, through the open_read for documents that are not HTTP.
-    auto reader   = std::make_shared<Reader *>();
-    auto baseline = std::make_shared<Gauges>();
-    auto holder   = std::make_shared<std::unique_ptr<StripeLockHolder>>();
-    begin("6e gauges, busy lock retry, not HTTP");
-    then([=, this] {
-      CacheKey key;
-      rand_CacheKey(&key);
-      StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key, std::string_view{});
-      *holder          = std::make_unique<StripeLockHolder>(stripe->mutex.get());
-      REQUIRE((*holder)->held());
-      *baseline      = read_gauges(stripe);
-      *reader        = new_reader(stripe);
-      Action *action = cacheProcessor.open_read(*reader, &key, CACHE_FRAG_TYPE_HTTP);
       EXPECT(action != ACTION_RESULT_DONE);
       EXPECT((*reader)->calls == 0);
       EXPECT(read_gauges(stripe) == plus(*baseline, 1));
@@ -990,6 +940,88 @@ OpenReadStartHeadTest::add_cases()
       *baseline        = read_gauges(stripe);
       *reader          = new_reader(stripe, -1);
       cacheProcessor.open_read(*reader, key.get(), _request.request_get(), &_params);
+    });
+    wait_for([=] { return (*reader)->calls > 0; }, "the read to open");
+    wait_for([=] { return read_gauges((*reader)->stripe) == *baseline; }, "the gauges to return to the baseline");
+    then([=, this] {
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ);
+      EXPECT((*reader)->gauges == plus(*baseline, 1));
+      EXPECT(read_gauges((*reader)->stripe) == *baseline);
+    });
+  }
+
+  {
+    // 6d. As 6a, through the open_read for documents that are not HTTP, which counts its gauges the same way.
+    auto reader   = std::make_shared<Reader *>();
+    auto baseline = std::make_shared<Gauges>();
+    auto attempts = std::make_shared<std::vector<Reader *>>();
+    begin("6d gauges, miss, not HTTP");
+    wait_for(
+      [=, this] {
+        CacheKey key;
+        rand_CacheKey(&key);
+        StripeSM *stripe = caches[CACHE_FRAG_TYPE_NONE]->key_to_stripe(&key, std::string_view{});
+        *baseline        = read_gauges(stripe);
+        *reader          = new_reader(stripe);
+        attempts->push_back(*reader);
+        cacheProcessor.open_read(*reader, &key, CACHE_FRAG_TYPE_NONE);
+        return (*reader)->calls == 1 || attempts->size() == 50;
+      },
+      "a miss that took the stripe lock");
+    wait_for([=] { return std::all_of(attempts->begin(), attempts->end(), [](Reader *r) { return r->calls > 0; }); },
+             "every attempt's read to finish");
+    then([=, this] {
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
+      EXPECT((*reader)->result == -ECACHE_NO_DOC);
+      EXPECT((*reader)->gauges == *baseline);
+      EXPECT(read_gauges((*reader)->stripe) == *baseline);
+    });
+  }
+  {
+    // 6e. As 6b, through the open_read for documents that are not HTTP.
+    auto reader   = std::make_shared<Reader *>();
+    auto baseline = std::make_shared<Gauges>();
+    auto holder   = std::make_shared<std::unique_ptr<StripeLockHolder>>();
+    begin("6e gauges, busy lock retry, not HTTP");
+    then([=, this] {
+      CacheKey key;
+      rand_CacheKey(&key);
+      StripeSM *stripe = caches[CACHE_FRAG_TYPE_NONE]->key_to_stripe(&key, std::string_view{});
+      *holder          = std::make_unique<StripeLockHolder>(stripe->mutex.get());
+      REQUIRE((*holder)->held());
+      *baseline      = read_gauges(stripe);
+      *reader        = new_reader(stripe);
+      Action *action = cacheProcessor.open_read(*reader, &key, CACHE_FRAG_TYPE_NONE);
+      EXPECT(action != ACTION_RESULT_DONE);
+      EXPECT((*reader)->calls == 0);
+      EXPECT(read_gauges(stripe) == plus(*baseline, 1));
+      (*holder)->release();
+    });
+    wait_for([=] { return (*reader)->calls > 0; }, "the retried read to miss");
+    wait_for([=] { return read_gauges((*reader)->stripe) == *baseline; }, "the gauges to return to the baseline");
+    then([=, this] {
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
+      EXPECT((*reader)->result == -ECACHE_NO_DOC);
+      EXPECT(read_gauges((*reader)->stripe) == *baseline);
+      holder->reset();
+    });
+  }
+  {
+    // 6f. A hit through the open_read for documents that are not HTTP: the VC it creates holds the count until it is
+    // closed. It reads 6c's object, whose first fragment holds the whole document.
+    auto reader   = std::make_shared<Reader *>();
+    auto baseline = std::make_shared<Gauges>();
+    auto key      = std::make_shared<HttpCacheKey>();
+    begin("6f gauges, hit then close, not HTTP");
+    then([=, this] {
+      *key             = generate_key(_request);
+      StripeSM *stripe = caches[CACHE_FRAG_TYPE_NONE]->key_to_stripe(&key->hash, std::string_view{});
+      *baseline        = read_gauges(stripe);
+      *reader          = new_reader(stripe, -1);
+      cacheProcessor.open_read(*reader, &key->hash, CACHE_FRAG_TYPE_NONE);
     });
     wait_for([=] { return (*reader)->calls > 0; }, "the read to open");
     wait_for([=] { return read_gauges((*reader)->stripe) == *baseline; }, "the gauges to return to the baseline");
