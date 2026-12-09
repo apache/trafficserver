@@ -1170,7 +1170,7 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
         if not self._program_has_cachekey:
             return
 
-        if func == "run-plugin" and args and cachekey.is_plugin_path(args[0]):
+        if func == "run-plugin" and args and cachekey.is_plugin_path(self._substitute_params(args[0])):
             raise SymbolResolutionError("CACHEKEY", "run-plugin cachekey.so conflicts with CACHEKEY")
         if func is None and name and cachekey.names_reserved_header(name):
             raise SymbolResolutionError(name, cachekey.RESERVED_HEADER_ERROR)
