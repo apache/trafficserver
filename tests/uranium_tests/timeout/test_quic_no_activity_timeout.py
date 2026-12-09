@@ -231,8 +231,9 @@ def test_quic_no_activity_timeout(case: IdleTimeoutCase, ats_factory: ATSFactory
     """
     if not ats_factory.has_feature("TS_USE_QUIC"):
         pytest.skip("ATS was built without QUIC")
-    # On OpenSSL's QUIC stack ATS advertises OpenSSL's 30 s default whatever
-    # no_activity_timeout_in says (seen for 0 and 3000 with OpenSSL 4.0.3).
+    # Runs on quiche only: the close checks read quiche's qlog, and an OpenSSL
+    # build logs no close record there. aioquic also takes the smaller of its
+    # own 60 s and an advertised 0, so it times out the disabled case itself.
     if not ats_factory.has_feature("TS_HAS_QUICHE"):
         pytest.skip("ATS with quiche is required")
     _origin = configure_origin(services)
