@@ -45,6 +45,7 @@
 #include "tscore/PluginUserArgs.h"
 #include "tscore/Layout.h"
 #include "tscore/Diags.h"
+#include "tscore/ScopedOpenSSL.h"
 #include "tsutil/Metrics.h"
 
 #include "api/InkAPIInternal.h"

@@ -50,6 +50,7 @@
 #include "tscore/SimpleTokenizer.h"
 #include "tscore/Layout.h"
 #include "tscore/LogMessage.h"
+#include "tscore/ScopedOpenSSL.h"
 #include "tscore/ink_assert.h"
 #include "tscore/ink_cap.h"
 #include "tscore/ink_mutex.h"
