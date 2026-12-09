@@ -712,3 +712,71 @@ sessions:
       status: 200
       content:
         verify: {value: "one-type-answer", as: equal}
+
+  - client-request:
+      delay: 100ms
+      method: QUERY
+      url: /lines
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/sql]
+        - [Content-Type, gzip]
+        - [Content-Length, "10"]
+        - [uuid, lines-two-types]
+      content:
+        data: "same-lines"
+
+    proxy-request:
+      method: QUERY
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "16"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        data: "two-types-answer"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "two-types-answer", as: equal}
+
+  # The same two values in the same sequence, but the second is a
+  # Content-Encoding. The number of lines of each field keeps the keys apart.
+  - client-request:
+      delay: 100ms
+      method: QUERY
+      url: /lines
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/sql]
+        - [Content-Encoding, gzip]
+        - [Content-Length, "10"]
+        - [uuid, lines-type-coding]
+      content:
+        data: "same-lines"
+
+    proxy-request:
+      method: QUERY
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "18"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        data: "type-coding-answer"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "type-coding-answer", as: equal}
