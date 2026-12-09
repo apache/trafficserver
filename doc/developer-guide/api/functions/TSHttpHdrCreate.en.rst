@@ -36,3 +36,4 @@ Description
 Creates an HTTP header in :arg:`bufp` and returns its location. Returns :var:`TS_NULL_MLOC` if :arg:`bufp`
 is read-only. The buffer of a request or response read from the cache is read-only, such as one that
 ``TSHttpAltInfoCachedReqGet`` or ``TSHttpAltInfoCachedRespGet`` returns for a stored alternate.
+Release the returned location with a call to :func:`TSHandleMLocRelease`.
