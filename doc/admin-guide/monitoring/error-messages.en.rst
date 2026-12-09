@@ -113,41 +113,56 @@ enables customization by values present in the transaction for which the error o
 Template Set Metadata
 ---------------------
 
-Each template set directory must contain a ``.body_factory_info`` file for the template set to be
-loaded. This file controls the ``Content-Type``, ``Content-Language``, and character set of the
+Each template set directory must contain a :file:`body_factory.yaml` file for the template set to
+be loaded. This file controls the ``Content-Type``, ``Content-Language``, and character set of the
 HTTP response headers sent with error pages.
 
-The following directives are supported:
+The configuration uses a single ``body_factory`` mapping with case-sensitive keys:
 
-``Content-Language``
+``content_language``
    The natural language of the error pages. This value is sent in the ``Content-Language`` HTTP
-   response header. Default: ``en``.
+   response header and matched against the client's ``Accept-Language`` header when present.
+   Default: ``en`` for the ``default`` set, or the template set's directory name otherwise.
 
-``Content-Charset``
-   The character encoding of the error pages. When ``Content-Type`` is not explicitly configured,
-   this value is appended to the default ``text/html`` type as a ``charset`` parameter. Default:
-   ``utf-8``.
+``content_charset``
+   The character encoding of the error pages, matched against ``Accept-Charset``. When
+   ``content_type`` is not explicitly configured, this value is appended to the default ``text/html``
+   type as a ``charset`` parameter. Default: ``utf-8``.
 
-``Content-Type``
+``content_type``
    The complete MIME type for the error response. The value is used exactly as configured, so include
-   a ``charset`` parameter here when one is desired. Default: ``text/html; charset=utf-8``.
+   a ``charset`` parameter here when one is desired. Default: ``text/html; charset=<content_charset>``.
 
-For example, to serve plain text error pages in English::
+For example, to serve plain text error pages in English:
 
-   Content-Language: en
-   Content-Charset: utf-8
-   Content-Type: text/plain
+.. code-block:: yaml
+
+   body_factory:
+     content_language: en
+     content_charset: utf-8
+     content_type: text/plain
 
 This would produce the response header ``Content-Type: text/plain``. To declare the character set as
-well, configure ``Content-Type: text/plain; charset=utf-8``.
+well, configure ``content_type: text/plain; charset=utf-8``.
 
-To describe Korean error pages encoded in the ``iso-2022-kr`` character set::
+To describe Korean error pages encoded in the ``iso-2022-kr`` character set:
 
-   Content-Language: ko-KR
-   Content-Charset: iso-2022-kr
+.. code-block:: yaml
 
-If the file is empty or contains only comments, the defaults are used: English ``text/html`` in
-the ``utf-8`` character set. If the file is absent, the entire template set directory is skipped.
+   body_factory:
+     content_language: ko-KR
+     content_charset: iso-2022-kr
+
+If the file is empty, contains only comments, or has an empty ``body_factory:`` mapping, defaults are
+used (``text/html; charset=utf-8`` and the default language for the directory). A key with no value
+is treated as unset. Unknown keys log a warning and are ignored, while an unparseable file or one
+that is non-empty without a ``body_factory`` mapping logs a warning and skips loading the template
+set.
+
+For backward compatibility during |TS| 11, directories without :file:`body_factory.yaml` fall back
+to the deprecated ``.body_factory_info`` file (with a deprecation warning). If both files are
+present, :file:`body_factory.yaml` takes precedence and ``.body_factory_info`` is ignored. If
+neither metadata file is present, the template set directory is skipped.
 
 The following table lists the hard-coded Traffic Server HTTP messages,
 with corresponding HTTP response codes and customizable files.

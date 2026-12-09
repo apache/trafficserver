@@ -432,6 +432,28 @@ The following :file:`sni.yaml` changes have been made:
   destination such as ``[::1]:443``, stopped |TS| at startup with an uncaught exception. A destination whose host or
   port is filled in for each connection is now not pre-warmed, and a fixed bracketed IPv6 destination is.
 
+The ``.body_factory_info`` metadata file in template set directories is deprecated in favor of :file:`body_factory.yaml`,
+which moves the metadata to a single ``body_factory`` YAML mapping with case-sensitive snake_case keys
+(``content_language``, ``content_charset``, ``content_type``). During |TS| 11, directories without
+:file:`body_factory.yaml` fall back to ``.body_factory_info`` with a deprecation warning, and ``.body_factory_info``
+will be removed in |TS| 12. If both files are present in a directory, :file:`body_factory.yaml` is used and
+``.body_factory_info`` is ignored. See :ref:`body-factory-info`.
+
+Before (``.body_factory_info``):
+
+.. code-block:: text
+
+   Content-Language: ko-KR
+   Content-Charset: iso-2022-kr
+
+After (:file:`body_factory.yaml`):
+
+.. code-block:: yaml
+
+   body_factory:
+     content_language: ko-KR
+     content_charset: iso-2022-kr
+
 Plugins
 -------
 

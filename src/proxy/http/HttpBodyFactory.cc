@@ -28,11 +28,17 @@
 
  ****************************************************************************/
 
+#include "config/body_factory.h"
 #include "tscore/ink_platform.h"
 #include "tscore/ink_sprintf.h"
 #include "tscore/ink_file.h"
 #include "tscore/Filenames.h"
+#include "tsutil/ts_errata.h"
 #include "proxy/http/HttpBodyFactory.h"
+#include <algorithm>
+#include <cerrno>
+#include <string>
+#include <vector>
 #include <unistd.h>
 #include <dirent.h>
 #include <sys/types.h>
@@ -66,6 +72,97 @@ namespace
 DbgCtl dbg_ctl_body_factory{"body_factory"};
 DbgCtl dbg_ctl_body_factory_determine_set{"body_factory_determine_set"};
 DbgCtl dbg_ctl_body_factory_instantiation{"body_factory_instantiation"};
+
+bool
+has_regular_file(char const *dir, char const *filename, char *path_out = nullptr, size_t path_size = 0)
+{
+  char        buf[MAXPATHLEN + 1];
+  char       *p    = path_out != nullptr ? path_out : buf;
+  size_t      size = path_out != nullptr ? path_size : sizeof(buf);
+  struct stat stat_buf;
+  ink_filepath_make(p, size, dir, filename);
+  return (stat(p, &stat_buf) == 0) && S_ISREG(stat_buf.st_mode);
+}
+
+int
+parse_legacy_info(char const *info_path, HttpBodySet &body_set)
+{
+  int const fd = open(info_path, O_RDONLY);
+  if (fd < 0) {
+    Warning("Unable to open %s (%s).  Not loading body_factory templates", info_path, strerror(errno));
+    return -1;
+  }
+
+  char buffer[1024], name[1025], value[1024];
+  int  lineno = 0;
+
+  while (true) {
+    char *name_s, *name_e, *value_s, *value_e, *hash;
+
+    ++lineno;
+    int bytes = ink_file_fd_readline(fd, sizeof(buffer), buffer);
+    if (bytes <= 0) {
+      break;
+    }
+
+    // Chop anything on and after first '#' sign.
+    hash = index(buffer, '#');
+    if (hash) {
+      *hash = '\0';
+    }
+
+    name_s = buffer;
+    while (*name_s && ParseRules::is_wslfcr(*name_s)) {
+      ++name_s;
+    }
+
+    name_e = name_s;
+    while (*name_e && ParseRules::is_http_field_name(*name_e)) {
+      ++name_e;
+    }
+
+    if (name_s == name_e) {
+      continue; // blank line
+    }
+
+    value_s = name_e;
+    while (*value_s && (ParseRules::is_wslfcr(*value_s))) {
+      ++value_s;
+    }
+    if (*value_s != ':') {
+      Warning("ignoring invalid body factory info line #%d in %s", lineno, info_path);
+      continue;
+    }
+    ++value_s; // skip the colon
+    while (*value_s && (ParseRules::is_wslfcr(*value_s))) {
+      ++value_s;
+    }
+    value_e = buffer + strlen(buffer);
+    while ((value_e > value_s) && ParseRules::is_wslfcr(*(value_e - 1))) {
+      --value_e;
+    }
+
+    memcpy(name, name_s, name_e - name_s);
+    name[name_e - name_s] = '\0';
+
+    memcpy(value, value_s, value_e - value_s);
+    value[value_e - value_s] = '\0';
+
+    if (strcasecmp(name, "Content-Language") == 0) {
+      ats_free(body_set.content_language);
+      body_set.content_language = ats_strdup(value);
+    } else if (strcasecmp(name, "Content-Charset") == 0) {
+      ats_free(body_set.content_charset);
+      body_set.content_charset = ats_strdup(value);
+    } else if (strcasecmp(name, "Content-Type") == 0) {
+      ats_free(body_set.content_type);
+      body_set.content_type = ats_strdup(value);
+    }
+  }
+
+  close(fd);
+  return 0;
+}
 
 } // end anonymous namespace
 
@@ -766,6 +863,7 @@ HttpBodyFactory::load_sets_from_directory(char *set_dir)
   // loop over each language subdirectory //
   //////////////////////////////////////////
 
+  std::vector<std::string> legacy_sets;
   while ((dirEntry = readdir(dir))) {
     int         status;
     struct stat stat_buf;
@@ -793,20 +891,39 @@ HttpBodyFactory::load_sets_from_directory(char *set_dir)
     // at this point, 'subdir' might be a valid template dir //
     ///////////////////////////////////////////////////////////
 
-    HttpBodySet *body_set = load_body_set_from_directory(dirEntry->d_name, subdir);
+    bool         used_legacy = false;
+    HttpBodySet *body_set    = load_body_set_from_directory(dirEntry->d_name, subdir, &used_legacy);
     if (body_set != nullptr) {
       Dbg(dbg_ctl_body_factory, "  %s -> %p", dirEntry->d_name, body_set);
       new_table_of_sets->emplace(dirEntry->d_name, body_set);
+      if (used_legacy) {
+        legacy_sets.emplace_back(dirEntry->d_name);
+      }
     }
   }
 
   closedir(dir);
 
+  if (!legacy_sets.empty()) {
+    std::sort(legacy_sets.begin(), legacy_sets.end());
+    std::string sets;
+    for (size_t i = 0; i < legacy_sets.size(); ++i) {
+      if (i > 0) {
+        sets += ", ";
+      }
+      sets += legacy_sets[i];
+    }
+    Warning("Body factory set(s) (%s) use deprecated %s, which will be removed in ATS 12; migrate to %s under top-level "
+            "'body_factory' key (Content-Language -> content_language, Content-Charset -> content_charset, "
+            "Content-Type -> content_type)",
+            sets.c_str(), ts::filename::BODY_FACTORY_INFO, ts::filename::BODY_FACTORY);
+  }
+
   return new_table_of_sets;
 }
 
 HttpBodySet *
-HttpBodyFactory::load_body_set_from_directory(char *set_name, char *tmpl_dir)
+HttpBodyFactory::load_body_set_from_directory(char *set_name, char *tmpl_dir, bool *used_legacy)
 {
   DIR              *dir;
   int               status;
@@ -825,14 +942,16 @@ HttpBodyFactory::load_body_set_from_directory(char *set_name, char *tmpl_dir)
     return nullptr;
   }
 
-  /////////////////////////////////////////////
-  // ensure a .body_factory_info file exists //
-  /////////////////////////////////////////////
+  /////////////////////////////////////////////////////
+  // ensure a body_factory metadata file exists      //
+  /////////////////////////////////////////////////////
 
-  ink_filepath_make(path, sizeof(path), tmpl_dir, ".body_factory_info");
-  status = stat(path, &stat_buf);
-  if ((status < 0) || !S_ISREG(stat_buf.st_mode)) {
-    Warning("Missing .body_factory_info in %s.  Not loading body_factory templates", tmpl_dir);
+  bool const has_yaml = has_regular_file(tmpl_dir, ts::filename::BODY_FACTORY, path, sizeof(path));
+  bool const has_legacy =
+    has_regular_file(tmpl_dir, ts::filename::BODY_FACTORY_INFO, has_yaml ? nullptr : path, has_yaml ? 0 : sizeof(path));
+  if (!has_yaml && !has_legacy) {
+    Warning("Missing %s or %s in %s.  Not loading body_factory templates", ts::filename::BODY_FACTORY,
+            ts::filename::BODY_FACTORY_INFO, tmpl_dir);
     closedir(dir);
     return nullptr;
   }
@@ -842,10 +961,13 @@ HttpBodyFactory::load_body_set_from_directory(char *set_name, char *tmpl_dir)
   // create body set, and loop over template files, loading them //
   /////////////////////////////////////////////////////////////////
 
-  HttpBodySet *body_set = new HttpBodySet;
-  body_set->init(set_name, tmpl_dir);
+  auto body_set = std::make_unique<HttpBodySet>();
+  if (body_set->init(set_name, tmpl_dir, used_legacy) < 0) {
+    closedir(dir);
+    return nullptr;
+  }
 
-  Dbg(dbg_ctl_body_factory, "  body_set = %p (set_name '%s', lang '%s', charset '%s')", body_set, body_set->set_name,
+  Dbg(dbg_ctl_body_factory, "  body_set = %p (set_name '%s', lang '%s', charset '%s')", body_set.get(), body_set->set_name,
       body_set->content_language, body_set->content_charset);
 
   while ((dirEntry = readdir(dir))) {
@@ -886,7 +1008,7 @@ HttpBodyFactory::load_body_set_from_directory(char *set_name, char *tmpl_dir)
   }
 
   closedir(dir);
-  return body_set;
+  return body_set.release();
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -917,101 +1039,52 @@ HttpBodySet::~HttpBodySet()
 }
 
 int
-HttpBodySet::init(char *set, char *dir)
+HttpBodySet::init(char *set, char *dir, bool *used_legacy)
 {
-  int  fd, lineno, lines_added = 0;
-  char info_path[MAXPATHLEN];
+  if (used_legacy != nullptr) {
+    *used_legacy = false;
+  }
 
-  char buffer[1024], name[1025], value[1024];
+  char       yaml_path[MAXPATHLEN + 1];
+  char       legacy_path[MAXPATHLEN + 1];
+  bool const has_yaml   = has_regular_file(dir, ts::filename::BODY_FACTORY, yaml_path, sizeof(yaml_path));
+  bool const has_legacy = has_regular_file(dir, ts::filename::BODY_FACTORY_INFO, legacy_path, sizeof(legacy_path));
 
-  ink_filepath_make(info_path, sizeof(info_path), dir, ".body_factory_info");
-  fd = open(info_path, O_RDONLY);
-  if (fd < 0) {
+  if (has_yaml) {
+    config::BodyFactoryParser parser;
+    auto                      result    = parser.parse(yaml_path);
+    bool const                has_error = result.errata.has_severity() && result.errata.severity() >= ERRATA_WARN;
+    for (auto const &note : result.errata) {
+      Warning("%.*s", static_cast<int>(note.text().size()), note.text().data());
+    }
+    if (has_error) {
+      return -1;
+    }
+    if (has_legacy) {
+      Note("Ignoring deprecated %s because %s is present", legacy_path, yaml_path);
+    }
+    if (result.value.content_language.has_value()) {
+      this->content_language = ats_strdup(result.value.content_language->c_str());
+    }
+    if (result.value.content_charset.has_value()) {
+      this->content_charset = ats_strdup(result.value.content_charset->c_str());
+    }
+    if (result.value.content_type.has_value()) {
+      this->content_type = ats_strdup(result.value.content_type->c_str());
+    }
+  } else if (has_legacy) {
+    if (parse_legacy_info(legacy_path, *this) < 0) {
+      return -1;
+    }
+    if (used_legacy != nullptr) {
+      *used_legacy = true;
+    }
+  } else {
     return -1;
   }
 
   this->set_name = ats_strdup(set);
   this->table_of_pages.reset(new TemplateTable);
-
-  lineno = 0;
-
-  while (true) {
-    char *name_s, *name_e, *value_s, *value_e, *hash;
-
-    ++lineno;
-    int bytes = ink_file_fd_readline(fd, sizeof(buffer), buffer);
-    if (bytes <= 0) {
-      break;
-    }
-
-    ///////////////////////////////////////////////
-    // chop anything on and after first '#' sign //
-    ///////////////////////////////////////////////
-
-    hash = index(buffer, '#');
-    if (hash) {
-      *hash = '\0';
-
-      ////////////////////////////////
-      // find start and end of name //
-      ////////////////////////////////
-    }
-    name_s = buffer;
-    while (*name_s && ParseRules::is_wslfcr(*name_s)) {
-      ++name_s;
-    }
-
-    name_e = name_s;
-    while (*name_e && ParseRules::is_http_field_name(*name_e)) {
-      ++name_e;
-    }
-
-    if (name_s == name_e) {
-      continue; // blank line
-    }
-
-    /////////////////////////////////
-    // find start and end of value //
-    /////////////////////////////////
-
-    value_s = name_e;
-    while (*value_s && (ParseRules::is_wslfcr(*value_s))) {
-      ++value_s;
-    }
-    if (*value_s != ':') {
-      Warning("ignoring invalid body factory info line #%d in %s", lineno, info_path);
-      continue;
-    }
-    ++value_s; // skip the colon
-    while (*value_s && (ParseRules::is_wslfcr(*value_s))) {
-      ++value_s;
-    }
-    value_e = buffer + strlen(buffer);
-    while ((value_e > value_s) && ParseRules::is_wslfcr(*(value_e - 1))) {
-      --value_e;
-    }
-
-    /////////////////////////////////
-    // insert line into hash table //
-    /////////////////////////////////
-
-    memcpy(name, name_s, name_e - name_s);
-    name[name_e - name_s] = '\0';
-
-    memcpy(value, value_s, value_e - value_s);
-    value[value_e - value_s] = '\0';
-
-    if (strcasecmp(name, "Content-Language") == 0) {
-      ats_free(this->content_language);
-      this->content_language = ats_strdup(value);
-    } else if (strcasecmp(name, "Content-Charset") == 0) {
-      ats_free(this->content_charset);
-      this->content_charset = ats_strdup(value);
-    } else if (strcasecmp(name, "Content-Type") == 0) {
-      ats_free(this->content_type);
-      this->content_type = ats_strdup(value);
-    }
-  }
 
   ////////////////////////////////////////////////////
   // fill in default language & charset, if not set //
@@ -1028,8 +1101,7 @@ HttpBodySet::init(char *set, char *dir)
     this->content_charset = ats_strdup("utf-8");
   }
 
-  close(fd);
-  return lines_added;
+  return 0;
 }
 
 HttpBodyTemplate *

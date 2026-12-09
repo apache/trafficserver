@@ -31,20 +31,22 @@ namespace filename
   constexpr const char *PLUGIN_YAML = "plugin.yaml";
 
   // These still need to have their corresponding records.yaml settings removed.
-  constexpr const char *LOGGING       = "logging.yaml";
-  constexpr const char *CACHE         = "cache.config";
-  constexpr const char *IP_ALLOW      = "ip_allow.yaml";
-  constexpr const char *IP_CATEGORIES = "ip_categories.yaml";
-  constexpr const char *HOSTING       = "hosting.config";
-  constexpr const char *SOCKS         = "socks.config";
-  constexpr const char *PARENT        = "parent.config";
-  constexpr const char *REMAP         = "remap.config";
-  constexpr const char *REMAP_YAML    = "remap.yaml";
-  constexpr const char *SSL_MULTICERT = "ssl_multicert.yaml";
-  constexpr const char *SPLITDNS      = "splitdns.config";
-  constexpr const char *SNI           = "sni.yaml";
-  constexpr const char *JSONRPC       = "jsonrpc.yaml";
-  constexpr const char *VIRTUALHOST   = "virtualhost.yaml";
+  constexpr const char *LOGGING           = "logging.yaml";
+  constexpr const char *CACHE             = "cache.config";
+  constexpr const char *IP_ALLOW          = "ip_allow.yaml";
+  constexpr const char *IP_CATEGORIES     = "ip_categories.yaml";
+  constexpr const char *HOSTING           = "hosting.config";
+  constexpr const char *SOCKS             = "socks.config";
+  constexpr const char *PARENT            = "parent.config";
+  constexpr const char *REMAP             = "remap.config";
+  constexpr const char *REMAP_YAML        = "remap.yaml";
+  constexpr const char *SSL_MULTICERT     = "ssl_multicert.yaml";
+  constexpr const char *SPLITDNS          = "splitdns.config";
+  constexpr const char *SNI               = "sni.yaml";
+  constexpr const char *JSONRPC           = "jsonrpc.yaml";
+  constexpr const char *VIRTUALHOST       = "virtualhost.yaml";
+  constexpr const char *BODY_FACTORY      = "body_factory.yaml";
+  constexpr const char *BODY_FACTORY_INFO = ".body_factory_info";
 
   ///////////////////////////////////////////////////////////////////
   // Various other file names
