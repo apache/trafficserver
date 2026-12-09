@@ -1,0 +1,342 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# /h/start answers 302 to /h/mid, which answers 302 to /h/target. The first
+# two requests get no-store from the target, which remembers /h/target and
+# /h/start; a 302 is not an answer, so /h/mid is not noted. Two direct requests
+# for /h/mid get no-store and remember it too. The third request for /h/start
+# then skips the write lock on all three legs and gets a cacheable answer. The
+# last leg's late write goes under the key the first leg saved, as it would
+# with the lock the first leg would have held, so the fourth request hits on
+# its first leg and never reaches the origin.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'A memo hit followed through two redirects stores under the first leg key'
+
+  server:
+    name: 'server'
+    process_config:
+      other_args: '--format "{url}{field.uuid}"'
+
+  dns: {name: 'dns', process_config: {default: 127.0.0.1}}
+
+  client:
+    name: 'client'
+    process_config:
+      keys: "/h/start-r1 /h/start-r2 /h/mid-m1 /h/mid-m2 /h/start-r3 /h/start-r4"
+      other_args: '--format "{url}{field.uuid}"'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache|http_cache_write|http_redirect'
+      proxy.config.http.cache.remember_uncacheable: 60
+      proxy.config.http.redirect.actions: self:follow
+      proxy.config.http.number_of_redirections: 2
+    remap_config:
+      - from: "http://oof.com/"
+        to: "http://oof.backend.com:{SERVER_HTTP_PORT}/"
+
+    # The third request's three legs skip the write lock. The second request
+    # remembers /h/start and /h/target, the second direct request remembers
+    # /h/mid, and the fourth request hits what the third stored.
+    metric_checks:
+      - metric: proxy.process.http.cache.remember_uncacheable.hits
+        value: 3
+      - metric: proxy.process.http.cache.remember_uncacheable.admits
+        value: 3
+      - metric: proxy.process.http.cache_hit_fresh
+        value: 1
+    # Only the third request's first leg saves a late write key, the start
+    # URL's; both redirect legs keep it.
+    file_checks:
+      - path: "{LOG_DIR}/traffic.out"
+        contains: 'saved the late write URL \S+/h/start(\s|$)'
+        matches:
+          - expression: "saved the late write URL"
+            min: 1
+            max: 1
+
+  # Variants replace the base run, so the first one runs the base settings as
+  # they are.
+  variants:
+    - name: default
+    - name: orig-key
+      ats:
+        records_config:
+          proxy.config.http.redirect_use_orig_cache_key: 1
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /h/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /h/mid]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r1, as: equal}]
+  - client-request:
+      method: GET
+      url: /h/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /h/mid]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r2, as: equal}]
+  - client-request:
+      method: GET
+      url: /h/mid
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -m1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, mid-m1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: mid-m1, as: equal}]
+  - client-request:
+      method: GET
+      url: /h/mid
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -m2]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, mid-m2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: mid-m2, as: equal}]
+  - client-request:
+      method: GET
+      url: /h/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r3]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /h/mid]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r3, as: equal}]
+  # The delay gives the third request's cache write time to close. Must not
+  # reach the origin: the first leg hits.
+  - client-request:
+      delay: 300ms
+      method: GET
+      url: /h/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r4]
+    server-response:
+      status: 400
+      reason: Bad Request
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, start-r4]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r3, as: equal}]
+
+# The client never sends these; they give the origin its /h/mid and /h/target
+# answers on the redirect legs.
+- transactions:
+  - client-request:
+      method: GET
+      url: /h/mid
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /h/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+  - client-request:
+      method: GET
+      url: /h/mid
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /h/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+  - client-request:
+      method: GET
+      url: /h/mid
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r3]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /h/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+  - client-request:
+      method: GET
+      url: /h/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, target-r1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+  - client-request:
+      method: GET
+      url: /h/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, target-r2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+  - client-request:
+      method: GET
+      url: /h/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r3]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Response, target-r3]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
