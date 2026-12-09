@@ -861,6 +861,11 @@ OpenReadStartHeadTest::add_cases()
     begin("6a gauges, miss");
     wait_for(
       [=, this] {
+        // Start no attempt while an earlier one is still retrying on a busy stripe, so the baseline is read with no VC
+        // in flight.
+        if (std::any_of(attempts->begin(), attempts->end(), [](Reader *r) { return r->calls == 0; })) {
+          return false;
+        }
         HttpCacheKey key;
         rand_CacheKey(&key.hash);
         StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key.hash, key.hostname);
@@ -872,7 +877,8 @@ OpenReadStartHeadTest::add_cases()
         return (*reader)->calls == 1 || attempts->size() == 50;
       },
       "a miss that took the stripe lock");
-    // An attempt that found the stripe busy is still retrying; let it finish so it cannot move a later part's baseline.
+    // If the last attempt found the stripe busy it is still retrying; let it finish so it cannot move a later part's
+    // baseline.
     wait_for([=] { return std::all_of(attempts->begin(), attempts->end(), [](Reader *r) { return r->calls > 0; }); },
              "every attempt's read to finish");
     then([=, this] {
@@ -959,6 +965,11 @@ OpenReadStartHeadTest::add_cases()
     begin("6d gauges, miss, not HTTP");
     wait_for(
       [=, this] {
+        // Start no attempt while an earlier one is still retrying on a busy stripe, so the baseline is read with no VC
+        // in flight.
+        if (std::any_of(attempts->begin(), attempts->end(), [](Reader *r) { return r->calls == 0; })) {
+          return false;
+        }
         CacheKey key;
         rand_CacheKey(&key);
         StripeSM *stripe = caches[CACHE_FRAG_TYPE_NONE]->key_to_stripe(&key, std::string_view{});
@@ -1011,7 +1022,7 @@ OpenReadStartHeadTest::add_cases()
   }
   {
     // 6f. A hit through the open_read for documents that are not HTTP: the VC it creates holds the count until it is
-    // closed. It reads 6c's object, whose first fragment holds the whole document.
+    // closed. It reads 6c's object, whose first fragment holds the whole document, so it fails too if 6c did.
     auto reader   = std::make_shared<Reader *>();
     auto baseline = std::make_shared<Gauges>();
     auto key      = std::make_shared<HttpCacheKey>();

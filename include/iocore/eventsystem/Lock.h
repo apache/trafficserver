@@ -605,7 +605,7 @@ public:
 
   MutexRef is Ptr<ProxyMutex> for a lock that keeps the mutex alive while the lock lives, or ProxyMutex * for one whose
   caller guarantees the mutex outlives it. After hand_off the hold outlives the lock object, and neither variant keeps
-  the mutex alive for it: until the hold is adopted, whoever calls Mutex_release_unadopted must.
+  the mutex alive for it: until the hold is adopted, whoever calls Mutex_release_unadopted must keep the mutex alive.
  */
 template <typename MutexRef> class BasicMutexTryLock
 {
