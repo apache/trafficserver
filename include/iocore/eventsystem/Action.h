@@ -29,6 +29,7 @@
 
 #include <tscore/ink_assert.h>
 
+#include <atomic>
 #include <optional>
 
 /** Handle for cancelling a pending asynchronous operation.
@@ -89,9 +90,12 @@ public:
     reset it to false only when reusing the Action for a new operation.
 
     @par Thread Safety
-    Not thread-safe. Concurrent accessors must hold @c mutex.
+    Any thread may read it. cancel() and cancel_action() store it with
+    release ordering, so a thread that reads @c true also sees what the
+    canceller did before cancelling, and may then free the Action. Reset
+    it to @c false only while no other thread can reach the Action.
   */
-  bool cancelled = false;
+  std::atomic<bool> cancelled{false};
 
   /**
     Calls back @c continuation for this operation unless the operation has
@@ -160,7 +164,7 @@ public:
   {
     ink_assert(!c || c == continuation);
     ink_assert(!cancelled);
-    cancelled = true;
+    cancelled.store(true, std::memory_order_release);
   }
 
   /**
@@ -185,7 +189,7 @@ public:
   {
     ink_assert(!c || c == continuation);
     ink_assert(!cancelled);
-    cancelled = true;
+    cancelled.store(true, std::memory_order_release);
   }
 
   /**
@@ -228,6 +232,15 @@ public:
     Thread-safe.
   */
   Action() {}
+
+  // An Action is neither copied nor moved: callers keep a pointer to it to
+  // cancel its operation, and a copy would have its own cancelled flag. To
+  // call back the same Continuation from another Action, assign the
+  // Continuation to it.
+  Action(const Action &)            = delete;
+  Action &operator=(const Action &) = delete;
+  Action(Action &&)                 = delete;
+  Action &operator=(Action &&)      = delete;
 
   /**
     Releases this Action's reference to @c mutex.

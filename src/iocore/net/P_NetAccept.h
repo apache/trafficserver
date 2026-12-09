@@ -77,9 +77,9 @@ struct NetAcceptAction : public Action, public RefCountObjInHeap {
     Accept paths must consult this before dispatching EVENT_ERROR. It is
     cleared by cancel() before Action::cancel() sets @c cancelled, so it goes
     false no later than the cancellation the continuation is aware of, and it
-    is safe to read from any thread. Reading @c cancelled instead is both a
-    data race on a plain bool and too late: accept() reports EBADF as soon as
-    the socket closes, which is before @c cancelled is set.
+    is safe to read from any thread. Reading @c cancelled instead is too
+    late: accept() reports EBADF as soon as the socket closes, which is
+    before @c cancelled is set.
 
   */
   bool
