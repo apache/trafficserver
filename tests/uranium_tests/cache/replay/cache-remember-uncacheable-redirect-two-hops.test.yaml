@@ -69,21 +69,49 @@ urtest:
     # Only the third request's first leg saves a late write key, the start
     # URL's; both redirect legs keep it.
     file_checks:
-      - path: "{LOG_DIR}/traffic.out"
+      - &saved_once
+        path: "{LOG_DIR}/traffic.out"
         contains: 'saved the late write URL \S+/h/start(\s|$)'
         matches:
           - expression: "saved the late write URL"
             min: 1
             max: 1
+      - path: "{LOG_DIR}/traffic.out"
+        matches:
+          - expression: 'kept the late write URL \S+/h/start saved by an earlier pass'
+            min: 2
+            max: 2
+          - expression: "kept the late write URL"
+            min: 2
+            max: 2
 
   # Variants replace the base run, so the first one runs the base settings as
   # they are.
   variants:
     - name: default
-    - name: orig-key
+    # Each deferred leg runs its held cache lookup complete hook just after its
+    # key is saved or kept, the third leg's included. A variant's file_checks
+    # list replaces the base list; the save check comes first, since it waits
+    # for its line.
+    - name: read-retry
       ats:
         records_config:
-          proxy.config.http.redirect_use_orig_cache_key: 1
+          proxy.config.http.cache.open_write_fail_action: 5
+        file_checks:
+          - *saved_once
+          - path: "{LOG_DIR}/traffic.out"
+            matches:
+              - expression: "Firing deferred CACHE_LOOKUP_COMPLETE with MISS for a deferred cache write"
+                min: 3
+                max: 3
+              # Each deferred leg passes the save twice, before and after its
+              # held hook, so every pass but the first leg's first keeps it.
+              - expression: 'kept the late write URL \S+/h/start saved by an earlier pass'
+                min: 5
+                max: 5
+              - expression: "kept the late write URL"
+                min: 5
+                max: 5
 
 sessions:
 - transactions:

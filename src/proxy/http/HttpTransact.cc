@@ -3596,8 +3596,8 @@ HttpTransact::handle_deferred_cache_write_complete(State *s)
 /** The URL this leg's cache write would use now, chosen by the branches
     HttpSM::do_cache_prepare_action() takes before its late write lock override.
 
-    A followed redirect looks up the target and writes under the target when it takes a write lock
-    of its own, so on a redirect leg the URL is the target's.
+    A followed redirect writes under the target when it takes a write lock of its own, whichever URL
+    it looks up, so on a redirect leg the URL is the target's.
  */
 static URL *
 uncacheable_memo_url(HttpTransact::State *s)
@@ -3643,6 +3643,8 @@ static void
 save_uncacheable_memo_write_key(HttpTransact::State *s)
 {
   if (s->uncacheable_memo_write_url.valid()) {
+    TxnDbg(dbg_ctl_http_trans, "kept the late write URL %s saved by an earlier pass",
+           s->uncacheable_memo_write_url.string_get(&s->arena));
     return;
   }
   CryptoHash hash;
@@ -3706,7 +3708,9 @@ HttpTransact::start_uncacheable_memo_leg(State *s)
   // The saved write key is kept. A redirect leg that reuses an earlier leg's lock writes under the
   // key that lock was opened with; a leg that defers keeps the key an earlier leg saved, so its late
   // write goes where that leg's lock would have. A leg after legs that saved nothing saves its own
-  // key, the target's, which is what a lock of its own would use.
+  // key, the target's, which is what a lock of its own would use. A leg that does not defer and
+  // holds no lock takes one of its own under the target, so its write goes there even after a
+  // deferred first leg saved a key.
   // HttpSM::do_cache_prepare_action() clears the late lock flag as it opens the late lock, so it is
   // already clear here. It is cleared again anyway, so a new leg never starts with a late lock that
   // its own response did not ask for.

@@ -15,8 +15,8 @@
 #  limitations under the License.
 
 # Every /memo/start answers 302 to /memo/target. A redirect leg that holds the
-# first leg's write lock keeps it; one without it decides on its own lock under
-# the target's key. Either way the redirected answer counts for both URLs. The
+# first leg's write lock keeps it; one without it decides whether to defer by
+# the target's memo key. Either way the redirected answer counts for both URLs. The
 # first two requests get no-store from the target, which remembers both URLs;
 # the 302 itself is not an answer and is not counted. The third skips the write
 # lock on both legs, gets a cacheable answer and forgets both URLs. Its
@@ -67,9 +67,7 @@ urtest:
       - metric: proxy.process.http.cache_hit_fresh
         value: 1
     # Only the third request's first leg saves a late write key, the start
-    # URL's; its redirect leg keeps it. The save check comes first: it waits
-    # for its line, so a check after it reads a log that has the run's debug
-    # output in it.
+    # URL's; its redirect leg keeps it.
     file_checks:
       - &saved_once
         path: "{LOG_DIR}/traffic.out"
@@ -78,9 +76,17 @@ urtest:
           - expression: "saved the late write URL"
             min: 1
             max: 1
+      - path: "{LOG_DIR}/traffic.out"
+        matches:
+          - expression: 'kept the late write URL \S+/memo/start saved by an earlier pass'
+            min: 1
+            max: 1
+          - expression: "kept the late write URL"
+            min: 1
+            max: 1
 
   # With a cache open write fail action of 5, each leg's miss holds the cache lookup complete
-  # hook back, and a deferred leg runs it once it has saved its write key, so each leg must
+  # hook back, and a deferred leg runs it once its write key is saved or kept, so each leg must
   # still note, forget and store under the same keys as with the default fail action. Variants
   # replace the base run, so the first one runs the base settings as they are.
   variants:
@@ -91,7 +97,8 @@ urtest:
           proxy.config.http.cache.open_write_fail_action: 5
         # A variant's file_checks list replaces the base list. Each of the
         # third request's legs runs its held hook just after its key is saved
-        # or kept.
+        # or kept. The save check comes first: it waits for its line, so the
+        # check after it reads a log that has the run's debug output in it.
         file_checks:
           - *saved_once
           - path: "{LOG_DIR}/traffic.out"
@@ -99,11 +106,19 @@ urtest:
               - expression: "Firing deferred CACHE_LOOKUP_COMPLETE with MISS for a deferred cache write"
                 min: 2
                 max: 2
+              # Each deferred leg passes the save twice, before and after its
+              # held hook, so every pass but the first leg's first keeps it.
+              - expression: 'kept the late write URL \S+/memo/start saved by an earlier pass'
+                min: 3
+                max: 3
+              - expression: "kept the late write URL"
+                min: 3
+                max: 3
     # A redirect leg that reuses the first leg's lock writes under the start
     # URL's key whatever redirect_use_orig_cache_key says, and so must the
     # third request's late write. With the setting on and pristine_host_hdr on
-    # too, the redirect leg looks the start URL up, so a write under the
-    # target's key would never be found again.
+    # too, the redirect leg looks the start URL up, so no later request for
+    # /memo/start would find a write under the target's key.
     - name: orig-key
       ats:
         records_config:
