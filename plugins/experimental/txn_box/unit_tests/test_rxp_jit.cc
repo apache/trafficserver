@@ -65,6 +65,13 @@ struct RxpProbe : Rxp {
     pcre2_match_context_free(context);
     return rc;
   }
+
+  /// Run the retry Rxp makes on a larger JIT stack.
+  static int
+  large_stack_match(Rxp const &rxp, std::string const &subject, pcre2_match_data *md)
+  {
+    return (rxp.*(&RxpProbe::match_on_large_jit_stack))(subject, md);
+  }
 };
 
 /// PCRE2 before 10.30 can recurse on the thread stack in the interpreter. Rxp then does not
@@ -168,6 +175,8 @@ TEST_CASE("Rxp retries a match that exhausts the JIT stack", "[rxp][jit]")
   std::string mid(10000, 'a');
   mid += 'c';
   REQUIRE(RxpProbe::jit_match(rxp, mid, md.get(), 0) == PCRE2_ERROR_JIT_STACKLIMIT);
+  CHECK(RxpProbe::large_stack_match(rxp, mid, md.get()) == 2);
+  CHECK(pcre2_get_ovector_pointer(md.get())[3] == 10000);
   CHECK(rxp(mid, md.get()) == 2);
   CHECK(pcre2_get_ovector_pointer(md.get())[3] == 10000);
   // 100,000 characters exhaust 1 MiB too, so Rxp falls back to the interpreter, which keeps its frames
@@ -175,7 +184,7 @@ TEST_CASE("Rxp retries a match that exhausts the JIT stack", "[rxp][jit]")
   // reports the JIT stack limit.
   std::string big(100000, 'a');
   big += 'c';
-  REQUIRE(RxpProbe::jit_match(rxp, big, md.get(), 1024 * 1024) == PCRE2_ERROR_JIT_STACKLIMIT);
+  REQUIRE(RxpProbe::large_stack_match(rxp, big, md.get()) == PCRE2_ERROR_JIT_STACKLIMIT);
   int rc = rxp(big, md.get());
   CHECK(rc == (interpreter_uses_heap() ? 2 : PCRE2_ERROR_JIT_STACKLIMIT));
   if (rc == 2) {

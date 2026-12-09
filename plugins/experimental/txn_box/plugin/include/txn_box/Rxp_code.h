@@ -98,6 +98,15 @@ public:
 protected:
   RxpHandle _rxp; /// Compiled regular expression.
 
+  /// Largest JIT stack a match may grow into once it has exhausted the default one.
+  static constexpr size_t JIT_STACK_MAX = 1024 * 1024;
+
+  /** Match with the JIT on a stack of up to @c JIT_STACK_MAX, made for this match and freed after it.
+   *
+   * @return The match result, or @c PCRE2_ERROR_JIT_STACKLIMIT if the stack could not be made.
+   */
+  int match_on_large_jit_stack(swoc::TextView text, pcre2_match_data *match) const;
+
   /// Internal constructor used by @a parse.
   Rxp(pcre2_code *rxp) : _rxp(rxp) {}
 };

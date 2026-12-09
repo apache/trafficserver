@@ -17,10 +17,9 @@
 
 With dynamic plugin reload, a remap reload loads a fresh copy of a plugin
 whose file changed and closes the old copy once nothing references it,
-normally when the old remap table is released. On glibc, per thread state
-with a destructor, registered by a thread that matched a regular
-expression, would keep the old copy mapped for the life of that event
-thread.
+normally when the old remap table is released. glibc keeps a closed copy
+mapped if a thread registered a destructor for one of its thread locals,
+such as per thread match state, or if it defines a GCC unique symbol.
 """
 
 from pathlib import Path
