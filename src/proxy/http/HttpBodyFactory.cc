@@ -73,15 +73,53 @@ DbgCtl dbg_ctl_body_factory{"body_factory"};
 DbgCtl dbg_ctl_body_factory_determine_set{"body_factory_determine_set"};
 DbgCtl dbg_ctl_body_factory_instantiation{"body_factory_instantiation"};
 
-bool
-has_regular_file(char const *dir, char const *filename, char *path_out = nullptr, size_t path_size = 0)
+enum class MetadataState {
+  Missing,
+  Regular,
+  Unusable,
+};
+
+MetadataState
+probe_metadata_file(char const *dir, char const *filename, char *path_out, size_t path_size, int *err_out)
 {
-  char        buf[MAXPATHLEN + 1];
-  char       *p    = path_out != nullptr ? path_out : buf;
-  size_t      size = path_out != nullptr ? path_size : sizeof(buf);
-  struct stat stat_buf;
-  ink_filepath_make(p, size, dir, filename);
-  return (stat(p, &stat_buf) == 0) && S_ISREG(stat_buf.st_mode);
+  ink_filepath_make(path_out, path_size, dir, filename);
+
+  struct stat lstat_buf;
+  if (lstat(path_out, &lstat_buf) != 0) {
+    if (errno == ENOENT) {
+      return MetadataState::Missing;
+    }
+    if (err_out != nullptr) {
+      *err_out = errno;
+    }
+    return MetadataState::Unusable;
+  }
+
+  if (S_ISLNK(lstat_buf.st_mode)) {
+    struct stat stat_buf;
+    if (stat(path_out, &stat_buf) != 0) {
+      if (err_out != nullptr) {
+        *err_out = errno;
+      }
+      return MetadataState::Unusable;
+    }
+    if (!S_ISREG(stat_buf.st_mode)) {
+      if (err_out != nullptr) {
+        *err_out = S_ISDIR(stat_buf.st_mode) ? EISDIR : EINVAL;
+      }
+      return MetadataState::Unusable;
+    }
+    return MetadataState::Regular;
+  }
+
+  if (!S_ISREG(lstat_buf.st_mode)) {
+    if (err_out != nullptr) {
+      *err_out = S_ISDIR(lstat_buf.st_mode) ? EISDIR : EINVAL;
+    }
+    return MetadataState::Unusable;
+  }
+
+  return MetadataState::Regular;
 }
 
 int
@@ -101,8 +139,14 @@ parse_legacy_info(char const *info_path, HttpBodySet &body_set)
 
     ++lineno;
     int bytes = ink_file_fd_readline(fd, sizeof(buffer), buffer);
-    if (bytes <= 0) {
+    if (bytes == 0) {
       break;
+    }
+    if (bytes < 0) {
+      int const err = bytes == -1 ? errno : -bytes;
+      Warning("Failed to read %s (%s).  Not loading body_factory templates", info_path, strerror(err));
+      close(fd);
+      return -1;
     }
 
     // Chop anything on and after first '#' sign.
@@ -942,21 +986,6 @@ HttpBodyFactory::load_body_set_from_directory(char *set_name, char *tmpl_dir, bo
     return nullptr;
   }
 
-  /////////////////////////////////////////////////////
-  // ensure a body_factory metadata file exists      //
-  /////////////////////////////////////////////////////
-
-  bool const has_yaml = has_regular_file(tmpl_dir, ts::filename::BODY_FACTORY, path, sizeof(path));
-  bool const has_legacy =
-    has_regular_file(tmpl_dir, ts::filename::BODY_FACTORY_INFO, has_yaml ? nullptr : path, has_yaml ? 0 : sizeof(path));
-  if (!has_yaml && !has_legacy) {
-    Warning("Missing %s or %s in %s.  Not loading body_factory templates", ts::filename::BODY_FACTORY,
-            ts::filename::BODY_FACTORY_INFO, tmpl_dir);
-    closedir(dir);
-    return nullptr;
-  }
-  Dbg(dbg_ctl_body_factory, "    found '%s'", path);
-
   /////////////////////////////////////////////////////////////////
   // create body set, and loop over template files, loading them //
   /////////////////////////////////////////////////////////////////
@@ -1045,12 +1074,27 @@ HttpBodySet::init(char *set, char *dir, bool *used_legacy)
     *used_legacy = false;
   }
 
-  char       yaml_path[MAXPATHLEN + 1];
-  char       legacy_path[MAXPATHLEN + 1];
-  bool const has_yaml   = has_regular_file(dir, ts::filename::BODY_FACTORY, yaml_path, sizeof(yaml_path));
-  bool const has_legacy = has_regular_file(dir, ts::filename::BODY_FACTORY_INFO, legacy_path, sizeof(legacy_path));
+  char                yaml_path[MAXPATHLEN + 1];
+  char                legacy_path[MAXPATHLEN + 1];
+  int                 yaml_err   = 0;
+  int                 legacy_err = 0;
+  MetadataState const yaml_state = probe_metadata_file(dir, ts::filename::BODY_FACTORY, yaml_path, sizeof(yaml_path), &yaml_err);
+  MetadataState const legacy_state =
+    probe_metadata_file(dir, ts::filename::BODY_FACTORY_INFO, legacy_path, sizeof(legacy_path), &legacy_err);
 
-  if (has_yaml) {
+  if (yaml_state == MetadataState::Missing && legacy_state == MetadataState::Missing) {
+    Warning("Missing %s or %s in %s.  Not loading body_factory templates", ts::filename::BODY_FACTORY,
+            ts::filename::BODY_FACTORY_INFO, dir);
+    return -1;
+  }
+
+  if (yaml_state == MetadataState::Unusable) {
+    Warning("Unable to use %s (%s).  Not loading body_factory templates", yaml_path, strerror(yaml_err));
+    return -1;
+  }
+
+  if (yaml_state == MetadataState::Regular) {
+    Dbg(dbg_ctl_body_factory, "    found '%s'", yaml_path);
     config::BodyFactoryParser parser;
     auto                      result    = parser.parse(yaml_path);
     bool const                has_error = result.errata.has_severity() && result.errata.severity() >= ERRATA_WARN;
@@ -1060,7 +1104,7 @@ HttpBodySet::init(char *set, char *dir, bool *used_legacy)
     if (has_error) {
       return -1;
     }
-    if (has_legacy) {
+    if (legacy_state != MetadataState::Missing) {
       Note("Ignoring deprecated %s because %s is present", legacy_path, yaml_path);
     }
     if (result.value.content_language.has_value()) {
@@ -1072,15 +1116,18 @@ HttpBodySet::init(char *set, char *dir, bool *used_legacy)
     if (result.value.content_type.has_value()) {
       this->content_type = ats_strdup(result.value.content_type->c_str());
     }
-  } else if (has_legacy) {
+  } else {
+    if (legacy_state == MetadataState::Unusable) {
+      Warning("Unable to use %s (%s).  Not loading body_factory templates", legacy_path, strerror(legacy_err));
+      return -1;
+    }
+    Dbg(dbg_ctl_body_factory, "    found '%s'", legacy_path);
     if (parse_legacy_info(legacy_path, *this) < 0) {
       return -1;
     }
     if (used_legacy != nullptr) {
       *used_legacy = true;
     }
-  } else {
-    return -1;
   }
 
   this->set_name = ats_strdup(set);

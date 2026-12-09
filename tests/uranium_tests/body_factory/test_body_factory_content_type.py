@@ -132,6 +132,11 @@ def test_body_factory_yaml_fallback_and_diagnostics(ats_factory: ATSFactory, ser
     ats.write_body_factory_file("bad/.body_factory_info", "Content-Language: bad\nContent-Type: text/legacy-bad\n")
     ats.write_body_factory_file("bad/default", "Broken error\n")
 
+    # Unusable YAML path (directory): warn with filename and skip without falling back to .body_factory_info.
+    ats.write_body_factory_file("ymldir/body_factory.yaml/placeholder", "")
+    ats.write_body_factory_file("ymldir/.body_factory_info", "Content-Language: ymldir\nContent-Type: text/legacy-ymldir\n")
+    ats.write_body_factory_file("ymldir/default", "Directory YAML error\n")
+
     ats.start()
 
     assert re.search(
@@ -151,11 +156,12 @@ def test_body_factory_yaml_fallback_and_diagnostics(ats_factory: ATSFactory, ser
         fetch_unmapped_headers(ats, _curl=curl, accept_language="de"),
     )
 
-    bad_headers = fetch_unmapped_headers(ats, _curl=curl, accept_language="bad")
-    assert re.search(r"(?im)^Content-Type:\s*text/html\s*;\s*charset=utf-8\s*$", bad_headers)
-    assert "text/legacy-bad" not in bad_headers
+    for skipped in ("bad", "ymldir"):
+        skipped_headers = fetch_unmapped_headers(ats, _curl=curl, accept_language=skipped)
+        assert re.search(r"(?im)^Content-Type:\s*text/html\s*;\s*charset=utf-8\s*$", skipped_headers)
+        assert f"text/legacy-{skipped}" not in skipped_headers
 
-    diags = wait_for_file_lines(ats.diags_log, r"body_factory", 4)
+    diags = wait_for_file_lines(ats.diags_log, r"body_factory", 5)
     deprecation_matches = re.findall(
         r"^.*WARNING:.*Body factory set\(s\) \(([^)]+)\) use deprecated \.body_factory_info.*$",
         diags,
@@ -167,3 +173,4 @@ def test_body_factory_yaml_fallback_and_diagnostics(ats_factory: ATSFactory, ser
     assert re.search(r"NOTE:.*Ignoring deprecated .*fr/\.body_factory_info.*fr/body_factory\.yaml", diags), diags
     assert re.search(r"WARNING:.*content_langauge.*de/body_factory\.yaml", diags), diags
     assert re.search(r"WARNING:.*bad/body_factory\.yaml", diags), diags
+    assert re.search(r"WARNING:.*ymldir/body_factory\.yaml", diags), diags

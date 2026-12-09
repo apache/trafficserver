@@ -44,6 +44,17 @@ parse_file_content(std::string const &content, std::string const &filename = "bo
   return parser.parse(tf.path());
 }
 
+std::string
+collect_errata(swoc::Errata const &errata)
+{
+  std::string text;
+  for (auto const &note : errata) {
+    text += note.text();
+    text += '\n';
+  }
+  return text;
+}
+
 } // namespace
 
 TEST_CASE("BodyFactoryParser parses full YAML mapping", "[body_factory][parser][yaml]")
@@ -129,11 +140,7 @@ TEST_CASE("BodyFactoryParser warns on unknown and wrong-case keys", "[body_facto
   CHECK(result.value.content_charset.value() == "utf-8");
   REQUIRE_FALSE(result.errata.empty());
 
-  std::string text;
-  for (auto const &note : result.errata) {
-    text += note.text();
-    text += '\n';
-  }
+  std::string const text = collect_errata(result.errata);
   CHECK(text.find("Content-Language") != std::string::npos);
   CHECK(text.find("content_langauge") != std::string::npos);
   CHECK(text.find("warn_bf.yaml") != std::string::npos);
@@ -141,28 +148,131 @@ TEST_CASE("BodyFactoryParser warns on unknown and wrong-case keys", "[body_facto
 
 TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[body_factory][parser][error]")
 {
-  SECTION("Missing body_factory key in non-empty file")
+  SECTION("Missing body_factory key preserves unknown top-level typo diagnostic")
   {
-    auto result = parse_file_content("content_language: en\n", "missing_top.yaml");
+    auto result = parse_file_content("body_factroy:\n  content_language: en\n", "missing_top.yaml");
     CHECK_FALSE(result.ok());
-    REQUIRE_FALSE(result.errata.empty());
-    CHECK(std::string(result.errata.front().text()).find("missing_top.yaml") != std::string::npos);
+    std::string const text = collect_errata(result.errata);
+    CHECK(text.find("missing_top.yaml") != std::string::npos);
+    CHECK(text.find("body_factroy") != std::string::npos);
+  }
+
+  SECTION("Explicit root null or tilde is rejected")
+  {
+    for (char const *doc : {"null\n", "~\n", "---\n"}) {
+      auto result = parse_file_content(doc, "root_null.yaml");
+      CHECK_FALSE(result.ok());
+      CHECK(collect_errata(result.errata).find("root_null.yaml") != std::string::npos);
+    }
+  }
+
+  SECTION("Single document end marker is accepted, multiple documents are rejected")
+  {
+    auto ok_result = parse_file_content("body_factory:\n  content_type: text/plain; charset=utf-8\n...\n", "doc_end.yaml");
+    REQUIRE(ok_result.ok());
+    REQUIRE(ok_result.value.content_type.has_value());
+    CHECK(ok_result.value.content_type.value() == "text/plain; charset=utf-8");
+
+    auto second_valid =
+      parse_file_content("body_factory:\n  content_language: en\n---\nbody_factory:\n  content_language: fr\n", "multi_doc.yaml");
+    CHECK_FALSE(second_valid.ok());
+    CHECK(collect_errata(second_valid.errata).find("multi_doc.yaml") != std::string::npos);
+
+    auto second_bad = parse_file_content("body_factory:\n  content_language: en\n---\n[unclosed", "multi_bad.yaml");
+    CHECK_FALSE(second_bad.ok());
+    CHECK(collect_errata(second_bad.errata).find("multi_bad.yaml") != std::string::npos);
+  }
+
+  SECTION("Multiline scalars and control or NUL characters in header fields are rejected")
+  {
+    auto block_trailing_nl = parse_file_content("body_factory:\n  content_type: |\n    text/plain\n", "block_nl.yaml");
+    CHECK_FALSE(block_trailing_nl.ok());
+    {
+      std::string const text = collect_errata(block_trailing_nl.errata);
+      CHECK(text.find("content_type") != std::string::npos);
+      CHECK(text.find("block_nl.yaml") != std::string::npos);
+    }
+
+    auto multiline_inner =
+      parse_file_content("body_factory:\n  content_type: |-\n    text/plain\n    charset=utf-8\n", "multi.yaml");
+    CHECK_FALSE(multiline_inner.ok());
+    {
+      std::string const text = collect_errata(multiline_inner.errata);
+      CHECK(text.find("content_type") != std::string::npos);
+      CHECK(text.find("multi.yaml") != std::string::npos);
+    }
+
+    auto embedded_ctl = parse_file_content("body_factory:\n  content_language: \"en\\r\"\n", "ctl_cr.yaml");
+    CHECK_FALSE(embedded_ctl.ok());
+    {
+      std::string const text = collect_errata(embedded_ctl.errata);
+      CHECK(text.find("content_language") != std::string::npos);
+      CHECK(text.find("ctl_cr.yaml") != std::string::npos);
+    }
+
+    auto embedded_bell = parse_file_content("body_factory:\n  content_charset: \"utf\\x07-8\"\n", "ctl_bel.yaml");
+    CHECK_FALSE(embedded_bell.ok());
+    {
+      std::string const text = collect_errata(embedded_bell.errata);
+      CHECK(text.find("content_charset") != std::string::npos);
+      CHECK(text.find("ctl_bel.yaml") != std::string::npos);
+    }
+
+    BodyFactoryParser parser;
+    std::string const nul_yaml("body_factory:\n  content_language: \"en\0fr\"\n", 41);
+    auto              embedded_nul = parser.parse_yaml(nul_yaml, "ctl_nul.yaml");
+    CHECK_FALSE(embedded_nul.ok());
+    {
+      std::string const text = collect_errata(embedded_nul.errata);
+      CHECK(text.find("content_language") != std::string::npos);
+      CHECK(text.find("ctl_nul.yaml") != std::string::npos);
+    }
+
+    auto quoted_nul = parse_file_content("body_factory:\n  content_type: \"text/plain\\0extra\"\n", "yaml_nul.yaml");
+    CHECK_FALSE(quoted_nul.ok());
+    {
+      std::string const text = collect_errata(quoted_nul.errata);
+      CHECK(text.find("content_type") != std::string::npos);
+      CHECK(text.find("yaml_nul.yaml") != std::string::npos);
+    }
+
+    auto spaces_only = parse_file_content("body_factory:\n  content_type: \"   \"\n", "spaces.yaml");
+    CHECK_FALSE(spaces_only.ok());
+    CHECK(collect_errata(spaces_only.errata).find("spaces.yaml") != std::string::npos);
+  }
+
+  SECTION("Duplicate recognized keys are rejected")
+  {
+    auto dup_top =
+      parse_file_content("body_factory:\n  content_language: en\nbody_factory:\n  content_language: fr\n", "dup_top.yaml");
+    CHECK_FALSE(dup_top.ok());
+    {
+      std::string const text = collect_errata(dup_top.errata);
+      CHECK(text.find("body_factory") != std::string::npos);
+      CHECK(text.find("dup_top.yaml") != std::string::npos);
+    }
+
+    auto dup_field = parse_file_content("body_factory:\n  content_type:\n  content_type: text/plain\n", "dup_field.yaml");
+    CHECK_FALSE(dup_field.ok());
+    {
+      std::string const text = collect_errata(dup_field.errata);
+      CHECK(text.find("content_type") != std::string::npos);
+      CHECK(text.find("dup_field.yaml") != std::string::npos);
+    }
   }
 
   SECTION("Non-map body_factory value")
   {
     auto result = parse_file_content("body_factory:\n  - en\n", "not_map.yaml");
     CHECK_FALSE(result.ok());
-    REQUIRE_FALSE(result.errata.empty());
-    CHECK(std::string(result.errata.front().text()).find("not_map.yaml") != std::string::npos);
+    CHECK(collect_errata(result.errata).find("not_map.yaml") != std::string::npos);
   }
 
   SECTION("Non-scalar field value")
   {
     auto result = parse_file_content("body_factory:\n  content_language:\n    - en\n    - fr\n", "non_scalar.yaml");
     CHECK_FALSE(result.ok());
-    REQUIRE_FALSE(result.errata.empty());
-    std::string const err_text{result.errata.front().text()};
+    std::string const err_text = collect_errata(result.errata);
     CHECK(err_text.find("non_scalar.yaml") != std::string::npos);
     CHECK(err_text.find("content_language") != std::string::npos);
   }
@@ -171,8 +281,7 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
   {
     auto result = parse_file_content("body_factory: [unclosed", "bad_syntax.yaml");
     CHECK_FALSE(result.ok());
-    REQUIRE_FALSE(result.errata.empty());
-    CHECK(std::string(result.errata.front().text()).find("bad_syntax.yaml") != std::string::npos);
+    CHECK(collect_errata(result.errata).find("bad_syntax.yaml") != std::string::npos);
   }
 
   SECTION("Missing file")
