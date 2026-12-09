@@ -68,7 +68,7 @@ urtest:
     log_validation:
       traffic_out:
         contains:
-          - expression: 'late write lock: the saved write URL replaces'
+          - expression: 'the saved write URL replaces'
             description: 'The third answer issued its late write lock under the saved URL'
           - expression: 'the key is being stored, so the uncacheable memo forgot it'
             description: 'Storing the third answer forgot /memo/a, the key its miss looked up'

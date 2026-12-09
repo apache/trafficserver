@@ -79,7 +79,7 @@ urtest:
             description: 'The Lua script rewrote the deferred miss once its response arrived'
           - expression: '\[0\] writing to cache with URL http://127\.0\.0\.1:[0-9]+/memo/o-rw'
             description: 'The first request, a miss that did not defer, took its transform second lock under the rewritten URL'
-          - expression: 'late write lock: the saved write URL replaces'
+          - expression: 'the saved write URL replaces'
             description: 'The sixth answer issued its late write lock under the saved URL'
           - expression: '\[5\] writing to cache with URL http://127\.0\.0\.1:[0-9]+/memo/t-rw'
             description: 'The sixth request, a deferred miss, took its transform second lock under the rewritten URL'

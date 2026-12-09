@@ -67,7 +67,7 @@ urtest:
     log_validation:
       traffic_out:
         contains:
-          - expression: 'late write lock: the saved write URL replaces'
+          - expression: 'the saved write URL replaces'
             description: 'The third answer issued its late write lock'
           - expression: 'origin DNS hook rewrote the request path to /memo/d-rw'
             description: 'The Lua script rewrote the third request at the origin DNS hook'

@@ -67,7 +67,7 @@ urtest:
     log_validation:
       traffic_out:
         contains:
-          - expression: 'late write lock: the saved write URL replaces'
+          - expression: 'the saved write URL replaces'
             description: 'The third answer issued its late write lock'
           - expression: 'cache.ignore_query is now 1'
             description: 'The Lua script turned on ignore_query for the third request'

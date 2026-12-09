@@ -723,12 +723,13 @@ public:
     /// or, after a lost late lock, the one the next such leg would have. Saved there, where that
     /// lock would have been issued, as the request goes to the origin and so after any origin DNS
     /// hook but before a held-back cache lookup complete hook (see
-    /// save_uncacheable_memo_write_key()). It is kept across a followed redirect, so a deferred
-    /// redirect leg writes where that lock would have, as it would reusing it. A lost late lock
-    /// drops it, since there is then no lock for a later leg to reuse, and the next leg that defers
-    /// saves its own. Valid exactly when uncacheable_memo_write_hash is set: only
-    /// save_uncacheable_memo_write_key(), handle_deferred_cache_write_complete() and destroy()
-    /// write either. Only the lock taken under uncacheable_memo_late_lock uses it.
+    /// save_uncacheable_memo_write_key()). It is kept across a followed redirect, so a redirect leg
+    /// that defers, or that takes a lock of its own, writes where that lock would have, as it would
+    /// reusing it. A lost lock taken under it drops it, since there is then no lock for a later leg
+    /// to reuse, and the next leg that defers saves its own. Valid exactly when
+    /// uncacheable_memo_write_hash is set: only save_uncacheable_memo_write_key(),
+    /// handle_deferred_cache_write_complete(), handle_cache_write_lock() and destroy() write
+    /// either. Only a lock taken under uncacheable_memo_saved_key_lock uses it.
     URL uncacheable_memo_write_url;
 
     /// The cache key hash of uncacheable_memo_write_url, computed when it is saved. The hash also
@@ -737,14 +738,15 @@ public:
     /// then. Saved with uncacheable_memo_write_url.
     std::optional<CryptoHash> uncacheable_memo_write_hash;
 
-    /// Set when this leg's deferred miss issues its late write lock, and cleared by
+    /// Set when this leg's deferred miss issues its late write lock, or when a redirect leg that
+    /// did not defer issues its lock while an earlier leg's saved key is kept, and cleared by
     /// HttpSM::do_cache_prepare_action() as it opens that lock, so that only that lock uses
     /// uncacheable_memo_write_url and uncacheable_memo_write_hash. A transform that caches only its
     /// transformed copy writes it under that lock. One asked to cache the untransformed copy too
     /// opens a second lock, for the transformed copy, once its response headers are ready, and takes
     /// it under the URL and key as they are then, as it does in a leg that did not defer. That lock
     /// stores nothing: the transformed copy is written only when the untransformed one is not.
-    bool uncacheable_memo_late_lock = false;
+    bool uncacheable_memo_saved_key_lock = false;
 
     /// True if the response is cacheable because of negative caching configuration.
     ///

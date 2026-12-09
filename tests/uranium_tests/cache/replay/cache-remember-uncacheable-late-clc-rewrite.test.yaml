@@ -87,7 +87,7 @@ urtest:
             description: 'The tenth request, only-if-cached on a remembered URL, deferred its write lock'
           - expression: 'saved the late write URL http://127\.0\.0\.1:[0-9]+/memo/c\s'
             description: 'The deferred miss saved its late write URL before the hook rewrote it'
-          - expression: 'late write lock: the saved write URL replaces http://127\.0\.0\.1:[0-9]+/memo/c-rw'
+          - expression: 'the saved write URL replaces http://127\.0\.0\.1:[0-9]+/memo/c-rw'
             description: 'The sixth answer took its late write lock under the saved URL, not the rewritten one'
         excludes:
           - expression: 'saved the late write URL .*/memo/c-rw'
