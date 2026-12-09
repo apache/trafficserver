@@ -1275,20 +1275,7 @@ Lunlocked: {
   goto Lsuccess;
 }
 Lremove:
-  // A bad entry found after the lock was released. Fail the read first, so the miss does not wait for the stripe lock,
-  // then remove the entry, as the DOC_MAGIC check above does: the client will fetch and store a new copy, and the bad
-  // entry, earlier in the bucket chain, would hide it. Until the removal lands, another reader that finds the entry may
-  // fail here too and start its own removal; whichever runs second finds the entry gone. key and dir still name the bad
-  // entry, since key changes only once an alternate is chosen.
-  ink_assert(!f.lookup);
-  ts::Metrics::Counter::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
-  ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
-  _action.call_back(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<void *>(-err));
-  SET_HANDLER(&CacheVC::openReadHeadRemove);
-  openReadHeadRemove(EVENT_IMMEDIATE, nullptr);
-  // The client has had its answer, so this read is done even if the removal has to wait for the lock: a caller that
-  // runs this synchronously, as Cache::open_read does on a RAM cache hit, must not hand the client an Action for it.
-  return EVENT_DONE;
+  return fail_and_remove_head(err);
 Ldone:
   if (!f.lookup) {
     ts::Metrics::Counter::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
@@ -1320,8 +1307,60 @@ Learliest:
 }
 
 /*
-   Remove the directory entry openReadStartHead found bad after it released
-   the stripe lock, retrying until the lock is free. openReadStartHead has
+   Fail the read for a bad entry openReadStartHead found after it released the
+   stripe lock, and remove the entry, as its DOC_MAGIC check does: the client
+   will fetch and store a new copy, which the bad entry, earlier in the bucket
+   chain, would hide. If the stripe is free the entry goes before the client
+   is called back, so the client's write of the new copy cannot find it. If
+   the stripe is busy the read fails first, so the miss does not wait for the
+   lock, and openReadHeadRemove removes the entry after. Until then another
+   reader that finds the entry may fail here too and start its own removal;
+   whichever runs second finds the entry gone. key and dir still name the bad
+   entry, since key changes only once an alternate is chosen.
+
+   Returns EVENT_DONE when the stripe is busy: the client has had its answer,
+   so a caller that runs this synchronously, as Cache::open_read does on a RAM
+   cache hit, must not hand the client an Action for this read.
+*/
+int
+CacheVC::fail_and_remove_head(intptr_t err)
+{
+  ink_assert(!f.lookup);
+  bool removed = false;
+  {
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
+    if (lock.is_locked()) {
+      remove_head_entry();
+      removed = true;
+    }
+  }
+  ts::Metrics::Counter::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
+  ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
+  _action.call_back(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<void *>(-err));
+  if (removed) {
+    return free_CacheVC(this);
+  }
+  SET_HANDLER(&CacheVC::openReadHeadRemove);
+  openReadHeadRemove(EVENT_IMMEDIATE, nullptr);
+  return EVENT_DONE;
+}
+
+/*
+   Remove the directory entry openReadStartHead found bad. The caller holds
+   the stripe lock. The entry is removed only if it is still where the read
+   found it, so an entry evacuation moved, or a newer copy, stays.
+*/
+void
+CacheVC::remove_head_entry()
+{
+  if (!stripe->directory.remove(&key, stripe, &dir)) {
+    Dbg(dbg_ctl_cache_read, "remove_head_entry: the entry for cachekey %X had already moved or gone", key.slice32(0));
+  }
+}
+
+/*
+   Remove the bad entry openReadStartHead could not remove because the
+   stripe was busy, retrying until the lock is free. openReadStartHead has
    already failed the read, so this calls nobody back, and the client may be
    gone: it touches only the stripe and this VC.
 */
@@ -1334,9 +1373,7 @@ CacheVC::openReadHeadRemove(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED 
     if (!lock.is_locked()) {
       VC_SCHED_LOCK_RETRY();
     }
-    if (!stripe->directory.remove(&key, stripe, &dir)) {
-      Dbg(dbg_ctl_cache_read, "openReadHeadRemove: the entry for cachekey %X had already moved or gone", key.slice32(0));
-    }
+    remove_head_entry();
   }
   return free_CacheVC(this);
 }

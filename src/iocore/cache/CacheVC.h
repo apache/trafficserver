@@ -156,6 +156,10 @@ struct CacheVC : public CacheVConnection {
   int openReadDirDelete(int event, Event *e);
   int openReadHeadRemove(int event, Event *e);
 
+  // Helpers for a bad entry openReadStartHead finds once the stripe lock is released.
+  int  fail_and_remove_head(intptr_t err);
+  void remove_head_entry();
+
   int openWriteCloseDir(int event, Event *e);
   int openWriteCloseHeadDone(int event, Event *e);
   int openWriteCloseHead(int event, Event *e);

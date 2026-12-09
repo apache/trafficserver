@@ -605,7 +605,7 @@ OpenReadStartHeadTest::add_cases()
 
   // 2. The header block holds no alternate. The read fails and the entry goes, so a fresh copy can be stored and found.
   // The stripe is free, so the entry is gone before the client is called back, and the client's own write of a fresh
-  // copy cannot find it. Case 3c covers a busy stripe, where the client is called back first.
+  // copy cannot find it. Case 3d covers a busy stripe, where the client is called back first.
   {
     auto key     = std::make_shared<CacheKey>();
     auto reader  = std::make_shared<Reader *>();
@@ -631,11 +631,10 @@ OpenReadStartHeadTest::add_cases()
     });
   }
 
-  // 3. The stripe is busy when the bad entry is to be removed. openReadStartHead has already failed the read and calls
-  // openReadHeadRemove directly, so a test cannot make that try-lock fail from outside; the case starts at the handler,
-  // in the state Lremove leaves. The handler retries until the lock is free, removes the entry and frees the VC, and
-  // calls nobody back. With moved set the entry is moved, as evacuation would, while the removal waits, and the moved
-  // entry must survive.
+  // 3. The stripe is busy when the bad entry is to be removed. fail_and_remove_head has failed the read and left the
+  // removal to openReadHeadRemove, and these cases start at that handler. It retries until the lock is free, removes
+  // the entry and frees the VC, and calls nobody back. With moved set the entry is moved, as evacuation would, while
+  // the removal waits, and the moved entry must survive.
   for (bool moved : {false, true}) {
     auto key        = std::make_shared<CacheKey>();
     auto reader     = std::make_shared<Reader *>();
@@ -687,10 +686,10 @@ OpenReadStartHeadTest::add_cases()
     });
   }
 
-  // 3c. As 3a, but reached through openReadStartHead: another thread takes the stripe while the client is called back,
-  // so the removal Lremove starts finds it busy and must retry. The client has had its answer, so openReadStartHead
-  // must return EVENT_DONE. Cache::open_read, which runs it synchronously on a RAM cache hit, would otherwise hand the
-  // client an Action for a read that has already called it back, and the VC behind that Action is freed by the retry.
+  // 3c. Another thread takes the stripe while the client is called back. The stripe was free at the removal, so the
+  // entry is already gone and nothing waits on the lock: openReadStartHead returns EVENT_DONE, with the VC freed.
+  // Cache::open_read runs it synchronously on a RAM cache hit, and anything else would hand the client an Action for a
+  // read that has already called it back. Case 3d covers a stripe already busy when the removal is tried.
   {
     auto key     = std::make_shared<CacheKey>();
     auto reader  = std::make_shared<Reader *>();
@@ -698,11 +697,12 @@ OpenReadStartHeadTest::add_cases()
     auto holder  = std::make_shared<std::unique_ptr<StripeLockHolder>>();
     auto failure = std::make_shared<int64_t>();
     auto gauges  = std::make_shared<Gauges>();
-    begin("3c bad vector, removal finds the lock busy");
+    begin("3c bad vector, stripe taken during the callback");
     then([=, this] {
       rand_CacheKey(key.get());
       *entry                   = insert_entry(_stripe, *key, next_block());
       *reader                  = new_reader(_stripe);
+      (*reader)->watch         = key.get();
       *failure                 = read_failures();
       *gauges                  = read_gauges(_stripe);
       (*reader)->on_call       = [=, this] { *holder = std::make_unique<StripeLockHolder>(_stripe->mutex.get()); };
@@ -714,18 +714,54 @@ OpenReadStartHeadTest::add_cases()
       EXPECT((*reader)->calls == 1);
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
       EXPECT((*reader)->result == -ECACHE_BAD_META_DATA);
+      EXPECT((*reader)->watch_offset == 0);
       EXPECT(read_failures() == *failure + 1);
       EXPECT(ret == EVENT_DONE);
-      EXPECT(ts::Metrics::Counter::load(cache_rsb.stripe_lock_contention) == contention + 1);
+      EXPECT(ts::Metrics::Counter::load(cache_rsb.stripe_lock_contention) == contention);
+      EXPECT(read_gauges(_stripe) == *gauges);
+      (*holder)->release();
+      EXPECT(probe_offset(_stripe, *key) == 0);
+      holder->reset();
+    });
+  }
 
-      // The retry cannot run until this returns to the event loop, so the entry is still there.
+  // 3d. As 3c, but the stripe is busy when fail_and_remove_head tries it, which nothing in openReadStartHead between its
+  // unlock and the try-lock can arrange, so the test calls it directly. The read fails at once rather than wait for the
+  // lock, returns EVENT_DONE for the reason 3c gives, and leaves the removal to openReadHeadRemove's retry.
+  {
+    auto key     = std::make_shared<CacheKey>();
+    auto reader  = std::make_shared<Reader *>();
+    auto entry   = std::make_shared<Entry>();
+    auto holder  = std::make_shared<std::unique_ptr<StripeLockHolder>>();
+    auto failure = std::make_shared<int64_t>();
+    auto gauges  = std::make_shared<Gauges>();
+    begin("3d bad vector, removal finds the lock busy");
+    then([=, this] {
+      rand_CacheKey(key.get());
+      *entry   = insert_entry(_stripe, *key, next_block());
+      *reader  = new_reader(_stripe);
+      *failure = read_failures();
+      *gauges  = read_gauges(_stripe);
+      *holder  = std::make_unique<StripeLockHolder>(_stripe->mutex.get());
+      REQUIRE((*holder)->held());
+
+      CacheVC      *vc         = new_read_vc(*reader, *key, *entry, make_zero_vector_doc(*key));
+      int64_t const contention = ts::Metrics::Counter::load(cache_rsb.stripe_lock_contention);
+      int const     ret        = vc->fail_and_remove_head(ECACHE_BAD_META_DATA);
+
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
+      EXPECT((*reader)->result == -ECACHE_BAD_META_DATA);
+      EXPECT(read_failures() == *failure + 1);
+      EXPECT(ret == EVENT_DONE);
+      // openReadHeadRemove's try-lock failed and scheduled the retry.
+      EXPECT(ts::Metrics::Counter::load(cache_rsb.stripe_lock_contention) == contention + 1);
       (*holder)->release();
       EXPECT(probe_offset(_stripe, *key) == dir_offset(&entry->dir));
     });
     wait_for([=, this] { return read_gauges(_stripe) == *gauges; }, "the retried removal to free the VC");
     then([=, this] {
       EXPECT((*reader)->calls == 1);
-      EXPECT(read_failures() == *failure + 1);
       EXPECT(probe_offset(_stripe, *key) == 0);
       holder->reset();
     });
