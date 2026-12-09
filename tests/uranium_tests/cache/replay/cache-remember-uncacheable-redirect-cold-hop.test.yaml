@@ -16,7 +16,9 @@
 
 # /c/start answers 302 to /c/mid, which answers 302 to /c/target. The first
 # two requests get no-store from the target, which remembers /c/target and
-# /c/start; a 302 is not an answer, so /c/mid is never noted. The third
+# /c/start; /c/mid only ever answers with a followed 302, which is not an
+# answer, so it is never noted, while /c/start is noted under the first leg's
+# key. The third
 # request for /c/start skips the write lock on its first leg. Its second leg,
 # for /c/mid, has no memo entry, so it takes a lock of its own, and the third
 # leg reuses that lock and gets a cacheable answer. With the lock the first
@@ -70,7 +72,8 @@ urtest:
     # Only the third request's first leg saves a late write key, the start
     # URL's, and its second leg takes its lock under it.
     file_checks:
-      - path: "{LOG_DIR}/traffic.out"
+      - &saved_once
+        path: "{LOG_DIR}/traffic.out"
         contains: 'saved the late write URL \S+/c/start(\s|$)'
         matches:
           - expression: 'saved the late write URL \S+/c/start(\s|$)'
@@ -82,7 +85,13 @@ urtest:
           - expression: 'redirect leg locks under the saved write URL \S+/c/start(\s|$)'
             min: 1
             max: 1
+          - expression: 'the saved write URL replaces \S+/c/mid(\s|$)'
+            min: 1
+            max: 1
           - expression: 'writing to cache with URL \S+/c/mid(\s|$)'
+            min: 0
+            max: 0
+          - expression: "kept the late write URL"
             min: 0
             max: 0
 
@@ -97,6 +106,30 @@ urtest:
       ats:
         records_config:
           proxy.config.http.redirect_use_orig_cache_key: 1
+    # The first leg runs its held cache lookup complete hook just after its key
+    # is saved and passes the save again after it; the second leg, which did
+    # not defer, runs it once its lock is won. A variant's file_checks list
+    # replaces the base list.
+    - name: read-retry
+      ats:
+        records_config:
+          proxy.config.http.cache.open_write_fail_action: 5
+        file_checks:
+          - *saved_once
+          - path: "{LOG_DIR}/traffic.out"
+            matches:
+              - expression: "Firing deferred CACHE_LOOKUP_COMPLETE with MISS for a deferred cache write"
+                min: 1
+                max: 1
+              - expression: 'kept the late write URL \S+/c/start saved by an earlier pass'
+                min: 1
+                max: 1
+              - expression: 'redirect leg locks under the saved write URL \S+/c/start(\s|$)'
+                min: 1
+                max: 1
+              - expression: 'writing to cache with URL \S+/c/mid(\s|$)'
+                min: 0
+                max: 0
 
 sessions:
 - transactions:
@@ -160,8 +193,8 @@ sessions:
       headers:
         fields:
         - [X-Response, {value: target-r3, as: equal}]
-  # The delay gives the third request's cache write time to close. Must not
-  # reach the origin: the first leg hits.
+  # The delay gives the third request's cache write time to close. This
+  # request must not reach the origin: its first leg hits.
   - client-request:
       delay: 500ms
       method: GET

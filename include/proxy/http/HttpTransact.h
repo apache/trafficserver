@@ -718,24 +718,25 @@ public:
     /// Only a redirect leg reads it.
     std::optional<CryptoHash> uncacheable_memo_first_leg_key;
 
-    /// The URL a deferred miss takes its late write lock under: the one the first leg whose
-    /// deferred miss reached how_to_open_connection() would have locked under had it not deferred,
-    /// or, after a lost late lock, the one the next such leg would have. Saved there, where that
-    /// lock would have been issued, as the request goes to the origin and so after any origin DNS
-    /// hook but before a held-back cache lookup complete hook (see
+    /// The URL a lock under the saved key is taken under: a deferred miss's late write lock, or the
+    /// lock of a redirect leg that does not defer while it is kept. It is the URL the first leg
+    /// whose deferred miss reached how_to_open_connection() would have locked under had it not
+    /// deferred, or, after a lost lock under it, the one the next such leg would have. Saved there,
+    /// where that lock would have been issued, as the request goes to the origin and so after any
+    /// origin DNS hook but before a held-back cache lookup complete hook (see
     /// save_uncacheable_memo_write_key()). It is kept across a followed redirect, so a redirect leg
     /// that defers, or that takes a lock of its own, writes where that lock would have, as it would
     /// reusing it. A lost lock taken under it drops it, since there is then no lock for a later leg
     /// to reuse, and the next leg that defers saves its own. Valid exactly when
     /// uncacheable_memo_write_hash is set: only save_uncacheable_memo_write_key(),
     /// handle_deferred_cache_write_complete(), handle_cache_write_lock() and destroy() write
-    /// either. Only a lock taken under uncacheable_memo_saved_key_lock uses it.
+    /// either. Only the lock opened while uncacheable_memo_saved_key_lock is set uses it.
     URL uncacheable_memo_write_url;
 
     /// The cache key hash of uncacheable_memo_write_url, computed when it is saved. The hash also
     /// depends on the transaction's ignore_query and generation settings, which a plugin may change
-    /// before the response arrives, so a late write lock uses this hash rather than one computed
-    /// then. Saved with uncacheable_memo_write_url.
+    /// before the response arrives, so a lock under the saved key uses this hash rather than one
+    /// computed then. Saved with uncacheable_memo_write_url.
     std::optional<CryptoHash> uncacheable_memo_write_hash;
 
     /// Set when this leg's deferred miss issues its late write lock, or when a redirect leg that

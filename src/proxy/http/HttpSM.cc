@@ -2874,9 +2874,9 @@ HttpSM::state_cache_open_read(int event, void *data)
     // without a retry; and from how_to_open_connection for a miss that defers its
     // write lock, just after save_uncacheable_memo_write_key() saves the key that
     // lock will use. On a followed redirect that call keeps the key an earlier leg
-    // saved, unless a late lock taken under it was lost and dropped it. A miss
-    // that waits for its write lock, or defers it, and ends before the origin, as
-    // an only-if-cached request does, never fires it. Neither does a miss on a
+    // saved, unless a lock taken under it was lost, which drops it. A miss that
+    // waits for its write lock, or defers it, and ends before the origin, as an
+    // only-if-cached request does, never fires it. Neither does a miss on a
     // followed redirect leg that reuses the write lock an earlier leg won: it will
     // write to the cache, so HandleCacheOpenReadMiss holds the hook for a lock
     // attempt, but it issues no lock and defers none, so no later site runs it,
@@ -5659,10 +5659,10 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
   }
   // A deferred miss takes the lock only once the response arrives, after a plugin may have
   // rewritten the request URL in place, so it writes under the URL saved where the lock would have
-  // been issued. A redirect leg that did not defer, after a leg that did, writes there too, where
-  // the lock that leg would have held and every later leg reused would have written. Only those
-  // locks do: the flag is cleared here, so a transform's second lock, for the transformed copy,
-  // takes the URL and key as they are then, as it does when the miss did not defer.
+  // been issued. A redirect leg that did not defer writes there too; see HttpTransact's
+  // locks_under_saved_write_key(). Only those locks do: the flag is cleared here, so a transform's
+  // second lock, for the transformed copy, takes the URL and key as they are then, as it does when
+  // the miss did not defer.
   bool const saved_key_lock = std::exchange(t_state.uncacheable_memo_saved_key_lock, false);
   if (saved_key_lock) {
     ink_release_assert(t_state.uncacheable_memo_write_url.valid() && t_state.uncacheable_memo_write_hash);
