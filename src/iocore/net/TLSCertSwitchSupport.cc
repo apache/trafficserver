@@ -89,7 +89,7 @@ TLSCertSwitchSupport::selectCertificate(SSL *ssl, SSLCertContextType ctxType)
 
   // If there's no match on the server name, try to match on the peer address.
   if (ctx == nullptr) {
-    ctx = this->_lookupContextByIP();
+    ctx = this->_lookupContextByIP(ctxType);
   }
 
   if (ctx != nullptr) {
