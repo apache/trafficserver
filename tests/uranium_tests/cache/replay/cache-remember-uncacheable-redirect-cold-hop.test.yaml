@@ -83,6 +83,7 @@ urtest:
             min: 2
             max: 2
           - expression: 'writing to cache with URL \S+/c/mid(\s|$)'
+            min: 0
             max: 0
 
   # Variants replace the base run, so the first one runs the base settings as
