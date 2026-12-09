@@ -106,6 +106,18 @@ HttpTransactHeaders::is_method_safe(int method)
           method == HTTP_WKSIDX_TRACE);
 }
 
+// A method that is not well-known has an index of -1. It is safe only if the
+// IANA HTTP Method Registry marks it as safe. Method names are case-sensitive.
+bool
+HttpTransactHeaders::is_method_safe(HTTPHdr *request)
+{
+  if (int const method = request->method_get_wksidx(); method >= 0) {
+    return is_method_safe(method);
+  }
+  std::string_view const method = request->method_get();
+  return method == "PRI"sv || method == "PROPFIND"sv || method == "REPORT"sv || method == "SEARCH"sv;
+}
+
 bool
 HttpTransactHeaders::is_status_an_error_response(HTTPStatus response_code)
 {

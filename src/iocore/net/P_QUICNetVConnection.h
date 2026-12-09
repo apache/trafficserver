@@ -224,6 +224,12 @@ protected:
   {
     // FIXME Not supported
   }
+  bool
+  _is_handshake_rejected() const override
+  {
+    // FIXME Not supported
+    return false;
+  }
 
 private:
   SSL *_ssl;

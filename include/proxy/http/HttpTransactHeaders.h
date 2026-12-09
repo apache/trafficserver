@@ -55,6 +55,7 @@ public:
   static bool does_server_allow_response_to_be_stored(HTTPHdr *resp, bool does_server_allow_response_to_be_stored);
   static bool downgrade_request(bool *origin_server_keep_alive, HTTPHdr *outgoing_request);
   static bool is_method_safe(int method);
+  static bool is_method_safe(HTTPHdr *request);
   static bool is_method_idempotent(int method);
   static bool is_status_an_error_response(HTTPStatus response_code);
 

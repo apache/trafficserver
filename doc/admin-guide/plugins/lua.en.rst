@@ -5299,7 +5299,7 @@ Follow the steps below to use busted framework to run some unit tests on sample 
 
 Reference for further information
 
-* Busted - http://olivinelabs.com/busted/
+* Busted - https://lunarmodules.github.io/busted/
 
 * Specifications for asserts/mocks/stubs/etc inside busted framework:
   https://github.com/Olivine-Labs/luassert/tree/master/spec

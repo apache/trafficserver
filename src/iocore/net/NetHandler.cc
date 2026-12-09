@@ -47,9 +47,11 @@ std::atomic<uint32_t> NetHandler::per_client_max_connections_in{0};
 
 // NetHandler method definitions
 
-NetHandler::NetHandler() : Continuation(nullptr)
+NetHandler::NetHandler(EThread *thread) : Continuation(new_ProxyMutex()), thread(thread), config(global_config)
 {
   SET_HANDLER(&NetHandler::mainNetEvent);
+  timer_wheel.init(ink_get_hrtime());
+  configure_per_thread_values();
 }
 
 int
@@ -71,7 +73,7 @@ NetHandler::startIO(NetEvent *ne)
   }
 
   if (ne->read.triggered == 1) {
-    read_ready_list.enqueue(ne);
+    run_queue.read_ready_list.enqueue(ne);
   }
   ne->nh = this;
   return res;
@@ -84,16 +86,7 @@ NetHandler::stopIO(NetEvent *ne)
 
   ne->ep.stop();
 
-  read_ready_list.remove(ne);
-  write_ready_list.remove(ne);
-  if (ne->read.in_enabled_list) {
-    read_enable_list.remove(ne);
-    ne->read.in_enabled_list = 0;
-  }
-  if (ne->write.in_enabled_list) {
-    write_enable_list.remove(ne);
-    ne->write.in_enabled_list = 0;
-  }
+  run_queue.remove(ne);
   if (ne->handoff.load() & NetEvent::HANDOFF_QUEUED) {
     handoff_list.remove(ne);
     ne->handoff.store(0);
@@ -219,11 +212,7 @@ NetHandler::close_from_foreign_thread(NetEvent *ne, int closed_value)
   if (!(prev & NetEvent::HANDOFF_QUEUED)) {
     handoff_list.push(ne);
   }
-  if (likely(thread)) {
-    thread->tail_cb->signalActivity();
-  } else if (trigger_event) {
-    trigger_event->ethread->tail_cb->signalActivity();
-  }
+  thread->tail_cb->signalActivity();
 }
 
 int
@@ -344,35 +333,8 @@ NetHandler::free_netevent(NetEvent *ne)
 void
 NetHandler::process_enabled_list()
 {
-  NetEvent *ne = nullptr;
-
   process_handoffs();
-
-  SListM(NetEvent, NetState, read, enable_link) rq(read_enable_list.popall());
-  while ((ne = rq.pop())) {
-    // A closed NetEvent is only passing through to be freed, and a migrated one
-    // has already had ep.stop() clear its event loop.
-    if (!ne->closed) {
-      ne->ep.modify(EVENTIO_READ);
-      ne->ep.refresh(EVENTIO_READ);
-    }
-    ne->read.in_enabled_list = 0;
-    if ((ne->read.enabled && ne->read.triggered) || ne->closed) {
-      read_ready_list.in_or_enqueue(ne);
-    }
-  }
-
-  SListM(NetEvent, NetState, write, enable_link) wq(write_enable_list.popall());
-  while ((ne = wq.pop())) {
-    if (!ne->closed) {
-      ne->ep.modify(EVENTIO_WRITE);
-      ne->ep.refresh(EVENTIO_WRITE);
-    }
-    ne->write.in_enabled_list = 0;
-    if ((ne->write.enabled && ne->write.triggered) || ne->closed) {
-      write_ready_list.in_or_enqueue(ne);
-    }
-  }
+  run_queue.drain_enable_lists();
 }
 
 //
@@ -385,7 +347,7 @@ NetHandler::process_ready_list()
 
 #if defined(USE_EDGE_TRIGGER)
   // NetEvent *
-  while ((ne = read_ready_list.dequeue())) {
+  while ((ne = run_queue.read_ready_list.dequeue())) {
     // Initialize the thread-local continuation flags
     set_cont_flags(ne->get_control_flags());
     if (ne->closed) {
@@ -393,21 +355,21 @@ NetHandler::process_ready_list()
     } else if (ne->read.enabled && ne->read.triggered) {
       ne->net_read_io(this);
     } else if (!ne->read.enabled) {
-      read_ready_list.remove(ne);
+      run_queue.read_ready_list.remove(ne);
     }
   }
-  while ((ne = write_ready_list.dequeue())) {
+  while ((ne = run_queue.write_ready_list.dequeue())) {
     set_cont_flags(ne->get_control_flags());
     if (ne->closed) {
       free_netevent(ne);
     } else if (ne->write.enabled && ne->write.triggered) {
       ne->net_write_io(this);
     } else if (!ne->write.enabled) {
-      write_ready_list.remove(ne);
+      run_queue.write_ready_list.remove(ne);
     }
   }
 #else  /* !USE_EDGE_TRIGGER */
-  while ((ne = read_ready_list.dequeue())) {
+  while ((ne = run_queue.read_ready_list.dequeue())) {
     set_cont_flags(ne->get_control_flags());
     if (ne->closed)
       free_netevent(ne);
@@ -416,7 +378,7 @@ NetHandler::process_ready_list()
     else if (!ne->read.enabled)
       ne->ep.modify(-EVENTIO_READ);
   }
-  while ((ne = write_ready_list.dequeue())) {
+  while ((ne = run_queue.write_ready_list.dequeue())) {
     set_cont_flags(ne->get_control_flags());
     if (ne->closed)
       free_netevent(ne);
@@ -446,7 +408,7 @@ NetHandler::mainNetEvent(int event, Event *e)
     }
     return EVENT_CONT;
   } else {
-    ink_assert(trigger_event == e && (event == EVENT_INTERVAL || event == EVENT_POLL));
+    ink_assert(event == EVENT_INTERVAL || event == EVENT_POLL);
     return this->waitForActivity(-1);
   }
 }
