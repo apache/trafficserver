@@ -36,10 +36,6 @@
 #include "tscore/InkErrno.h"
 #include "tscore/Layout.h"
 
-#ifdef AIO_FAULT_INJECTION
-#include "iocore/aio/AIO_fault_injection.h"
-#endif
-
 #include <atomic>
 #include <unordered_set>
 #include <fstream>
