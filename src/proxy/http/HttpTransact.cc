@@ -1726,7 +1726,8 @@ HttpTransact::HandleRequest(State *s)
     // The content of a QUERY is part of its cache key, so the key needs the
     // full body before the lookup. A QUERY that cannot get a key is not held
     // for the cache: its body is chunked or larger than post_copy_size, or it
-    // has no Content-Type. request_buffer_enabled can still hold it.
+    // has no Content-Type. request_buffer_enabled may still hold such a body,
+    // but it gets no key.
     bool const buffer_for_query_cache_key =
       s->method == HTTP_WKSIDX_QUERY && s->txn_conf->cache_query_method == 1 && s->txn_conf->cache_http &&
       s->hdr_info.client_request.presence(MIME_PRESENCE_CONTENT_TYPE) &&
@@ -2349,8 +2350,8 @@ HttpTransact::DecideCacheLookup(State *s)
   return;
 }
 
-// Goes to the origin as a miss does, but without a cache write. For a request that must not use the cache after
-// DecideCacheLookup() decided to look up, for example a QUERY without a cache key after a redirect.
+// Goes to the origin as a miss does, but without a cache write. For a request that must not use the cache although
+// the state machine is set to look up, for example a QUERY without a cache key after HandleRequest() follows a redirect.
 void
 HttpTransact::SkipCacheLookup(State *s)
 {

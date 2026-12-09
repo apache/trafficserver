@@ -85,7 +85,8 @@ def test_query_without_cache_key(ats_factory: ATSFactory, services: ServiceFacto
     # Only the GET requests look up the cache: two for /target, then one for /search and one for its redirect target.
     wait_for_metric(ats, 'proxy.process.http.cache_lookups', 4)
 
-    # A QUERY without a cache key does not try to write, so it is not a failed write.
+    # A QUERY without a cache key does not try to write, so it is not a failed write. The lookup check stops the
+    # request before the write lock, thus the exemption in handle_cache_write_lock() is only a second barrier.
     wait_for_metric(ats, 'proxy.process.http.cache_open_write_fail_count', 0)
 
     origin.close()
