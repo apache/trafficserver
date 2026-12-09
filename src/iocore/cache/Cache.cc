@@ -371,7 +371,7 @@ Cache::open_read(Continuation *cont, const CacheKey *key, CacheFragType type, st
   ProxyMutex   *mutex = cont->mutex.get();
   OpenDirEntry *od    = nullptr;
   CacheVC      *c     = nullptr;
-  // Counted before the try-lock, as the HTTP open_read below does; see there.
+  // Counted before the try-lock to keep gauge updates out from under the stripe mutex; see the HTTP Cache::open_read.
   ts::Metrics::Gauge::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].active);
   ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].active);
   {

@@ -109,7 +109,6 @@ mutex_free(ProxyMutex *m)
 int64_t probe_offset(StripeSM *stripe, CacheKey const &key);
 
 /** Records what a CacheVC calls back with. On a hit it closes the VC, as a client would. */
-
 struct Reader : public Continuation {
   Reader(ProxyMutex *m, StripeSM *s, int error) : Continuation(m), stripe(s), close_error(error) { SET_HANDLER(&Reader::handle); }
 

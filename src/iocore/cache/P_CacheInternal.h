@@ -66,7 +66,7 @@ struct EvacuationBlock;
   is safe here. The constructor takes the stripe, not a mutex, so the compiler keeps this lock to a stripe's own mutex;
   another mutex could be freed while the lock still pointed at it.
  */
-class StripeTryLock : public NonOwningMutexTryLock
+class StripeTryLock final : public NonOwningMutexTryLock
 {
 public:
   StripeTryLock(

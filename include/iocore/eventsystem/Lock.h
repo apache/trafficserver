@@ -182,7 +182,7 @@ public:
   int nthread_holding;
 
   /** Set while a hold taken by one handler waits to be taken over by the next handler on the same thread (see
-      MutexTryLock::hand_off). That handler's first lock of the mutex adopts the hold instead of nesting, so it still
+      BasicMutexTryLock::hand_off). That handler's first lock of the mutex adopts the hold instead of nesting, so it still
       controls when the mutex is released. Written only by the holding thread.
    */
   bool adopt_pending = false;
@@ -400,7 +400,7 @@ Mutex_unlock(Ptr<ProxyMutex> &m, EThread *t)
   Mutex_unlock(m.get(), t);
 }
 
-/** Release a hold handed off with MutexTryLock::hand_off that no handler adopted.
+/** Release a hold handed off with BasicMutexTryLock::hand_off that no handler adopted.
 
   Call once the handler the hold was handed to returns, and before code that must not run under @a m, since a handler
   can return or call out without ever locking @a m.
@@ -600,10 +600,11 @@ public:
   }
 };
 
-/** The scoped try-lock that MutexTryLock and NonOwningMutexTryLock share, so the two cannot drift apart.
+/** The scoped try-lock logic MutexTryLock and NonOwningMutexTryLock share.
 
-  MutexRef is Ptr<ProxyMutex> for a lock that keeps the mutex alive, or ProxyMutex * for one whose caller guarantees the
-  mutex outlives it.
+  MutexRef is Ptr<ProxyMutex> for a lock that keeps the mutex alive while the lock lives, or ProxyMutex * for one whose
+  caller guarantees the mutex outlives it. Neither keeps the mutex alive after hand_off, while the hold waits to be
+  adopted.
  */
 template <typename MutexRef> class BasicMutexTryLock
 {
@@ -611,7 +612,7 @@ public:
   BasicMutexTryLock(const BasicMutexTryLock &)            = delete;
   BasicMutexTryLock &operator=(const BasicMutexTryLock &) = delete;
 
-  /** Spin till lock is acquired
+  /** Block until the lock is acquired.
    */
   void
   acquire(EThread *t)
@@ -679,6 +680,15 @@ protected:
 
   ~BasicMutexTryLock() { release(); }
 
+  /** Exchange mutex and hold with @a other. A hold this lock had passes to @a other, which releases it in turn. */
+  void
+  swap(BasicMutexTryLock &other)
+  {
+    std::swap(m, other.m);
+    std::swap(lock_acquired, other.lock_acquired);
+  }
+
+private:
   static ProxyMutex *
   raw(const Ptr<ProxyMutex> &p)
   {
@@ -697,7 +707,7 @@ protected:
 
 /** Scoped try-lock that holds a reference to the mutex for as long as the lock lives.
  */
-class MutexTryLock : public BasicMutexTryLock<Ptr<ProxyMutex>>
+class MutexTryLock final : public BasicMutexTryLock<Ptr<ProxyMutex>>
 {
 public:
   MutexTryLock() = default;
@@ -719,12 +729,12 @@ public:
   MutexTryLock &operator=(const MutexTryLock &) = delete;
   MutexTryLock(MutexTryLock &&)                 = delete;
 
+  /// Swaps, so a hold this lock had is released when @a orig goes out of scope.
   MutexTryLock &
   operator=(MutexTryLock &&orig)
   {
     if (&orig != this) {
-      std::swap(m, orig.m);
-      std::swap(lock_acquired, orig.lock_acquired);
+      swap(orig);
     }
     return *this;
   }
@@ -734,7 +744,8 @@ public:
 
   MutexTryLock's Ptr copy does an atomic increment and decrement of the mutex's reference count on every try, failed or
   not, and on a hot, long-lived mutex that count can be the most contended cache line. Use this only for a mutex that is
-  certain to outlive the lock, such as one owned by an object that lives until shutdown.
+  certain to outlive the lock and, after hand_off, the hold until it is adopted or released with Mutex_release_unadopted,
+  such as one owned by an object that lives until shutdown.
  */
 class NonOwningMutexTryLock : public BasicMutexTryLock<ProxyMutex *>
 {
