@@ -4016,6 +4016,9 @@ TSContScheduleEveryOnPool(TSCont contp, TSHRTime every, TSThreadPool tp)
   /* ensure we are on a EThread */
   sdk_assert(sdk_sanity_check_null_ptr((void *)this_ethread()) == TS_SUCCESS);
 
+  /* a non-positive period would schedule a polling event or a one-shot event */
+  sdk_assert(every > 0);
+
   FORCE_PLUGIN_SCOPED_MUTEX(contp);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
@@ -4058,6 +4061,9 @@ TSContScheduleEveryOnThread(TSCont contp, TSHRTime every, TSEventThread ethread)
 
   sdk_assert(sdk_sanity_check_iocore_structure(contp) == TS_SUCCESS);
 
+  /* a non-positive period would schedule a polling event or a one-shot event */
+  sdk_assert(every > 0);
+
   FORCE_PLUGIN_SCOPED_MUTEX(contp);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
@@ -4086,6 +4092,7 @@ TSContScheduleEveryOnEntirePool(TSCont contp, TSHRTime every, TSThreadPool tp)
   /* ensure we are on a EThread */
   sdk_assert(sdk_sanity_check_null_ptr((void *)this_ethread()) == TS_SUCCESS);
 
+  /* negative periods are internal (poll events) and not a supported interface */
   sdk_assert(every != 0);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
