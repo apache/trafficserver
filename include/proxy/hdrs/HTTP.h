@@ -1053,21 +1053,17 @@ HTTPHdr::is_keep_alive_set() const
 }
 
 /**
-   Check the status code is informational and expecting final response
-   - e.g. "100 Continue", "103 Early Hints"
+   Check the status code is informational and expecting final response.
+   That is each 1xx status code (RFC 9110 section 15.2).
 
    Please note that "101 Switching Protocol" is not included.
  */
 inline bool
 HTTPHdr::expect_final_response() const
 {
-  switch (this->status_get()) {
-  case HTTPStatus::CONTINUE:
-  case HTTPStatus::EARLY_HINTS:
-    return true;
-  default:
-    return false;
-  }
+  HTTPStatus const status = this->status_get();
+  int const        code   = static_cast<int>(status);
+  return code >= 100 && code <= 199 && status != HTTPStatus::SWITCHING_PROTOCOL;
 }
 
 /*-------------------------------------------------------------------------

@@ -4399,8 +4399,7 @@ HttpTransact::handle_forward_server_connection_open(State *s)
 
   s->state_machine->do_hostdb_update_if_necessary();
 
-  if (s->hdr_info.server_response.status_get() == HTTPStatus::CONTINUE ||
-      s->hdr_info.server_response.status_get() == HTTPStatus::EARLY_HINTS) {
+  if (s->hdr_info.server_response.expect_final_response()) {
     handle_100_continue_response(s);
     return;
   }
@@ -6383,11 +6382,10 @@ HttpTransact::initialize_state_variables_from_response(State *s, HTTPHdr *incomi
   // Only a response that leaves the exchange in progress is exempt, because there the body
   // may still be on its way.  That is the ordinary Expect: 100-continue case.  The exempt
   // set has to match the one handle_forward_server_connection_open() routes to
-  // handle_100_continue_response(), namely 100 and 103 alone.  Every other 1xx is dispatched
-  // as a final response and ends the transaction, so testing for 1xx here would leave the
-  // connection poolable while the origin is still mid-message.
+  // handle_100_continue_response(), namely each interim response.  A 101 is dispatched as a
+  // final response and ends the transaction.
   HTTPStatus const status_code          = incoming_response->status_get();
-  bool const       exchange_in_progress = status_code == HTTPStatus::CONTINUE || status_code == HTTPStatus::EARLY_HINTS;
+  bool const       exchange_in_progress = incoming_response->expect_final_response();
 
   if (s->state_machine->server_owed_request_body && !exchange_in_progress) {
     TxnDbg(dbg_ctl_http_hdrs, "Origin is owed request body bytes that will not be sent, not reusing the connection");
