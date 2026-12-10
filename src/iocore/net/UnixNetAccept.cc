@@ -288,12 +288,10 @@ net_accept(NetAccept *na, void *ep, bool blockable)
     if (na->opt.f_mptcp) {
       vc->set_mptcp_state(); // Try to get the MPTCP state, and update accordingly
     }
-#ifdef USE_EDGE_TRIGGER
     // Set the vc as triggered and place it in the read ready queue later in case there is already data on the socket.
     if (na->server.http_accept_filter) {
       vc->read.triggered = 1;
     }
-#endif
     SET_CONTINUATION_HANDLER(vc, &UnixNetVConnection::acceptEvent);
 
     EThread    *t;
@@ -742,12 +740,10 @@ NetAccept::do_blocking_accept(EThread *t)
       vc->set_mptcp_state(); // Try to get the MPTCP state, and update accordingly
     }
     vc->accept_object = this;
-#ifdef USE_EDGE_TRIGGER
     // Set the vc as triggered and place it in the read ready queue later in case there is already data on the socket.
     if (server.http_accept_filter) {
       vc->read.triggered = 1;
     }
-#endif
     SET_CONTINUATION_HANDLER(vc, &UnixNetVConnection::acceptEvent);
 
     EThread    *localt = eventProcessor.assign_thread(ET_NET);
@@ -964,12 +960,10 @@ NetAccept::acceptFastEvent(int event, void *ep)
       vc->set_mptcp_state(); // Try to get the MPTCP state, and update accordingly
     }
 
-#ifdef USE_EDGE_TRIGGER
     // Set the vc as triggered and place it in the read ready queue later in case there is already data on the socket.
     if (server.http_accept_filter) {
       vc->read.triggered = 1;
     }
-#endif
     SET_CONTINUATION_HANDLER(vc, &UnixNetVConnection::acceptEvent);
 
     // Assign NetHandler->mutex to NetVC

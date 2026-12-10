@@ -341,7 +341,6 @@ UnixNetVConnection::reenable(VIO *vio)
   ink_release_assert(!closed);
   if (nh->mutex->thread_holding == t) {
     if (vio == &read.vio) {
-      ep.modify(EVENTIO_READ);
       ep.refresh(EVENTIO_READ);
       if (read.triggered) {
         nh->run_queue.read_ready_list.in_or_enqueue(this);
@@ -349,7 +348,6 @@ UnixNetVConnection::reenable(VIO *vio)
         nh->run_queue.read_ready_list.remove(this);
       }
     } else {
-      ep.modify(EVENTIO_WRITE);
       ep.refresh(EVENTIO_WRITE);
       if (write.triggered) {
         nh->run_queue.write_ready_list.in_or_enqueue(this);
@@ -374,7 +372,6 @@ UnixNetVConnection::reenable(VIO *vio)
       nh->thread->tail_cb->signalActivity();
     } else {
       if (vio == &read.vio) {
-        ep.modify(EVENTIO_READ);
         ep.refresh(EVENTIO_READ);
         if (read.triggered) {
           nh->run_queue.read_ready_list.in_or_enqueue(this);
@@ -382,7 +379,6 @@ UnixNetVConnection::reenable(VIO *vio)
           nh->run_queue.read_ready_list.remove(this);
         }
       } else {
-        ep.modify(EVENTIO_WRITE);
         ep.refresh(EVENTIO_WRITE);
         if (write.triggered) {
           nh->run_queue.write_ready_list.in_or_enqueue(this);
@@ -405,7 +401,6 @@ UnixNetVConnection::reenable_re(VIO *vio)
   if (nh->mutex->thread_holding == t) {
     set_enabled(vio);
     if (vio == &read.vio) {
-      ep.modify(EVENTIO_READ);
       ep.refresh(EVENTIO_READ);
       if (read.triggered) {
         net_read_io(nh);
@@ -413,7 +408,6 @@ UnixNetVConnection::reenable_re(VIO *vio)
         nh->run_queue.read_ready_list.remove(this);
       }
     } else {
-      ep.modify(EVENTIO_WRITE);
       ep.refresh(EVENTIO_WRITE);
       if (write.triggered) {
         this->net_write_io(nh);
@@ -1362,8 +1356,8 @@ UnixNetVConnection::detachForMigration(MigrationState &ms)
   // This stop is not synchronized with the original thread. That thread may have already seen
   // this VC as open and enabled in NetHandler::process_ready_list, in which case it goes on to
   // net_read_io, fails the try lock on the VIO mutex held by the caller, and reschedules the VC.
-  // The reschedule calls ep.refresh on the EventIO stopped here, so EventIO::modify and
-  // EventIO::refresh do nothing on a stopped EventIO.
+  // The reschedule calls ep.refresh on the EventIO stopped here, so EventIO::refresh does
+  // nothing on a stopped EventIO.
   //
   // Unlike an ordinary close, migration keeps the fd open, so kqueue registrations must
   // also be removed here before the old VC can be freed.

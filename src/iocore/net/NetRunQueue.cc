@@ -34,7 +34,6 @@ NetRunQueue::drain_enable_lists()
     // A closed NetEvent is only passing through to be freed, and a migrated one
     // has already had ep.stop() clear its event loop.
     if (!ne->closed) {
-      ne->ep.modify(EVENTIO_READ);
       ne->ep.refresh(EVENTIO_READ);
     }
     ne->read.in_enabled_list = 0;
@@ -46,7 +45,6 @@ NetRunQueue::drain_enable_lists()
   SListM(NetEvent, NetState, write, enable_link) wq(write_enable_list.popall());
   while ((ne = wq.pop())) {
     if (!ne->closed) {
-      ne->ep.modify(EVENTIO_WRITE);
       ne->ep.refresh(EVENTIO_WRITE);
     }
     ne->write.in_enabled_list = 0;
