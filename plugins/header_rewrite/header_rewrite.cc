@@ -17,6 +17,7 @@
 */
 
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <stack>
@@ -233,11 +234,16 @@ validate_rule_completion(RuleSet *rule, const std::string &fname, int lineno)
 bool
 RulesConfig::parse_config(const std::string &fname, TSHttpHookID default_hook, char *from_url, char *to_url)
 {
+  struct PendingGroup {
+    ConditionGroup                 *parent = nullptr;
+    std::unique_ptr<ConditionGroup> group;
+  };
+
   std::unique_ptr<RuleSet>                rule(nullptr);
   std::string                             filename;
   int                                     lineno = 0;
   ConditionGroup                         *group  = nullptr;
-  std::stack<ConditionGroup *>            group_stack;
+  std::stack<PendingGroup>                group_stack;
   std::stack<std::unique_ptr<OperatorIf>> if_stack;
 
   constexpr int MAX_IF_NESTING_DEPTH = 10;
@@ -373,40 +379,38 @@ RulesConfig::parse_config(const std::string &fname, TSHttpHookID default_hook, c
     // Long term, maybe we need to percolate all this up through add_condition() / add_operator() rather than this big ugly try.
     try {
       if (p.is_cond()) {
-        Condition *cond = nullptr;
+        std::unique_ptr<Condition> cond;
 
         if (!if_stack.empty()) {
-          cond = if_stack.top()->make_condition(p, filename.c_str(), lineno);
+          cond.reset(if_stack.top()->make_condition(p, filename.c_str(), lineno));
         } else {
-          cond = rule->make_condition(p, filename.c_str(), lineno);
+          cond.reset(rule->make_condition(p, filename.c_str(), lineno));
         }
 
         if (!cond) {
           throw std::runtime_error("add_condition() failed");
-        } else {
-          auto *ngrp = dynamic_cast<ConditionGroup *>(cond);
-
-          if (ngrp) {
-            if (ngrp->closes()) {
-              // Closing a group, pop the stack
-              if (group_stack.empty()) {
-                throw std::runtime_error("unmatched %{GROUP}");
-              } else {
-                ngrp = group;
-                ngrp->set_mods(cond->mods());
-                delete cond;
-                group = group_stack.top();
-                group_stack.pop();
-                group->add_condition(ngrp); // Add the previous group to the current group's conditions
-              }
-            } else {
-              // New group
-              group_stack.push(group);
-              group = ngrp;
+        }
+        if (auto *ngrp = dynamic_cast<ConditionGroup *>(cond.get())) {
+          if (ngrp->closes()) {
+            // Closing a group, pop the stack
+            if (group_stack.empty()) {
+              throw std::runtime_error("unmatched %{GROUP}");
             }
+            auto pending = std::move(group_stack.top());
+            group_stack.pop();
+            pending.group->set_mods(cond->mods());
+            group = pending.parent;
+            group->add_condition(pending.group.release()); // Add the previous group to the current group's conditions
           } else {
-            group->add_condition(cond);
+            // New group; keep ownership in group_stack until %{GROUP:END}
+            std::unique_ptr<ConditionGroup> pending(ngrp);
+            cond.release();
+            ConditionGroup *parent = group;
+            group                  = pending.get();
+            group_stack.push(PendingGroup{parent, std::move(pending)});
           }
+        } else {
+          group->add_condition(cond.release());
         }
       } else {
         if (p.is_if()) {

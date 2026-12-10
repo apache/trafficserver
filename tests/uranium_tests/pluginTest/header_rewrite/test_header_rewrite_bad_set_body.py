@@ -263,6 +263,13 @@ def test_header_rewrite_bad_set_body(ats_factory: ATSFactory) -> None:
             None,
             None,
         ),
+        (
+            "unclosed-group-on-parse-error",
+            [hook, "  cond %{GROUP}", "  cond %{CLIENT-HEADER:foo} =bar", "  cond %{CLIENT-HEADER:bar} =baz [AND"],
+            r"mods have to be enclosed in \[\]",
+            None,
+            None,
+        ),
     )
     for name, rules, marker, records, files in cases:
         verify_failure(configure_failure(name, rules, marker, records, files, _ats_factory=ats_factory))
