@@ -22,6 +22,7 @@
 */
 #include <ctime>
 #include <cstring>
+#include <strings.h>
 #include <getopt.h>
 #include <ios>
 #include <sys/time.h>
@@ -62,6 +63,23 @@ static const char PLUGIN_NAME[] = "origin_server_auth";
 static const char DATE_FMT[]    = "%a, %d %b %Y %H:%M:%S %z";
 
 static DbgCtl dbg_ctl{PLUGIN_NAME};
+
+static bool
+parseBool(const char *s, bool &out)
+{
+  if (nullptr == s) {
+    return false;
+  }
+  if (strcasecmp(s, "true") == 0 || strcasecmp(s, "yes") == 0 || strcmp(s, "1") == 0) {
+    out = true;
+    return true;
+  }
+  if (strcasecmp(s, "false") == 0 || strcasecmp(s, "no") == 0 || strcmp(s, "0") == 0) {
+    out = false;
+    return true;
+  }
+  return false;
+}
 
 /**
  * @brief Rebase a relative path onto the configuration directory.
@@ -241,6 +259,11 @@ public:
   bool
   valid() const
   {
+    if (_invalid_value) {
+      TSWarning("[%s] invalid option value for version: %s %s", PLUGIN_NAME, versionString(), _conf_fname);
+      return false;
+    }
+
     /* Check mandatory parameters first */
     if (versions::gcpv1 == _version && (!_token || !(_token_len > 0))) {
       Dbg(dbg_ctl, "version = %s; keyid = %s", versionString(), _keyid);
@@ -264,9 +287,21 @@ public:
       if (_region_map_modified && !_region_map.empty()) {
         Dbg(dbg_ctl, "region map is not used with AWS auth v2, parameter ignored");
       }
+      if (_v4service_modified) {
+        Dbg(dbg_ctl, "service is not used with AWS auth v2, parameter ignored");
+      }
+      if (_v4signPayload_modified) {
+        Dbg(dbg_ctl, "sign-payload is not used with AWS auth v2, parameter ignored");
+      }
+      if (_v4doubleEncode_modified) {
+        Dbg(dbg_ctl, "double-encode is not used with AWS auth v2, parameter ignored");
+      }
       if (nullptr != _token || _token_len > 0) {
         Dbg(dbg_ctl, "session token support with AWS auth v2 is not implemented, parameter ignored");
       }
+    } else if (versions::awsv4 == _version && _v4service.empty()) {
+      TSWarning("[%s] empty v4-service for version: %s %s", PLUGIN_NAME, versionString(), _conf_fname);
+      return false;
     } else {
       /* awsv4 == _version || gcpv1 == _version */
       // NOTE: virtual host not used with AWS auth v4, parameter ignored
@@ -321,6 +356,23 @@ public:
       _region_map          = src->_region_map;
       _region_map_modified = true;
     }
+
+    if (src->_v4service_modified) {
+      _v4service          = src->_v4service;
+      _v4service_modified = true;
+    }
+
+    if (src->_v4signPayload_modified) {
+      _v4signPayload          = src->_v4signPayload;
+      _v4signPayload_modified = true;
+    }
+
+    if (src->_v4doubleEncode_modified) {
+      _v4doubleEncode          = src->_v4doubleEncode;
+      _v4doubleEncode_modified = true;
+    }
+
+    _invalid_value = _invalid_value || src->_invalid_value;
 
     _expiration = src->_expiration;
 
@@ -414,6 +466,24 @@ public:
   v4RegionMap()
   {
     return _region_map;
+  }
+
+  const String &
+  v4service() const
+  {
+    return _v4service;
+  }
+
+  bool
+  v4signPayload() const
+  {
+    return _v4signPayload_modified ? _v4signPayload : (_v4service != "s3");
+  }
+
+  bool
+  v4doubleEncode() const
+  {
+    return _v4doubleEncode_modified ? _v4doubleEncode : (_v4service != "s3");
   }
 
   long
@@ -518,6 +588,39 @@ public:
   }
 
   void
+  set_v4_service(const char *s)
+  {
+    _v4service          = s;
+    _v4service_modified = true;
+  }
+
+  bool
+  set_v4_sign_payload(const char *s)
+  {
+    bool val = false;
+    if (!parseBool(s, val)) {
+      TSError("[%s] invalid boolean value '%s' for v4-sign-payload", PLUGIN_NAME, s ? s : "");
+      return false;
+    }
+    _v4signPayload          = val;
+    _v4signPayload_modified = true;
+    return true;
+  }
+
+  bool
+  set_v4_double_encode(const char *s)
+  {
+    bool val = false;
+    if (!parseBool(s, val)) {
+      TSError("[%s] invalid boolean value '%s' for v4-double-encode", PLUGIN_NAME, s ? s : "");
+      return false;
+    }
+    _v4doubleEncode          = val;
+    _v4doubleEncode_modified = true;
+    return true;
+  }
+
+  void
   set_expiration(const char *s)
   {
     _expiration = strtol(s, nullptr, 10);
@@ -602,11 +705,18 @@ private:
   StringSet _v4excludeHeaders;
   bool      _v4excludeHeaders_modified = false;
   StringMap _region_map;
-  bool      _region_map_modified = false;
-  long      _expiration          = 0;
-  char     *_conf_fname          = nullptr;
-  int       _conf_reload_count   = 0;
-  int       _invalid_file_count  = 0;
+  bool      _region_map_modified     = false;
+  String    _v4service               = "s3";
+  bool      _v4service_modified      = false;
+  bool      _v4signPayload           = false;
+  bool      _v4signPayload_modified  = false;
+  bool      _v4doubleEncode          = false;
+  bool      _v4doubleEncode_modified = false;
+  bool      _invalid_value           = false; // a config-file option had a value that failed to parse
+  long      _expiration              = 0;
+  char     *_conf_fname              = nullptr;
+  int       _conf_reload_count       = 0;
+  int       _invalid_file_count      = 0;
 };
 
 ConfigCache::~ConfigCache()
@@ -662,6 +772,18 @@ S3Config::parse_config(const std::string &config_fname)
         set_exclude_headers(val_str.c_str());
       } else if (key_str == "v4-region-map") {
         set_region_map(val_str.c_str());
+      } else if (key_str == "v4-service") {
+        set_v4_service(val_str.c_str());
+      } else if (key_str == "v4-sign-payload") {
+        // A bad value makes the config invalid instead of failing the parse, because the config cache
+        // asserts on a parse failure. The remap rule then fails to load, or a reload keeps the old config.
+        if (!set_v4_sign_payload(val_str.c_str())) {
+          _invalid_value = true;
+        }
+      } else if (key_str == "v4-double-encode") {
+        if (!set_v4_double_encode(val_str.c_str())) {
+          _invalid_value = true;
+        }
       } else if (key_str == "expiration") {
         set_expiration(val_str.c_str());
       } else {
@@ -955,9 +1077,10 @@ S3Request::authorizeAwsV4(S3Config *s3)
   TsApi  api(_bufp, _hdr_loc, _url_loc);
   time_t now = time(nullptr);
 
-  AwsAuthV4 util(api, &now, /* signPayload */ false, s3->keyid(), s3->keyid_len(), s3->secret(), s3->secret_len(), "s3", 2,
-                 s3->v4includeHeaders(), s3->v4excludeHeaders(), s3->v4RegionMap());
-  String    payloadHash = util.getPayloadHash();
+  const String &service = s3->v4service();
+  AwsAuthV4     util(api, &now, s3->v4signPayload(), s3->keyid(), s3->keyid_len(), s3->secret(), s3->secret_len(), service.c_str(),
+                     service.length(), s3->v4includeHeaders(), s3->v4excludeHeaders(), s3->v4RegionMap(), s3->v4doubleEncode());
+  String        payloadHash = util.getPayloadHash();
   if (!set_header(X_AMZ_CONTENT_SHA256.c_str(), X_AMZ_CONTENT_SHA256.length(), payloadHash.c_str(), payloadHash.length())) {
     return TS_HTTP_STATUS_INTERNAL_SERVER_ERROR;
   }
@@ -1279,6 +1402,9 @@ TSRemapNewInstance(int argc, char *argv[], void **ih, char * /* errbuf ATS_UNUSE
     {const_cast<char *>("v4-include-headers"), required_argument, nullptr, 'i' },
     {const_cast<char *>("v4-exclude-headers"), required_argument, nullptr, 'e' },
     {const_cast<char *>("v4-region-map"),      required_argument, nullptr, 'm' },
+    {const_cast<char *>("v4-service"),         required_argument, nullptr, 'S' },
+    {const_cast<char *>("v4-sign-payload"),    required_argument, nullptr, 'p' },
+    {const_cast<char *>("v4-double-encode"),   required_argument, nullptr, 'd' },
     {const_cast<char *>("session_token"),      required_argument, nullptr, 't' },
     {nullptr,                                  no_argument,       nullptr, '\0'},
   };
@@ -1326,6 +1452,23 @@ TSRemapNewInstance(int argc, char *argv[], void **ih, char * /* errbuf ATS_UNUSE
       break;
     case 'm':
       s3->set_region_map(optarg);
+      break;
+    case 'S':
+      s3->set_v4_service(optarg);
+      break;
+    case 'p':
+      if (!s3->set_v4_sign_payload(optarg)) {
+        delete s3;
+        *ih = nullptr;
+        return TS_ERROR;
+      }
+      break;
+    case 'd':
+      if (!s3->set_v4_double_encode(optarg)) {
+        delete s3;
+        *ih = nullptr;
+        return TS_ERROR;
+      }
       break;
     }
 
