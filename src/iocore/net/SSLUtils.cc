@@ -2437,6 +2437,47 @@ SSLMultiCertConfigLoader::_set_keylog_callback(SSL_CTX *ctx)
   return true;
 }
 
+namespace
+{
+using KeyAlgorithm = std::unique_ptr<ASN1_OBJECT, decltype(&ASN1_OBJECT_free)>; ///< A key algorithm that the holder owns.
+
+/**
+ * Returns the algorithm of the public key in @a ctx's current leaf certificate, or @c nullptr if it has no leaf or the algorithm
+ * cannot be read.
+ *
+ * The algorithm is the one in the certificate's SubjectPublicKeyInfo, so it distinguishes key types that the library has no key
+ * type number for, such as ML-DSA parameter sets. An EC key's curve is not part of it.
+ *
+ * @param[in] ctx The context whose current leaf is examined.
+ * @return A copy of the algorithm, which stays valid when loading another certificate replaces the leaf.
+ */
+KeyAlgorithm
+leaf_key_algorithm(SSL_CTX *ctx)
+{
+  X509 *const  leaf      = SSL_CTX_get0_certificate(ctx);
+  ASN1_OBJECT *algorithm = nullptr;
+
+  if (leaf == nullptr || X509_PUBKEY_get0_param(&algorithm, nullptr, nullptr, nullptr, X509_get_X509_PUBKEY(leaf)) != 1) {
+    algorithm = nullptr;
+  }
+  return {algorithm != nullptr ? OBJ_dup(algorithm) : nullptr, &ASN1_OBJECT_free};
+}
+
+/**
+ * Returns a printable name for a key algorithm, for diagnostics.
+ *
+ * @param[in] algorithm The key algorithm to name, which may be @c nullptr.
+ * @return The algorithm's name, or "unknown" if there is none.
+ */
+std::string
+key_algorithm_name(ASN1_OBJECT const *algorithm)
+{
+  char name[80];
+
+  return algorithm != nullptr && OBJ_obj2txt(name, sizeof(name), algorithm, 0) > 0 ? name : "unknown";
+}
+} // namespace
+
 SSL_CTX *
 SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigParams *sslMultiCertSettings, const char *cert_path,
                        const char *key_path, std::optional<size_t> cert_index)
@@ -2474,9 +2515,27 @@ SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigPa
     ctx.reset(loaderctx.ctx);
 
     if (ctx && cert_path) {
-      if (!SSL_CTX_use_certificate_file(ctx.get(), cert_path, SSL_FILETYPE_PEM)) {
+      // An update of a name served by one certificate has to keep that certificate's key algorithm.
+      bool const   must_keep_algorithm = cert_index.has_value();
+      KeyAlgorithm replaced_algorithm{nullptr, &ASN1_OBJECT_free};
+
+      if (must_keep_algorithm) {
+        replaced_algorithm = leaf_key_algorithm(ctx.get());
+      }
+
+      if (must_keep_algorithm && replaced_algorithm == nullptr) {
+        SSLError("SSLCreateServerContext(): cannot read the key algorithm of the certificate the name is served by");
+        ctx = nullptr;
+      } else if (!SSL_CTX_use_certificate_file(ctx.get(), cert_path, SSL_FILETYPE_PEM)) {
         SSLError("SSLCreateServerContext(): failed to load server certificate file: %s",
                  (!cert_path || cert_path[0] == '\0') ? "[empty file]" : cert_path);
+        ctx = nullptr;
+      } else if (auto const new_algorithm = leaf_key_algorithm(ctx.get());
+                 must_keep_algorithm && (new_algorithm == nullptr || OBJ_cmp(new_algorithm.get(), replaced_algorithm.get()) != 0)) {
+        SSLError(
+          "SSLCreateServerContext(): the certificate in %s has a %s key, but the name is served by one certificate with a %s "
+          "key, and an update has to keep the key algorithm",
+          cert_path, key_algorithm_name(new_algorithm.get()).c_str(), key_algorithm_name(replaced_algorithm.get()).c_str());
         ctx = nullptr;
       } else if (!key_path || key_path[0] == '\0') {
         key_path = cert_path;
