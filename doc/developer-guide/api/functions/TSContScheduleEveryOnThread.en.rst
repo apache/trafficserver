@@ -39,8 +39,7 @@ milliseconds but possibly more. Resolutions finer than roughly 5 milliseconds wi
 effective. Note that :arg:`contp` is required to have a mutex, which is provided to
 :func:`TSContCreate`.
 
-:arg:`every` must be greater than zero. Passing zero or a negative value is a
-programming error and triggers an assertion.
+:arg:`every` must be greater than zero.
 
 The return value can be used to cancel the scheduled event via :func:`TSActionCancel`. This
 is effective until the continuation :arg:`contp` is being dispatched. However, if it is

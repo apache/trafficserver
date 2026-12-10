@@ -39,9 +39,8 @@ belongs to :arg:`tp`. The :arg:`every` is an approximation, meaning it will be a
 not be effective. Note that :arg:`contp` is required to NOT have a mutex, since the continuation
 is scheduled on multiple threads. This means the continuation must handle synchronization itself.
 
-:arg:`every` must be greater than zero. Passing zero is a programming error and
-triggers an assertion. Negative values are reserved for internal use and are not a
-supported interface.
+:arg:`every` must be greater than zero. Negative values are reserved for internal
+use and are not a supported interface.
 
 The return value can be used to cancel the scheduled event via :func:`TSActionCancel`. This
 is effective until the continuation :arg:`contp` is being dispatched. However, if it is
