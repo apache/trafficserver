@@ -36,8 +36,8 @@ EARLY_RESPONSE = b'HTTP/1.1 420 Be Calm\r\nContent-Length: 0\r\nConnection: keep
 
 CONTINUE_RESPONSE = b'HTTP/1.1 100 Continue\r\n\r\n'
 
-# A 1xx that is neither 100 nor 103.  ATS dispatches those as final responses, so an origin
-# that sends one before reading the body is owed that body for good.
+# A 1xx that is neither 100 nor 103.  ATS forwards it as an interim response.  The origin
+# sends no final response after it, and the client closes without the body.
 INTERIM_RESPONSE = b'HTTP/1.1 199 Hold On\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n'
 
 REQUEST_LINE = re.compile(rb'[A-Z]+ \S+ HTTP/1\.[01]\r?\n')
@@ -153,8 +153,8 @@ def serve(conn: socket.socket, conn_id: int) -> None:
                 conn.sendall(EARLY_RESPONSE)
                 drain(conn, declared, conn_id)
             elif b' /interim' in target:
-                # A 1xx outside the interim set, sent before reading the body.  ATS treats
-                # this as a final response, so the declared body is never coming.
+                # An interim response other than 100, sent before reading the body.  The
+                # body does not come, because the client waits for a 100 that is not sent.
                 conn.sendall(INTERIM_RESPONSE)
                 drain(conn, declared, conn_id)
             elif b' /complete' in target:
