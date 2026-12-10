@@ -27,9 +27,9 @@
 #include "tscore/ink_assert.h"
 #include "tscore/ink_platform.h"
 #include "tscore/CryptoHash.h"
-#include "tscore/SHA256.h"
 
 #if TS_ENABLE_FIPS == 1
+#include "tscore/SHA256.h"
 CryptoContext::HashType CryptoContext::Setting = CryptoContext::SHA256;
 #else
 #include "tscore/MD5.h"

@@ -54,6 +54,7 @@
 #include "tscore/ink_cap.h"
 #include "tscore/ink_mutex.h"
 #include "tscore/Filenames.h"
+#include "tsutil/Digest.h"
 #if TS_USE_QUIC == 1
 #include "iocore/net/QUICSupport.h"
 #endif
@@ -1437,6 +1438,9 @@ SSLPostConfigInitialize()
       char err_buf[256] = {0};
       ERR_error_string_n(ERR_get_error(), err_buf, sizeof(err_buf));
       Error("Could not load SSL engine configuration file %s: %s", SSLConfigParams::engine_conf_file, err_buf);
+    } else {
+      // Digests resolved before this file was loaded may come from a provider it replaces, such as FIPS.
+      ts::digest_algorithms_reload();
     }
   }
 }

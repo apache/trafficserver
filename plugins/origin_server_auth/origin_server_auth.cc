@@ -35,9 +35,6 @@
 #include <string>
 #include <unordered_map>
 
-#include <openssl/sha.h>
-#include <openssl/hmac.h>
-
 #include <chrono>
 #include <atomic>
 #include <thread>
@@ -47,6 +44,7 @@
 #include <ts/ts.h>
 #include <ts/remap.h>
 #include <ts/remap_version.h>
+#include <tsutil/Digest.h>
 #include <tsutil/TsSharedMutex.h>
 #include <utility>
 #include "ts/apidefs.h"
@@ -958,7 +956,8 @@ S3Request::authorizeAwsV4(S3Config *s3)
   AwsAuthV4 util(api, &now, /* signPayload */ false, s3->keyid(), s3->keyid_len(), s3->secret(), s3->secret_len(), "s3", 2,
                  s3->v4includeHeaders(), s3->v4excludeHeaders(), s3->v4RegionMap());
   String    payloadHash = util.getPayloadHash();
-  if (!set_header(X_AMZ_CONTENT_SHA256.c_str(), X_AMZ_CONTENT_SHA256.length(), payloadHash.c_str(), payloadHash.length())) {
+  if (payloadHash.empty() ||
+      !set_header(X_AMZ_CONTENT_SHA256.c_str(), X_AMZ_CONTENT_SHA256.length(), payloadHash.c_str(), payloadHash.length())) {
     return TS_HTTP_STATUS_INTERNAL_SERVER_ERROR;
   }
 
@@ -1090,35 +1089,33 @@ S3Request::authorizeAwsV2(S3Config *s3)
   }
 
   // Produce the SHA1 MAC digest
-  HMAC_CTX     *ctx;
-  unsigned int  hmac_len;
-  size_t        hmac_b64_len;
-  unsigned char hmac[SHA_DIGEST_LENGTH];
-  char          hmac_b64[SHA_DIGEST_LENGTH * 2];
+  constexpr size_t hmac_len = ts::digest_size(ts::DigestAlgorithm::SHA1);
+  size_t           hmac_b64_len;
+  unsigned char    hmac[hmac_len];
+  char             hmac_b64[hmac_len * 2];
+  ts::Hmac         ctx{ts::DigestAlgorithm::SHA1, s3->secret(), static_cast<size_t>(s3->secret_len())};
 
-  ctx = HMAC_CTX_new();
-  HMAC_Init_ex(ctx, s3->secret(), s3->secret_len(), EVP_sha1(), nullptr);
-  HMAC_Update(ctx, (unsigned char *)method, method_len);
-  HMAC_Update(ctx, reinterpret_cast<const unsigned char *>("\n"), 1);
-  HMAC_Update(ctx, (unsigned char *)con_md5, con_md5_len);
-  HMAC_Update(ctx, reinterpret_cast<const unsigned char *>("\n"), 1);
-  HMAC_Update(ctx, (unsigned char *)con_type, con_type_len);
-  HMAC_Update(ctx, reinterpret_cast<const unsigned char *>("\n"), 1);
-  HMAC_Update(ctx, reinterpret_cast<unsigned char *>(date), date_len);
-  HMAC_Update(ctx, reinterpret_cast<const unsigned char *>("\n/"), 2);
+  ctx.update(method, method_len);
+  ctx.update("\n", 1);
+  ctx.update(con_md5, con_md5_len);
+  ctx.update("\n", 1);
+  ctx.update(con_type, con_type_len);
+  ctx.update("\n", 1);
+  ctx.update(date, date_len);
+  ctx.update("\n/", 2);
 
   if (host && host_endp) {
-    HMAC_Update(ctx, (unsigned char *)host, host_endp - host);
-    HMAC_Update(ctx, reinterpret_cast<const unsigned char *>("/"), 1);
+    ctx.update(host, host_endp - host);
+    ctx.update("/", 1);
   }
 
-  HMAC_Update(ctx, (unsigned char *)path, path_len);
+  ctx.update(path, path_len);
 
-  HMAC_Final(ctx, hmac, &hmac_len);
-  HMAC_CTX_free(ctx);
+  bool const signed_ok = ctx.finalize(hmac);
 
   // Do the Base64 encoding and set the Authorization header.
-  if (TS_SUCCESS == TSBase64Encode(reinterpret_cast<const char *>(hmac), hmac_len, hmac_b64, sizeof(hmac_b64) - 1, &hmac_b64_len)) {
+  if (signed_ok &&
+      TS_SUCCESS == TSBase64Encode(reinterpret_cast<const char *>(hmac), hmac_len, hmac_b64, sizeof(hmac_b64) - 1, &hmac_b64_len)) {
     char auth[256]; // This is way bigger than any string we can think of.
     int  auth_len = snprintf(auth, sizeof(auth), "AWS %s:%.*s", s3->keyid(), static_cast<int>(hmac_b64_len), hmac_b64);
 

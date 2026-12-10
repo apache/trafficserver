@@ -36,6 +36,9 @@ target_link_libraries(benchmark_SharedMutex PRIVATE Catch2::Catch2 ts::tscore li
 add_executable(benchmark_Metrics benchmark_Metrics.cc)
 target_link_libraries(benchmark_Metrics PRIVATE Catch2::Catch2 ts::tsutil libswoc::libswoc)
 
+add_executable(benchmark_Digest benchmark_Digest.cc)
+target_link_libraries(benchmark_Digest PRIVATE Catch2::Catch2WithMain ts::tscore ts::tsutil OpenSSL::Crypto)
+
 add_executable(benchmark_Random benchmark_Random.cc)
 target_link_libraries(benchmark_Random PRIVATE Catch2::Catch2WithMain ts::tscore)
 
