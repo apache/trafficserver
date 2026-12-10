@@ -16,15 +16,17 @@
   limitations under the License.
 */
 
-#include <openssl/md5.h>
-#include <openssl/sha.h>
-#include <openssl/hmac.h>
+#include "tsutil/Digest.h"
 #include "ts_lua_string.h"
 #include "ts_lua_util.h"
 
 #define TS_LUA_MD5_DIGEST_LENGTH    16
 #define TS_LUA_SHA1_DIGEST_LENGTH   20
 #define TS_LUA_SHA256_DIGEST_LENGTH 32
+
+static_assert(TS_LUA_MD5_DIGEST_LENGTH == ts::digest_size(ts::DigestAlgorithm::MD5));
+static_assert(TS_LUA_SHA1_DIGEST_LENGTH == ts::digest_size(ts::DigestAlgorithm::SHA1));
+static_assert(TS_LUA_SHA256_DIGEST_LENGTH == ts::digest_size(ts::DigestAlgorithm::SHA256));
 
 static int ts_lua_md5(lua_State *L);
 static int ts_lua_md5_bin(lua_State *L);
@@ -107,9 +109,8 @@ ts_lua_md5(lua_State *L)
   u_char *src;
   size_t  slen;
 
-  MD5_CTX md5_ctx;
-  u_char  md5_buf[TS_LUA_MD5_DIGEST_LENGTH];
-  u_char  hex_buf[2 * sizeof(md5_buf)];
+  u_char md5_buf[TS_LUA_MD5_DIGEST_LENGTH];
+  u_char hex_buf[2 * sizeof(md5_buf)];
 
   if (lua_gettop(L) != 1) {
     return luaL_error(L, "expecting one argument");
@@ -123,9 +124,9 @@ ts_lua_md5(lua_State *L)
     src = (u_char *)luaL_checklstring(L, 1, &slen);
   }
 
-  MD5_Init(&md5_ctx);
-  MD5_Update(&md5_ctx, src, slen);
-  MD5_Final(md5_buf, &md5_ctx);
+  if (!ts::Digest::hash(ts::DigestAlgorithm::MD5, src, slen, md5_buf)) {
+    return luaL_error(L, "unable to compute the digest");
+  }
 
   ts_lua_hex_dump(hex_buf, md5_buf, sizeof(md5_buf));
 
@@ -140,8 +141,7 @@ ts_lua_md5_bin(lua_State *L)
   u_char *src;
   size_t  slen;
 
-  MD5_CTX md5_ctx;
-  u_char  md5_buf[TS_LUA_MD5_DIGEST_LENGTH];
+  u_char md5_buf[TS_LUA_MD5_DIGEST_LENGTH];
 
   if (lua_gettop(L) != 1) {
     return luaL_error(L, "expecting one argument");
@@ -155,9 +155,9 @@ ts_lua_md5_bin(lua_State *L)
     src = (u_char *)luaL_checklstring(L, 1, &slen);
   }
 
-  MD5_Init(&md5_ctx);
-  MD5_Update(&md5_ctx, src, slen);
-  MD5_Final(md5_buf, &md5_ctx);
+  if (!ts::Digest::hash(ts::DigestAlgorithm::MD5, src, slen, md5_buf)) {
+    return luaL_error(L, "unable to compute the digest");
+  }
 
   lua_pushlstring(L, (char *)md5_buf, sizeof(md5_buf));
 
@@ -170,9 +170,8 @@ ts_lua_sha1(lua_State *L)
   u_char *src;
   size_t  slen;
 
-  SHA_CTX sha;
-  u_char  sha_buf[TS_LUA_SHA1_DIGEST_LENGTH];
-  u_char  hex_buf[2 * sizeof(sha_buf)];
+  u_char sha_buf[TS_LUA_SHA1_DIGEST_LENGTH];
+  u_char hex_buf[2 * sizeof(sha_buf)];
 
   if (lua_gettop(L) != 1) {
     return luaL_error(L, "expecting one argument");
@@ -186,9 +185,9 @@ ts_lua_sha1(lua_State *L)
     src = (u_char *)luaL_checklstring(L, 1, &slen);
   }
 
-  SHA1_Init(&sha);
-  SHA1_Update(&sha, src, slen);
-  SHA1_Final(sha_buf, &sha);
+  if (!ts::Digest::hash(ts::DigestAlgorithm::SHA1, src, slen, sha_buf)) {
+    return luaL_error(L, "unable to compute the digest");
+  }
 
   ts_lua_hex_dump(hex_buf, sha_buf, sizeof(sha_buf));
   lua_pushlstring(L, (char *)hex_buf, sizeof(hex_buf));
@@ -202,8 +201,7 @@ ts_lua_sha1_bin(lua_State *L)
   u_char *src;
   size_t  slen;
 
-  SHA_CTX sha;
-  u_char  sha_buf[TS_LUA_SHA1_DIGEST_LENGTH];
+  u_char sha_buf[TS_LUA_SHA1_DIGEST_LENGTH];
 
   if (lua_gettop(L) != 1) {
     return luaL_error(L, "expecting one argument");
@@ -217,9 +215,9 @@ ts_lua_sha1_bin(lua_State *L)
     src = (u_char *)luaL_checklstring(L, 1, &slen);
   }
 
-  SHA1_Init(&sha);
-  SHA1_Update(&sha, src, slen);
-  SHA1_Final(sha_buf, &sha);
+  if (!ts::Digest::hash(ts::DigestAlgorithm::SHA1, src, slen, sha_buf)) {
+    return luaL_error(L, "unable to compute the digest");
+  }
 
   lua_pushlstring(L, (char *)sha_buf, sizeof(sha_buf));
 
@@ -232,9 +230,8 @@ ts_lua_sha256(lua_State *L)
   u_char *src;
   size_t  slen;
 
-  SHA256_CTX sha;
-  u_char     sha_buf[TS_LUA_SHA256_DIGEST_LENGTH];
-  u_char     hex_buf[2 * sizeof(sha_buf)];
+  u_char sha_buf[TS_LUA_SHA256_DIGEST_LENGTH];
+  u_char hex_buf[2 * sizeof(sha_buf)];
 
   if (lua_gettop(L) != 1) {
     return luaL_error(L, "expecting one argument");
@@ -248,9 +245,9 @@ ts_lua_sha256(lua_State *L)
     src = (u_char *)luaL_checklstring(L, 1, &slen);
   }
 
-  SHA256_Init(&sha);
-  SHA256_Update(&sha, src, slen);
-  SHA256_Final(sha_buf, &sha);
+  if (!ts::Digest::hash(ts::DigestAlgorithm::SHA256, src, slen, sha_buf)) {
+    return luaL_error(L, "unable to compute the digest");
+  }
 
   ts_lua_hex_dump(hex_buf, sha_buf, sizeof(sha_buf));
   lua_pushlstring(L, (char *)hex_buf, sizeof(hex_buf));
@@ -264,8 +261,7 @@ ts_lua_sha256_bin(lua_State *L)
   u_char *src;
   size_t  slen;
 
-  SHA256_CTX sha;
-  u_char     sha_buf[TS_LUA_SHA256_DIGEST_LENGTH];
+  u_char sha_buf[TS_LUA_SHA256_DIGEST_LENGTH];
 
   if (lua_gettop(L) != 1) {
     return luaL_error(L, "expecting one argument");
@@ -279,9 +275,9 @@ ts_lua_sha256_bin(lua_State *L)
     src = (u_char *)luaL_checklstring(L, 1, &slen);
   }
 
-  SHA256_Init(&sha);
-  SHA256_Update(&sha, src, slen);
-  SHA256_Final(sha_buf, &sha);
+  if (!ts::Digest::hash(ts::DigestAlgorithm::SHA256, src, slen, sha_buf)) {
+    return luaL_error(L, "unable to compute the digest");
+  }
 
   lua_pushlstring(L, (char *)sha_buf, sizeof(sha_buf));
 
@@ -299,9 +295,8 @@ ts_lua_hmac_md5(lua_State *L)
   unsigned char *key_bin;
   unsigned int   key_bin_len;
 
-  u_char       sha_buf[TS_LUA_MD5_DIGEST_LENGTH] = {0};
-  u_char       hex_buf[2 * sizeof(sha_buf)]      = {0};
-  unsigned int output_length;
+  u_char sha_buf[TS_LUA_MD5_DIGEST_LENGTH] = {0};
+  u_char hex_buf[2 * sizeof(sha_buf)]      = {0};
 
   if (lua_gettop(L) != 2) {
     return luaL_error(L, "expecting two arguments");
@@ -334,7 +329,10 @@ ts_lua_hmac_md5(lua_State *L)
   }
   key_bin_len = klen / 2;
 
-  HMAC(EVP_md5(), key_bin, key_bin_len, src, slen, sha_buf, &output_length);
+  if (!ts::Hmac::hash(ts::DigestAlgorithm::MD5, key_bin, key_bin_len, src, slen, sha_buf)) {
+    TSfree(key_bin);
+    return luaL_error(L, "unable to compute the HMAC");
+  }
 
   ts_lua_hex_dump(hex_buf, sha_buf, sizeof(sha_buf));
   lua_pushlstring(L, (char *)hex_buf, sizeof(hex_buf));
@@ -354,9 +352,8 @@ ts_lua_hmac_sha1(lua_State *L)
   unsigned char *key_bin;
   unsigned int   key_bin_len;
 
-  u_char       sha_buf[TS_LUA_SHA1_DIGEST_LENGTH] = {0};
-  u_char       hex_buf[2 * sizeof(sha_buf)]       = {0};
-  unsigned int output_length;
+  u_char sha_buf[TS_LUA_SHA1_DIGEST_LENGTH] = {0};
+  u_char hex_buf[2 * sizeof(sha_buf)]       = {0};
 
   if (lua_gettop(L) != 2) {
     return luaL_error(L, "expecting two arguments");
@@ -389,7 +386,10 @@ ts_lua_hmac_sha1(lua_State *L)
   }
   key_bin_len = klen / 2;
 
-  HMAC(EVP_sha1(), key_bin, key_bin_len, src, slen, sha_buf, &output_length);
+  if (!ts::Hmac::hash(ts::DigestAlgorithm::SHA1, key_bin, key_bin_len, src, slen, sha_buf)) {
+    TSfree(key_bin);
+    return luaL_error(L, "unable to compute the HMAC");
+  }
 
   ts_lua_hex_dump(hex_buf, sha_buf, sizeof(sha_buf));
   lua_pushlstring(L, (char *)hex_buf, sizeof(hex_buf));
@@ -409,9 +409,8 @@ ts_lua_hmac_sha256(lua_State *L)
   unsigned char *key_bin;
   unsigned int   key_bin_len;
 
-  u_char       sha_buf[TS_LUA_SHA256_DIGEST_LENGTH] = {0};
-  u_char       hex_buf[2 * sizeof(sha_buf)]         = {0};
-  unsigned int output_length;
+  u_char sha_buf[TS_LUA_SHA256_DIGEST_LENGTH] = {0};
+  u_char hex_buf[2 * sizeof(sha_buf)]         = {0};
 
   if (lua_gettop(L) != 2) {
     return luaL_error(L, "expecting two arguments");
@@ -444,7 +443,10 @@ ts_lua_hmac_sha256(lua_State *L)
   }
   key_bin_len = klen / 2;
 
-  HMAC(EVP_sha256(), key_bin, key_bin_len, src, slen, sha_buf, &output_length);
+  if (!ts::Hmac::hash(ts::DigestAlgorithm::SHA256, key_bin, key_bin_len, src, slen, sha_buf)) {
+    TSfree(key_bin);
+    return luaL_error(L, "unable to compute the HMAC");
+  }
 
   ts_lua_hex_dump(hex_buf, sha_buf, sizeof(sha_buf));
   lua_pushlstring(L, (char *)hex_buf, sizeof(hex_buf));

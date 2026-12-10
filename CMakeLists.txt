@@ -656,6 +656,25 @@ check_cxx_source_compiles(
   }"
   HAVE_SSL_GET_LOCAL_SIGNATURE_NIDS
 )
+# Whether digest and HMAC contexts hold their hash state inline, as in BoringSSL since API 36. Contexts on the stack then
+# never allocate, so the one-shot ts::Digest::hash and ts::Hmac::hash and the cache-key hashers use them instead of
+# pooling heap-allocated contexts.
+check_cxx_source_compiles(
+  "#include <openssl/evp.h>
+  #include <openssl/hmac.h>
+  #include <type_traits>
+  static_assert(std::is_array<decltype(EVP_MD_CTX::md_data)>::value, \"hash state is behind a pointer\");
+  int main() {
+    EVP_MD_CTX md_ctx;
+    HMAC_CTX hmac_ctx;
+    EVP_MD_CTX_init(&md_ctx);
+    HMAC_CTX_init(&hmac_ctx);
+    EVP_MD_CTX_cleanup(&md_ctx);
+    HMAC_CTX_cleanup(&hmac_ctx);
+    return 0;
+  }"
+  HAVE_INLINE_EVP_MD_CTX
+)
 check_symbol_exists(SSL_set_max_early_data "openssl/ssl.h" HAVE_SSL_SET_MAX_EARLY_DATA)
 check_symbol_exists(SSL_read_early_data "openssl/ssl.h" HAVE_SSL_READ_EARLY_DATA)
 check_symbol_exists(SSL_write_early_data "openssl/ssl.h" HAVE_SSL_WRITE_EARLY_DATA)
@@ -669,7 +688,6 @@ check_symbol_exists(SSL_CTX_set1_cert_comp_preference "openssl/ssl.h" HAVE_SSL_C
 check_symbol_exists(SSL_get_all_async_fds openssl/ssl.h TS_USE_TLS_ASYNC)
 check_symbol_exists(OSSL_PARAM_construct_end "openssl/params.h" HAVE_OSSL_PARAM_CONSTRUCT_END)
 check_symbol_exists(TLS1_3_VERSION "openssl/ssl.h" TS_USE_TLS13)
-check_symbol_exists(MD5_Init "openssl/md5.h" HAVE_MD5_INIT)
 check_symbol_exists(sysctlbyname "sys/sysctl.h" HAVE_SYSCTLBYNAME)
 
 if(SSLLIB_IS_AT_LEAST_OPENSSL3)
