@@ -435,8 +435,8 @@ its output has more metrics than before, in each format.
   stray, or unclosed modifiers. Validate existing rules before upgrading.
 * :ref:`admin-plugins-regex-remap` - Malformed configurations in
   :file:`remap.config` (invalid plugin options, missing regex or substitution
-  patterns, regex compilation failures, or unknown/malformed ``@`` rule options)
-  now fail instance initialization (``TS_ERROR``) instead of logging an error and
+  patterns, regex compilation failures, unknown/malformed ``@`` rule options, or
+  unresolved ``@strategy`` names) now fail instance initialization (``TS_ERROR``) instead of logging an error and
   skipping invalid lines, causing :file:`remap.config` load or reload to fail.
   Check explicit values on ``@caseless`` and ``@lowercase_substitutions``:
   ``=0`` now disables the flag, ``=1`` enables it, and other explicit values
