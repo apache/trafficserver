@@ -92,6 +92,7 @@ enum GeoQualifiers {
   GEO_QUAL_COUNTRY_ISO,
   GEO_QUAL_ASN,
   GEO_QUAL_ASN_NAME,
+  GEO_QUAL_CONTINENT,
 };
 
 // ID data
