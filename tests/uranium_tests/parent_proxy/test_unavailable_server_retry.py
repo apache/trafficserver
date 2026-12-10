@@ -22,8 +22,8 @@ import pytest
 from tools.uranium.services import ATS, ATSFactory, DNSServer, ServiceFactory, VerifierServer, wait_for_file_lines
 
 REPLAY_DIR = Path(__file__).parent / "replays"
-PRIMARY_REPLAY = REPLAY_DIR / "strategies_retry_primary.replay.yaml"
-CLIENT_REPLAY = REPLAY_DIR / "strategies_retry_unavailable.replay.yaml"
+PRIMARY_REPLAY = REPLAY_DIR / "unavailable_server_retry_primary.replay.yaml"
+CLIENT_REPLAY = REPLAY_DIR / "unavailable_server_retry.replay.yaml"
 
 
 def _strategies_yaml(primary_port: int, secondary_port: int) -> str:
@@ -161,7 +161,7 @@ def _assert_diags_markdown(ats: ATS, *, expected_down: tuple[str, ...]) -> None:
 
 
 @pytest.mark.parametrize("use_strategies", [False, True], ids=["parent_config", "strategies"])
-def test_strategies_unavailable_server_retry(
+def test_unavailable_server_retry(
     ats_factory: ATSFactory,
     services: ServiceFactory,
     use_strategies: bool,
