@@ -358,7 +358,8 @@ EThread::fire_ready_events(ink_hrtime loop_start_time)
   // while that queue is not empty, so on a thread whose tail handler sleeps as long as it is asked, as a net thread's
   // does, an immediate event left there would wait that long and a timer re-armed for less would fire only every
   // DELAY_FOR_RETRY. Sorting the queue again here, which also takes in what other threads sent meanwhile, runs the
-  // immediate events now and files the timers where they set how long the thread sleeps.
+  // immediate events now and files the timers and the poll events, so the poll events below include the new ones and
+  // the timers set how long the thread sleeps.
   result.event_time = process_queue(&NegativeQueue, &result.ev_count, result.event_time);
 
   // execute any negative (poll) events
@@ -378,9 +379,9 @@ EThread::get_sleep_time(ink_hrtime event_time, Metrics::Slice *current_slice)
     if (EventQueueExternal.localQueue.empty()) {
       sleep_time = std::min(sleep_time, HRTIME_MSECONDS(thread_max_heartbeat_mseconds));
     } else {
-      // What is left here was queued after the timed events ran, mostly by the poll events: their next run, a retry
-      // after a missed lock, or an event they scheduled. Wake within DELAY_FOR_RETRY to run it; an immediate event
-      // queued here can still wait that long.
+      // What is left here was queued after the timed events ran, by the poll events or the between-events hook: their next run, a
+      // retry after a missed lock, or an event they scheduled. Wake within DELAY_FOR_RETRY to run it; an immediate event queued
+      // here can still wait that long.
       sleep_time = std::min(sleep_time, DELAY_FOR_RETRY);
     }
     ++(current_slice->_wait);

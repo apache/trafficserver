@@ -43,10 +43,10 @@ namespace
 constexpr ink_hrtime FOLLOW_UP_DELAY_MAX = HRTIME_MSECONDS(5);
 constexpr int        FOLLOW_UP_TRIALS    = 20;
 
-// While the nearest 5 ms timer bucket holds an event, the thread sleeps at most 2.5 ms and then fires everything in it,
-// so a timer re-armed for 1 ms fires about every 2.5 ms. A loop that left it in the local queue would fire it only
-// when the 10 ms sleep ended, never sooner. The bound on the median interval sits between the two with room for a
-// loaded or sanitized build, and the median ignores the odd firing a busy host delays.
+// While the first timer bucket (events due within 5 ms) holds an event, the thread sleeps at most 2.5 ms and then fires everything
+// in it, so a timer re-armed for 1 ms fires about every 2.5 ms. A loop that left it in the local queue would fire it only when the
+// 10 ms sleep ended, on this otherwise idle thread. The bound on the median interval sits between the two with room for a loaded or
+// sanitized build, and the median ignores the odd firing a busy host delays.
 constexpr ink_hrtime REARM_INTERVAL            = HRTIME_MSECONDS(1);
 constexpr int        REARM_COUNT               = 50;
 constexpr ink_hrtime REARM_MEDIAN_INTERVAL_MAX = HRTIME_MSECONDS(8);
@@ -211,7 +211,8 @@ private:
 };
 
 // A timed event that starts a poll event on its own thread, so the poll lands in the local queue while the timed
-// events run, the case the loop now sorts before it runs the poll events.
+// events run. The loop must still run it as a poll event after it sorts that queue again. This case passes on the old
+// loop as well, which ran the poll one loop later; it guards that the extra sort keeps poll events running as polls.
 class TimerStartingPoll : public Continuation
 {
 public:
@@ -284,7 +285,7 @@ TEST_CASE("A poll event a timed event starts still runs as a poll event", "[ioco
   auto *timer = new TimerStartingPoll{new_ProxyMutex(), *poll};
   thread->schedule_in(timer, HRTIME_MSECONDS(1));
   REQUIRE(poll->done.wait_until_set());
-  CHECK(std::all_of(poll->codes.begin(), poll->codes.end(), [](int code) { return code == EVENT_POLL; }));
+  CHECK(poll->codes == std::vector<int>(CountingPoll::RUNS, EVENT_POLL));
   delete timer;
   delete poll;
 }
