@@ -279,7 +279,8 @@ ThreadAffinityInitializer::set_affinity(int, Event *)
 #else
     Dbg(dbg_ctl_iocore_thread, "EThread: %d %s: %d", _name, obj->logical_index);
 #endif // HWLOC_API_VERSION
-    hwloc_set_thread_cpubind(ink_get_topology(), t->tid, obj->cpuset, HWLOC_CPUBIND_STRICT);
+    // This initializer runs on the new thread before its creator has necessarily stored tid.
+    hwloc_set_thread_cpubind(ink_get_topology(), ink_thread_self(), obj->cpuset, HWLOC_CPUBIND_STRICT);
   } else {
     Warning("hwloc returned an unexpected number of objects -- CPU affinity disabled");
   }

@@ -32,31 +32,16 @@ struct PollDescriptor;
 
 using EventLoop = PollDescriptor *;
 
-#define USE_EDGE_TRIGGER_EPOLL  1
-#define USE_EDGE_TRIGGER_KQUEUE 1
-#define USE_EDGE_TRIGGER_PORT   1
-
 #if TS_USE_EPOLL
 #ifndef EPOLLEXCLUSIVE
 #define EPOLLEXCLUSIVE 0
 #endif
-#ifdef USE_EDGE_TRIGGER_EPOLL
-#define USE_EDGE_TRIGGER 1
-#define EVENTIO_READ     (EPOLLIN | EPOLLET)
-#define EVENTIO_WRITE    (EPOLLOUT | EPOLLET)
-#else
-#define EVENTIO_READ  EPOLLIN
-#define EVENTIO_WRITE EPOLLOUT
-#endif
+#define EVENTIO_READ  (EPOLLIN | EPOLLET)
+#define EVENTIO_WRITE (EPOLLOUT | EPOLLET)
 #define EVENTIO_ERROR (EPOLLERR | EPOLLPRI | EPOLLHUP)
 #endif
 #if TS_USE_KQUEUE
-#ifdef USE_EDGE_TRIGGER_KQUEUE
-#define USE_EDGE_TRIGGER    1
 #define INK_EV_EDGE_TRIGGER EV_CLEAR
-#else
-#define INK_EV_EDGE_TRIGGER 0
-#endif
 #include <sys/event.h>
 #define INK_EVP_IN    0x001
 #define INK_EVP_PRI   0x002
@@ -67,21 +52,18 @@ using EventLoop = PollDescriptor *;
 #define EVENTIO_WRITE INK_EVP_OUT
 #define EVENTIO_ERROR (0x010 | 0x002 | 0x020) // ERR PRI HUP
 #endif
+#if !(TS_USE_EPOLL || TS_USE_KQUEUE)
+#error "no event backend - define either TS_USE_EPOLL or TS_USE_KQUEUE"
+#endif
 
 /// Unified API for setting and clearing kernel and epoll events.
 struct EventIO {
   int fd = -1; ///< file descriptor, often a system port
-#if TS_USE_KQUEUE || TS_USE_EPOLL && !defined(USE_EDGE_TRIGGER)
+#if TS_USE_KQUEUE
   int events = 0; ///< a bit mask of enabled events
 #endif
   std::atomic<EventLoop> event_loop{nullptr}; ///< the assigned event loop
   bool                   syscall = true;      ///< if false, disable all functionality (for QUIC)
-
-  /** Alter the events that will trigger the continuation, for level triggered I/O.
-     @param events add with positive mask(+EVENTIO_READ), or remove with negative mask (-EVENTIO_READ)
-     @return int the number of events created, -1 is error
-   */
-  int modify(int events);
 
   /** Refresh the existing events (i.e. KQUEUE EV_CLEAR), for edge triggered I/O
      @param events mask of events
@@ -104,7 +86,7 @@ struct EventIO {
   operator=(EventIO const &that)
   {
     fd = that.fd;
-#if TS_USE_KQUEUE || TS_USE_EPOLL && !defined(USE_EDGE_TRIGGER)
+#if TS_USE_KQUEUE
     events = that.events;
 #endif
     event_loop.store(that.event_loop.load());

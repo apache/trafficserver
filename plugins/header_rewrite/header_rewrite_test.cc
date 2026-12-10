@@ -662,6 +662,33 @@ lookup_country(MMDB_s &mmdb, const char *ip)
   return "(not_found)";
 }
 
+static std::string
+lookup_continent(MMDB_s &mmdb, const char *ip)
+{
+  int                  gai_error, mmdb_error;
+  MMDB_lookup_result_s result = MMDB_lookup_string(&mmdb, ip, &gai_error, &mmdb_error);
+
+  if (gai_error != 0 || MMDB_SUCCESS != mmdb_error || !result.found_entry) {
+    return "(lookup_failed)";
+  }
+
+  MMDB_entry_data_s entry_data;
+
+  // Try nested path first (GeoLite2 style)
+  int status = MMDB_get_value(&result.entry, &entry_data, "continent", "code", NULL);
+  if (MMDB_SUCCESS == status && entry_data.has_data && entry_data.type == MMDB_DATA_TYPE_UTF8_STRING) {
+    return std::string(entry_data.utf8_string, entry_data.data_size);
+  }
+
+  // Try flat path (vendor style)
+  status = MMDB_get_value(&result.entry, &entry_data, "continent", NULL);
+  if (MMDB_SUCCESS == status && entry_data.has_data && entry_data.type == MMDB_DATA_TYPE_UTF8_STRING) {
+    return std::string(entry_data.utf8_string, entry_data.data_size);
+  }
+
+  return "(not_found)";
+}
+
 static uint32_t
 lookup_asn(MMDB_s &mmdb, const char *ip)
 {
@@ -712,6 +739,14 @@ test_flat_schema()
     ++errors;
   } else {
     std::cout << "  PASS: flat 1.2.3.4 country = " << country << std::endl;
+  }
+
+  std::string continent = lookup_continent(mmdb, "1.2.3.4");
+  if (continent != "AS") {
+    std::cerr << "FAIL: flat schema 1.2.3.4 expected continent 'AS', got '" << continent << "'" << std::endl;
+    ++errors;
+  } else {
+    std::cout << "  PASS: flat 1.2.3.4 continent = " << continent << std::endl;
   }
 
   uint32_t asn = lookup_asn(mmdb, "8.8.8.8");
@@ -767,6 +802,14 @@ test_nested_schema()
     ++errors;
   } else {
     std::cout << "  PASS: nested 1.2.3.4 country = " << country << std::endl;
+  }
+
+  std::string continent = lookup_continent(mmdb, "1.2.3.4");
+  if (continent != "AS") {
+    std::cerr << "FAIL: nested schema 1.2.3.4 expected continent 'AS', got '" << continent << "'" << std::endl;
+    ++errors;
+  } else {
+    std::cout << "  PASS: nested 1.2.3.4 continent = " << continent << std::endl;
   }
 
   uint32_t asn = lookup_asn(mmdb, "8.8.8.8");

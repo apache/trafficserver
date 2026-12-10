@@ -210,7 +210,7 @@ protected:
   // TLSCertSwitchSupport
   bool           _isTryingRenegotiation() const override;
   shared_SSL_CTX _lookupContextByName(std::string const &servername, SSLCertContextType ctxType) override;
-  shared_SSL_CTX _lookupContextByIP() override;
+  shared_SSL_CTX _lookupContextByIP(SSLCertContextType ctxType) override;
 
   // TLSEventSupport
   bool
@@ -223,6 +223,12 @@ protected:
   _switch_to_tunneling_mode() override
   {
     // FIXME Not supported
+  }
+  bool
+  _is_handshake_rejected() const override
+  {
+    // FIXME Not supported
+    return false;
   }
 
 private:

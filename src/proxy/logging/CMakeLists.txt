@@ -62,7 +62,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_LogUtils tscore ts::inkevent records Catch2::Catch2WithMain)
   add_catch2_test(NAME test_LogUtils COMMAND test_LogUtils)
 
-  add_executable(test_RolledLogDeleter LogUtils.cc RolledLogDeleter.cc unit-tests/test_LogUtils.cc)
+  add_executable(test_RolledLogDeleter LogUtils.cc RolledLogDeleter.cc unit-tests/test_RolledLogDeleter.cc)
   target_compile_definitions(test_RolledLogDeleter PRIVATE TEST_LOG_UTILS)
   target_link_libraries(test_RolledLogDeleter tscore ts::inkevent records Catch2::Catch2WithMain)
   add_catch2_test(NAME test_RolledLogDeleter COMMAND test_RolledLogDeleter)

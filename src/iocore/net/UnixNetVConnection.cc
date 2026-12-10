@@ -50,32 +50,6 @@ DbgCtl dbg_ctl_iocore_net{"iocore_net"};
 } // end anonymous namespace
 
 //
-// Reschedule a UnixNetVConnection by moving it
-// onto or off of the ready_list
-//
-static inline void
-read_reschedule(NetHandler *nh, UnixNetVConnection *vc)
-{
-  vc->ep.refresh(EVENTIO_READ);
-  if (vc->read.triggered && vc->read.enabled) {
-    nh->read_ready_list.in_or_enqueue(vc);
-  } else {
-    nh->read_ready_list.remove(vc);
-  }
-}
-
-static inline void
-write_reschedule(NetHandler *nh, UnixNetVConnection *vc)
-{
-  vc->ep.refresh(EVENTIO_WRITE);
-  if (vc->write.triggered && vc->write.enabled) {
-    nh->write_ready_list.in_or_enqueue(vc);
-  } else {
-    nh->write_ready_list.remove(vc);
-  }
-}
-
-//
 // Signal an event
 //
 static inline int
@@ -155,7 +129,7 @@ read_signal_done(int event, NetHandler *nh, UnixNetVConnection *vc)
   if (read_signal_and_update(event, vc) == EVENT_DONE) {
     return EVENT_DONE;
   } else {
-    read_reschedule(nh, vc);
+    nh->run_queue.reschedule_read(vc);
     return EVENT_CONT;
   }
 }
@@ -167,7 +141,7 @@ write_signal_done(int event, NetHandler *nh, UnixNetVConnection *vc)
   if (write_signal_and_update(event, vc) == EVENT_DONE) {
     return EVENT_DONE;
   } else {
-    write_reschedule(nh, vc);
+    nh->run_queue.reschedule_write(vc);
     return EVENT_CONT;
   }
 }
@@ -367,20 +341,18 @@ UnixNetVConnection::reenable(VIO *vio)
   ink_release_assert(!closed);
   if (nh->mutex->thread_holding == t) {
     if (vio == &read.vio) {
-      ep.modify(EVENTIO_READ);
       ep.refresh(EVENTIO_READ);
       if (read.triggered) {
-        nh->read_ready_list.in_or_enqueue(this);
+        nh->run_queue.read_ready_list.in_or_enqueue(this);
       } else {
-        nh->read_ready_list.remove(this);
+        nh->run_queue.read_ready_list.remove(this);
       }
     } else {
-      ep.modify(EVENTIO_WRITE);
       ep.refresh(EVENTIO_WRITE);
       if (write.triggered) {
-        nh->write_ready_list.in_or_enqueue(this);
+        nh->run_queue.write_ready_list.in_or_enqueue(this);
       } else {
-        nh->write_ready_list.remove(this);
+        nh->run_queue.write_ready_list.remove(this);
       }
     }
   } else {
@@ -389,35 +361,29 @@ UnixNetVConnection::reenable(VIO *vio)
       if (vio == &read.vio) {
         int isin = ink_atomic_swap(&read.in_enabled_list, 1);
         if (!isin) {
-          nh->read_enable_list.push(this);
+          nh->run_queue.read_enable_list.push(this);
         }
       } else {
         int isin = ink_atomic_swap(&write.in_enabled_list, 1);
         if (!isin) {
-          nh->write_enable_list.push(this);
+          nh->run_queue.write_enable_list.push(this);
         }
       }
-      if (likely(nh->thread)) {
-        nh->thread->tail_cb->signalActivity();
-      } else if (nh->trigger_event) {
-        nh->trigger_event->ethread->tail_cb->signalActivity();
-      }
+      nh->thread->tail_cb->signalActivity();
     } else {
       if (vio == &read.vio) {
-        ep.modify(EVENTIO_READ);
         ep.refresh(EVENTIO_READ);
         if (read.triggered) {
-          nh->read_ready_list.in_or_enqueue(this);
+          nh->run_queue.read_ready_list.in_or_enqueue(this);
         } else {
-          nh->read_ready_list.remove(this);
+          nh->run_queue.read_ready_list.remove(this);
         }
       } else {
-        ep.modify(EVENTIO_WRITE);
         ep.refresh(EVENTIO_WRITE);
         if (write.triggered) {
-          nh->write_ready_list.in_or_enqueue(this);
+          nh->run_queue.write_ready_list.in_or_enqueue(this);
         } else {
-          nh->write_ready_list.remove(this);
+          nh->run_queue.write_ready_list.remove(this);
         }
       }
     }
@@ -435,20 +401,18 @@ UnixNetVConnection::reenable_re(VIO *vio)
   if (nh->mutex->thread_holding == t) {
     set_enabled(vio);
     if (vio == &read.vio) {
-      ep.modify(EVENTIO_READ);
       ep.refresh(EVENTIO_READ);
       if (read.triggered) {
         net_read_io(nh);
       } else {
-        nh->read_ready_list.remove(this);
+        nh->run_queue.read_ready_list.remove(this);
       }
     } else {
-      ep.modify(EVENTIO_WRITE);
       ep.refresh(EVENTIO_WRITE);
       if (write.triggered) {
         this->net_write_io(nh);
       } else {
-        nh->write_ready_list.remove(this);
+        nh->run_queue.write_ready_list.remove(this);
       }
     }
   } else {
@@ -490,7 +454,7 @@ UnixNetVConnection::net_read_io(NetHandler *nh)
   MUTEX_TRY_LOCK(lock, s->vio.mutex, thread);
 
   if (!lock.is_locked()) {
-    read_reschedule(nh, this);
+    nh->run_queue.reschedule_read(this);
     return;
   }
 
@@ -577,13 +541,13 @@ UnixNetVConnection::net_read_io(NetHandler *nh)
       if (r == -EAGAIN || r == -ENOTCONN) {
         Metrics::Counter::increment(net_rsb.calls_to_read_nodata);
         this->read.triggered = 0;
-        nh->read_ready_list.remove(this);
+        nh->run_queue.read_ready_list.remove(this);
         return;
       }
 
       if (!r || r == -ECONNRESET) {
         this->read.triggered = 0;
-        nh->read_ready_list.remove(this);
+        nh->run_queue.read_ready_list.remove(this);
         read_signal_done(VC_EVENT_EOS, nh, this);
         return;
       }
@@ -623,7 +587,7 @@ UnixNetVConnection::net_read_io(NetHandler *nh)
 
       // change of lock... don't look at shared variables!
       if (lock.get_mutex() != s->vio.mutex.get()) {
-        read_reschedule(nh, this);
+        nh->run_queue.reschedule_read(this);
         return;
       }
     }
@@ -635,7 +599,7 @@ UnixNetVConnection::net_read_io(NetHandler *nh)
     return;
   }
 
-  read_reschedule(nh, this);
+  nh->run_queue.reschedule_read(this);
 }
 
 //
@@ -657,7 +621,7 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
   MUTEX_TRY_LOCK(lock, s->vio.mutex, thread);
 
   if (!lock.is_locked() || lock.get_mutex() != s->vio.mutex.get()) {
-    write_reschedule(nh, this);
+    nh->run_queue.reschedule_write(this);
     return;
   }
 
@@ -703,7 +667,7 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
     if (write_signal_and_update(VC_EVENT_WRITE_READY, this) != EVENT_CONT) {
       return;
     } else if (c != s->vio.cont) { /* The write vio was updated in the handler */
-      write_reschedule(nh, this);
+      nh->run_queue.reschedule_write(this);
       return;
     }
 
@@ -750,14 +714,14 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
       Metrics::Counter::increment(net_rsb.calls_to_write_nodata);
       if ((needs & EVENTIO_WRITE) == EVENTIO_WRITE) {
         this->write.triggered = 0;
-        nh->write_ready_list.remove(this);
-        write_reschedule(nh, this);
+        nh->run_queue.write_ready_list.remove(this);
+        nh->run_queue.reschedule_write(this);
       }
 
       if ((needs & EVENTIO_READ) == EVENTIO_READ) {
         this->read.triggered = 0;
-        nh->read_ready_list.remove(this);
-        read_reschedule(nh, this);
+        nh->run_queue.read_ready_list.remove(this);
+        nh->run_queue.reschedule_read(this);
       }
 
       return;
@@ -797,13 +761,13 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
 
       // change of lock... don't look at shared variables!
       if (lock.get_mutex() != s->vio.mutex.get()) {
-        write_reschedule(nh, this);
+        nh->run_queue.reschedule_write(this);
         return;
       }
     }
 
     if ((needs & EVENTIO_READ) == EVENTIO_READ) {
-      read_reschedule(nh, this);
+      nh->run_queue.reschedule_read(this);
     }
 
     // A POST half-close in the handler shut down the write side; nothing is left to write.
@@ -813,7 +777,7 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
 
     // The handler replaced the write VIO while writes were enabled, so nothing else requeues this VC.
     if (c != s->vio.cont) {
-      write_reschedule(nh, this);
+      nh->run_queue.reschedule_write(this);
       return;
     }
 
@@ -823,7 +787,7 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
     }
 
     if ((needs & EVENTIO_WRITE) == EVENTIO_WRITE) {
-      write_reschedule(nh, this);
+      nh->run_queue.reschedule_write(this);
     }
 
     return;
@@ -959,13 +923,13 @@ UnixNetVConnection::readSignalAndUpdate(int event)
 void
 UnixNetVConnection::readReschedule(NetHandler *nh)
 {
-  read_reschedule(nh, this);
+  nh->run_queue.reschedule_read(this);
 }
 
 void
 UnixNetVConnection::writeReschedule(NetHandler *nh)
 {
-  write_reschedule(nh, this);
+  nh->run_queue.reschedule_write(this);
 }
 
 void
@@ -1392,8 +1356,8 @@ UnixNetVConnection::detachForMigration(MigrationState &ms)
   // This stop is not synchronized with the original thread. That thread may have already seen
   // this VC as open and enabled in NetHandler::process_ready_list, in which case it goes on to
   // net_read_io, fails the try lock on the VIO mutex held by the caller, and reschedules the VC.
-  // The reschedule calls ep.refresh on the EventIO stopped here, so EventIO::modify and
-  // EventIO::refresh do nothing on a stopped EventIO.
+  // The reschedule calls ep.refresh on the EventIO stopped here, so EventIO::refresh does
+  // nothing on a stopped EventIO.
   //
   // Unlike an ordinary close, migration keeps the fd open, so kqueue registrations must
   // also be removed here before the old VC can be freed.

@@ -4856,6 +4856,7 @@ Http config constants
     TS_LUA_CONFIG_HTTP_CACHE_POST_METHOD
     TS_LUA_CONFIG_HTTP_CACHE_TARGETED_CACHE_CONTROL_HEADERS
     TS_LUA_CONFIG_HTTP_CACHE_MAX_STALE_AGE_PERCENT
+    TS_LUA_CONFIG_HTTP_CACHE_QUERY_METHOD
     TS_LUA_CONFIG_LAST_ENTRY
 
 :ref:`TOP <admin-plugins-ts-lua>`
@@ -5298,7 +5299,7 @@ Follow the steps below to use busted framework to run some unit tests on sample 
 
 Reference for further information
 
-* Busted - http://olivinelabs.com/busted/
+* Busted - https://lunarmodules.github.io/busted/
 
 * Specifications for asserts/mocks/stubs/etc inside busted framework:
   https://github.com/Olivine-Labs/luassert/tree/master/spec

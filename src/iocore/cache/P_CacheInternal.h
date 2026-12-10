@@ -278,8 +278,9 @@ free_CacheVCCommon(CacheVC *cont)
   cont->alternate_index = CACHE_ALT_INDEX_DEFAULT;
 
   ats_free(cont->scan_stripe_map);
+  cont->scan_stripe_map = nullptr;
 
-  memset(reinterpret_cast<char *>(&cont->vio), 0, cont->size_to_init);
+  // Region C is reset by the constructor when this CacheVC is allocated again.
 #ifdef DEBUG
   SET_CONTINUATION_HANDLER(cont, &CacheVC::dead);
 #endif

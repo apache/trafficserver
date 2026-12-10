@@ -155,14 +155,7 @@ make_vol_map(Stripe *stripe)
   return vol_map;
 }
 
-int CacheVC::size_to_init = -1;
-
-CacheVC::CacheVC()
-{
-  // Initialize Region C
-  size_to_init = sizeof(CacheVC) - reinterpret_cast<size_t>(&(static_cast<CacheVC *>(nullptr))->vio);
-  memset(reinterpret_cast<void *>(&vio), 0, size_to_init);
-}
+CacheVC::CacheVC() {}
 
 VIO *
 CacheVC::do_io_read(Continuation *c, int64_t nbytes, MIOBuffer *abuf)

@@ -2,11 +2,11 @@
 
 This is a project of the [Apache Software Foundation](https://apache.org/) and follows the ASF [vulnerability handling process](https://apache.org/security/#vulnerability-handling).
 
-We strongly encourage folks to report such problems to our private security mailing list first, before disclosing them publicly.
+We strongly encourage folks to report such problems to our private security mailing list, security@trafficserver.apache.org, first, before disclosing them publicly.
 
 # Reporting a Vulnerability
 
-To report a new vulnerability you have discovered please follow the ASF [vulnerability reporting process](https://apache.org/security/#reporting-a-vulnerability).
+To report a new vulnerability you have discovered, email security@trafficserver.apache.org, the private list of the Traffic Server PMC, and follow the ASF [vulnerability reporting process](https://apache.org/security/#reporting-a-vulnerability).
 
 # Security Model
 

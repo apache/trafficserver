@@ -46,6 +46,7 @@
 #include "records/RecHttp.h"
 #include "proxy/ProxySession.h"
 #include "tscore/MgmtDefs.h"
+#include "tscore/CryptoHash.h"
 
 #include "swoc/bwf_ex.h"
 
@@ -498,6 +499,11 @@ public:
     URL              parent_selection_url_storage;
 
     const CacheHostRecord *volume_host_rec = nullptr;
+
+    // Digest of the buffered request content, mixed into the cache key for
+    // methods such as QUERY whose content is part of the resource identity.
+    CryptoHash request_body_digest;
+    bool       request_body_digest_valid = false;
 
     _CacheLookupInfo() {}
   };
@@ -1015,6 +1021,7 @@ public:
   static void PostInactiveTimeoutResponse(State *s);
   static void DecideCacheLookup(State *s);
   static void LookupSkipOpenServer(State *s);
+  static void SkipCacheLookup(State *s);
 
   static void CallOSDNSLookup(State *s);
   static void OSDNSLookup(State *s);
@@ -1096,6 +1103,9 @@ public:
   static bool need_to_revalidate(State *s);
   static bool url_looks_dynamic(URL *url);
   static bool is_request_cache_lookupable(State *s);
+  /// A QUERY has a cache key only with a digest of its content. Without the digest, the key is the key of a GET for
+  /// the same URL, so the QUERY must not look up, write, or delete a cache object.
+  static bool is_query_without_cache_key(State *s);
   static bool is_request_valid(State *s, HTTPHdr *incoming_request);
   static bool is_request_retryable(State *s);
 

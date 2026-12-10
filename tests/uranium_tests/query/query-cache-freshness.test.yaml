@@ -1,0 +1,175 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'Verify that a QUERY response needs explicit freshness information to be cached'
+
+  server:
+    name: 'server'
+
+  client:
+    name: 'client'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache'
+      proxy.config.http.cache.query_method: 1
+      # With the default value, ATS does not cache these responses for any method.
+      proxy.config.http.cache.required_headers: 0
+    remap_config:
+      - from: "http://example.com/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+
+sessions:
+- transactions:
+
+  # Without explicit freshness information a QUERY response is not cached, so
+  # the second request has to reach the origin.
+  - client-request:
+      delay: 100ms
+      method: QUERY
+      url: /nofresh
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/sql]
+        - [Content-Length, "8"]
+        - [uuid, nofresh-first]
+      content:
+        data: "select-c"
+
+    proxy-request:
+      method: QUERY
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "8"]
+        - [Last-Modified, "Tue, 08 Nov 2016 22:00:00 GMT"]
+      content:
+        data: "answer-c"
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      delay: 100ms
+      method: QUERY
+      url: /nofresh
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/sql]
+        - [Content-Length, "8"]
+        - [uuid, nofresh-second]
+      content:
+        data: "select-c"
+
+    proxy-request:
+      method: QUERY
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "8"]
+        - [Last-Modified, "Tue, 08 Nov 2016 22:00:00 GMT"]
+      content:
+        data: "answer-d"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "answer-d", as: equal}
+
+  # Cache-Control: public gives no lifetime, so ATS does not cache the response.
+  - client-request:
+      delay: 100ms
+      method: QUERY
+      url: /public
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/sql]
+        - [Content-Length, "8"]
+        - [uuid, public-first]
+      content:
+        data: "select-p"
+
+    proxy-request:
+      method: QUERY
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "8"]
+        - [Cache-Control, "public"]
+        - [Last-Modified, "Tue, 08 Nov 2016 22:00:00 GMT"]
+      content:
+        data: "answer-p"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "answer-p", as: equal}
+
+  - client-request:
+      delay: 100ms
+      method: QUERY
+      url: /public
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [Content-Type, application/sql]
+        - [Content-Length, "8"]
+        - [uuid, public-second]
+      content:
+        data: "select-p"
+
+    proxy-request:
+      method: QUERY
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "8"]
+        - [Cache-Control, "public"]
+        - [Last-Modified, "Tue, 08 Nov 2016 22:00:00 GMT"]
+      content:
+        data: "answer-q"
+
+    proxy-response:
+      status: 200
+      content:
+        verify: {value: "answer-q", as: equal}

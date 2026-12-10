@@ -186,7 +186,22 @@ Http2ConnectionState::rcv_data_frame(const Http2Frame &frame)
 
     // Pure END_STREAM
     if (payload_length == 0) {
-      if (stream->get_state() == Http2StreamState::HTTP2_STREAM_STATE_CLOSED) {
+      // The stream is closed now only if it was half-closed (local), with END_STREAM already sent by
+      // ATS. A client stream gets here only after its response has gone out, so close it. An origin
+      // stream gets here when the origin ends its response with an empty DATA frame after ATS has
+      // sent the whole request. Finish its body with the same READ_COMPLETE that END_STREAM on a
+      // DATA frame with a payload sends, and not with the EOS that initiating_close() sends: HttpSM
+      // checks a server EOS for truncation against server_response_body_bytes, which it fills in
+      // only when the client write, a background fill or a transform finishes, so an EOS that runs
+      // first fails a complete response. If HttpSM has released the stream but is still running,
+      // release() disabled the read VIO, so the READ_COMPLETE is held and transaction_done() closes
+      // the stream. If the transaction is already gone, only the keep-alive timeout would free the
+      // stream, as a stream error that takes the whole origin connection with it, so
+      // initiating_close() frees it now. If the origin ends the stream before its final response
+      // header, there is no body to finish, and the EOS from initiating_close() fails the response
+      // at once as cut short.
+      if (stream->get_state() == Http2StreamState::HTTP2_STREAM_STATE_CLOSED &&
+          (!stream->is_outbound_connection() || stream->get_sm() == nullptr || !stream->has_received_header())) {
         stream->initiating_close();
         return Http2Error(Http2ErrorClass::HTTP2_ERROR_CLASS_NONE);
       }
@@ -491,7 +506,7 @@ Http2ConnectionState::rcv_headers_frame(const Http2Frame &frame)
   // ATS advertises SETTINGS_MAX_HEADER_LIST_SIZE as a limit of total header blocks length. (Details in [RFC 7560] 10.5.1.)
   // Make it double to relax the limit in cases of 1) HPACK is used naively, or 2) Huffman Encoding generates large header blocks.
   // The total "decoded" header length is strictly checked by hpack_decode_header_block().
-  if (stream->header_blocks_length > std::max(Http2::max_header_list_size, Http2::max_header_list_size * 2)) {
+  if (stream->header_blocks_length > http2_max_header_blocks_length(Http2::max_header_list_size)) {
     return Http2Error(Http2ErrorClass::HTTP2_ERROR_CLASS_CONNECTION, Http2ErrorCode::HTTP2_ERROR_ENHANCE_YOUR_CALM,
                       "header blocks too large");
   }
@@ -1239,7 +1254,7 @@ Http2ConnectionState::rcv_continuation_frame(const Http2Frame &frame)
   // ATS advertises SETTINGS_MAX_HEADER_LIST_SIZE as a limit of total header blocks length. (Details in [RFC 7560] 10.5.1.)
   // Make it double to relax the limit in cases of 1) HPACK is used naively, or 2) Huffman Encoding generates large header blocks.
   // The total "decoded" header length is strictly checked by hpack_decode_header_block().
-  if (stream->header_blocks_length > std::max(Http2::max_header_list_size, Http2::max_header_list_size * 2)) {
+  if (stream->header_blocks_length > http2_max_header_blocks_length(Http2::max_header_list_size)) {
     return Http2Error(Http2ErrorClass::HTTP2_ERROR_CLASS_CONNECTION, Http2ErrorCode::HTTP2_ERROR_ENHANCE_YOUR_CALM,
                       "header blocks too large");
   }
@@ -2675,10 +2690,12 @@ Http2ConnectionState::send_data_frames(Http2Stream *stream)
   size_t                   len         = 0;
   Http2SendDataFrameResult result      = Http2SendDataFrameResult::NO_ERROR;
   bool                     more_data   = true;
+  bool                     sent_data   = false;
   IOBufferReader          *resp_reader = stream->get_data_reader_for_send();
   while (more_data && result == Http2SendDataFrameResult::NO_ERROR) {
-    result    = send_a_data_frame(stream, len);
-    more_data = resp_reader->is_read_avail_more_than(0);
+    result     = send_a_data_frame(stream, len);
+    more_data  = resp_reader->is_read_avail_more_than(0);
+    sent_data |= result == Http2SendDataFrameResult::NO_ERROR && len > 0;
 
     if (result == Http2SendDataFrameResult::DONE) {
       if (!stream->is_outbound_connection()) {
@@ -2703,7 +2720,10 @@ Http2ConnectionState::send_data_frames(Http2Stream *stream)
     }
   }
   if (!more_data && result != Http2SendDataFrameResult::DONE) {
-    stream->signal_write_event(VC_EVENT_WRITE_READY);
+    // When a trailer follows, the last DATA frame does not end the stream, so there is no DONE to
+    // finish the write. Finish it here, once, when this call sent the last of the body.
+    bool const body_done = sent_data && stream->expect_send_trailer() && stream->is_write_vio_done();
+    stream->signal_write_event(body_done ? VC_EVENT_WRITE_COMPLETE : VC_EVENT_WRITE_READY);
   }
 
   return;
@@ -2726,7 +2746,7 @@ Http2ConnectionState::send_headers_frame(Http2Stream *stream)
   Http2StreamDebug(session, stream->get_id(), "Send HEADERS frame");
 
   HTTPHdr *send_hdr = stream->get_send_header();
-  if (stream->expect_send_trailer()) {
+  if (stream->is_send_trailer_next()) {
     // Which is a no-op conversion
   } else {
     http2_convert_header_from_1_1_to_2(send_hdr);
@@ -3277,7 +3297,11 @@ Http2ConnectionState::_get_configured_receive_session_window_size() const
     return this->_get_configured_initial_window_size();
   case Http2FlowControlPolicy::LARGE_SESSION_AND_STATIC_STREAM:
   case Http2FlowControlPolicy::LARGE_SESSION_AND_DYNAMIC_STREAM:
-    return this->_get_configured_initial_window_size() * this->_get_configured_max_concurrent_streams();
+    // The connection flow-control window must not exceed HTTP2_MAX_WINDOW_SIZE.
+    // Multiply in a wider type to avoid overflow before applying that limit.
+    uint64_t const session_window =
+      static_cast<uint64_t>(this->_get_configured_initial_window_size()) * this->_get_configured_max_concurrent_streams();
+    return static_cast<uint32_t>(std::min(session_window, static_cast<uint64_t>(HTTP2_MAX_WINDOW_SIZE)));
   }
 
   // This is unreachable, but adding a return here quiets a compiler warning.

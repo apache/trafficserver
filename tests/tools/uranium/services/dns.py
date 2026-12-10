@@ -29,6 +29,9 @@ from ..runtime import TestRuntime
 from ..utils import python_environment_executable
 from .process_service import ProcessService
 
+# microDNS binds UDP and TCP on the same port, so its port must be free on both.
+MICRODNS_SOCKET_TYPES = (socket.SOCK_DGRAM, socket.SOCK_STREAM)
+
 
 class DNSServer(ProcessService):
     """A microDNS server answering the hostnames a test maps to addresses."""
@@ -37,7 +40,7 @@ class DNSServer(ProcessService):
         """Create a microDNS service.
 
         :param process: Managed microDNS process.
-        :param port: UDP listener port.
+        :param port: Listener port, on both UDP and TCP.
         :param zone_file: JSON zone document read by microDNS.
         """
 
@@ -62,14 +65,14 @@ class DNSServer(ProcessService):
         :param runtime: Installed tools and the shared port allocator.
         :param name: Process name used for diagnostics and captured output.
         :param directory: Existing directory that receives the zone file and output.
-        :param port: UDP listener port, or zero to allocate one.
+        :param port: Listener port, on both UDP and TCP, or zero to allocate one.
         :param default: Address or addresses returned for unmapped names, or
             None to let microDNS refuse them.
         :param records: Hostnames mapped to the addresses microDNS returns.
         :param test_directory: Source directory for relative gold-file paths.
         """
 
-        port = port or runtime.allocate_port(socket.SOCK_DGRAM)
+        port = port or runtime.allocate_port(*MICRODNS_SOCKET_TYPES)
         document: dict[str, object] = {"mappings": [_mapping(host, addresses) for host, addresses in (records or {}).items()]}
         if default is not None:
             document["otherwise"] = [default] if isinstance(default, str) else list(default)

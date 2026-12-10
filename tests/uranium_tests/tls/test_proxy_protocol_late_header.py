@@ -23,6 +23,17 @@ from tools.uranium.services import ATS, ATSFactory, OriginServer, ProcessService
 
 TEST_DIRECTORY = Path(__file__).parent
 HOST = "late.proxy.protocol.test"
+PROXY_SRC_IP = "192.0.2.7"
+PROXY_SRC_PORT = 60123
+
+# Seconds the client waits after connecting before it sends the PROXY header.
+# This must exceed DEFER_ACCEPT_SECONDS so that Linux hands the connection to
+# ATS before any data arrives.
+CLIENT_DELAY_SECONDS = 3
+
+# With the Linux default of 45 seconds, the kernel holds the connection until
+# the client's data arrives, so ATS's first read would always have data.
+DEFER_ACCEPT_SECONDS = 1
 
 
 def configure_origin(services: ServiceFactory) -> OriginServer:
@@ -40,7 +51,7 @@ def configure_origin(services: ServiceFactory) -> OriginServer:
 
 
 def configure_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
-    """Enable a PROXY-protocol TLS listener.
+    """Enable a PROXY-protocol TLS listener with a short deferred accept.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param _origin: Test-local origin configured by the test.
@@ -55,6 +66,7 @@ def configure_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
     ats.remap_config.add_line(f"map / http://127.0.0.1:{_origin.port}/")
     ats.records.update(
         {
+            "proxy.config.net.defer_accept": DEFER_ACCEPT_SECONDS,
             "proxy.config.http.proxy_protocol_allowlist": "127.0.0.1",
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.debug.tags": "proxyprotocol|ssl",
@@ -66,8 +78,10 @@ def configure_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
 def configure_client(services: ServiceFactory, *, _ats: ATS, _origin: OriginServer, _protocol_version: int) -> ProcessService:
     """Configure a client that sends the PROXY header well after connecting.
 
-    On macOS ATS reads a new connection before any data arrives, and the
-    delay makes that first read come back empty.
+    ATS reads a new connection as soon as it accepts it. On macOS that is
+    before any data arrives. On Linux, deferred accept holds the connection
+    until data arrives or the defer timeout expires, and the delay outlasts
+    that timeout. Either way, ATS's first read comes back empty.
 
     :param services: Factory owning support services and their cleanup.
     :param _ats: Test-local ats configured by the test.
@@ -81,14 +95,14 @@ def configure_client(services: ServiceFactory, *, _ats: ATS, _origin: OriginServ
         "127.0.0.1",
         str(_ats.proxy_protocol_https_port),
         HOST,
-        "192.0.2.7",
+        PROXY_SRC_IP,
         "127.0.0.1",
-        "60123",
+        str(PROXY_SRC_PORT),
         str(_origin.port),
         str(_protocol_version),
         "--https",
         "--delay",
-        "0.5",
+        str(CLIENT_DELAY_SECONDS),
     ]
     return services.process("client", arguments)
 
@@ -107,6 +121,12 @@ def test_proxy_protocol_late_header(protocol_version: int, ats_factory: ATSFacto
 
     _origin.start()
     _ats.start()
-    result = _client.run(timeout=10)
+    result = _client.run(timeout=15)
     assert result.returncode == 0, result.output
-    assert "HTTP/1.1 200 OK" in result.output
+    assert "HTTP/1.1 200 OK" in result.output, result.output
+
+    traffic_out = _ats.traffic_out.read_text(errors="replace")
+    assert f"ssl proxy protocol v{protocol_version} header parsed: src=[{PROXY_SRC_IP}:{PROXY_SRC_PORT}]" in traffic_out, (
+        traffic_out
+    )
+    assert "Proxy Protocol header was not present" not in traffic_out, traffic_out

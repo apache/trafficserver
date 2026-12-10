@@ -226,6 +226,10 @@ UnixNetProcessor::connect_re(Continuation *cont, sockaddr const *target, NetVCOp
     if (!ats_is_ip(&socksEntry->server_addr)) {
       socksEntry->lerrno = ESOCK_NO_SOCK_SERVER_CONN;
       socksEntry->free();
+      // SocksEntry::free() only closes its own netVConnection, which is not set
+      // yet, so free the vc here. t may be a different thread than this one,
+      // and free_thread() must run on the calling thread.
+      vc->free_thread(this_ethread());
       return ACTION_RESULT_DONE;
     }
     // At the end of socksEntry->init(), a socks server will be selected and saved to socksEntry->server_addr.
@@ -277,6 +281,7 @@ UnixNetProcessor::init()
   // NetHandler - do the global configuration initialization and then
   // schedule per thread start up logic. Global init is done only here.
   NetHandler::init_for_process();
+  initialize_accept_policy();
   NetHandler::active_thread_types[ET_NET] = true;
   eventProcessor.schedule_spawn(&initialize_thread_for_net, ET_NET);
 
