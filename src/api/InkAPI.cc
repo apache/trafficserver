@@ -9059,19 +9059,24 @@ TSSslServerCertUpdate(const char *cert_path, const char *key_path)
         common_name_str.data());
     // Update context to use cert
     cc = lookup->find(common_name_str);
-    if (cc && cc->getCtx()) {
-      // Read the position once and store it with the replacement, so that the stored position always describes the context
-      // stored with it, and the next update builds from the same certificates, even if a secret rotation replaces this name's
-      // context between the read and the store.
-      std::optional<size_t> const cert_index = cc->getCertIndex();
-
+    if (cc == nullptr) {
+      return TS_ERROR;
+    }
+    // Read the context and its position together, so the replacement is built from the position that goes with the context it
+    // will replace. A secret rotation can replace the context while the replacement is built; publishing then fails rather than
+    // restoring the context the rotation superseded.
+    auto const [expected_ctx, cert_index] = cc->getCtxAndCertIndex();
+    if (expected_ctx) {
       test_ctx =
         shared_SSL_CTX(SSLCreateServerContext(config, cc->userconfig.get(), cert_path, key_path, cert_index), SSLReleaseContext);
       if (!test_ctx) {
         return TS_ERROR;
       }
-      // Atomic Swap
-      cc->setCtx(std::move(test_ctx), cert_index);
+      if (!cc->setCtxIfCurrent(expected_ctx, std::move(test_ctx), cert_index)) {
+        SSLError("Failed to update server cert %s: the context for %s was replaced while the update was being built", cert_path,
+                 common_name_str.c_str());
+        return TS_ERROR;
+      }
       return TS_SUCCESS;
     }
   }

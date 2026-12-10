@@ -27,6 +27,8 @@
 
 #include <openssl/ssl.h>
 
+#include <cstddef>
+#include <optional>
 #include <string>
 
 TEST_CASE("SSLCertLookup handles high-bit bytes while normalizing hostnames")
@@ -156,3 +158,41 @@ TEST_CASE("find_for_client gives a client classified as EC an EC context before 
   CHECK(found(lookup.find_for_client(endpoint("127.0.0.1:443"), SSLCertContextType::EC)) == ec.getCtx().get());
 }
 #endif
+
+constexpr std::size_t REPLACEMENT_INDEX = 2; ///< Position the update's replacement was built from.
+constexpr std::size_t ROTATED_INDEX     = 1; ///< Position a rotation moved the name to.
+
+TEST_CASE("SSLCertContext publishes a replacement only over the context it was built from")
+{
+  SSLCertContext context;
+  auto const     first = shared_SSL_CTX(SSL_CTX_new(SSLv23_server_method()), SSL_CTX_free);
+  REQUIRE(first != nullptr);
+  context.setCtx(first, std::nullopt);
+
+  SECTION("a replacement built from the current context is published with its position")
+  {
+    auto const expected = context.getCtxAndCertIndex().first;
+    REQUIRE(expected.get() == first.get());
+
+    auto const replacement = shared_SSL_CTX(SSL_CTX_new(SSLv23_server_method()), SSL_CTX_free);
+    REQUIRE(replacement != nullptr);
+    CHECK(context.setCtxIfCurrent(expected, replacement, REPLACEMENT_INDEX));
+    CHECK(context.getCtxAndCertIndex().first.get() == replacement.get());
+    CHECK(context.getCtxAndCertIndex().second == std::optional<std::size_t>{REPLACEMENT_INDEX});
+  }
+
+  SECTION("a whole-entry replacement is refused after a rotation moved the name to one certificate, which stays in place")
+  {
+    auto const expected = context.getCtxAndCertIndex().first;
+
+    auto const rotated = shared_SSL_CTX(SSL_CTX_new(SSLv23_server_method()), SSL_CTX_free);
+    REQUIRE(rotated != nullptr);
+    context.setCtx(rotated, ROTATED_INDEX);
+
+    auto const replacement = shared_SSL_CTX(SSL_CTX_new(SSLv23_server_method()), SSL_CTX_free);
+    REQUIRE(replacement != nullptr);
+    CHECK_FALSE(context.setCtxIfCurrent(expected, replacement, std::nullopt));
+    CHECK(context.getCtxAndCertIndex().first.get() == rotated.get());
+    CHECK(context.getCtxAndCertIndex().second == std::optional<std::size_t>{ROTATED_INDEX});
+  }
+}
