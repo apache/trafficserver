@@ -6399,8 +6399,8 @@ removed in the future without prior notice.
    :reloadable:
 
    The max idle timeout in milliseconds.
-   This value will be advertised as ``idle_timeout`` Transport Parameter.
-   Transport Parameter.
+   This value will be advertised as ``max_idle_timeout`` Transport Parameter.
+   The native OpenSSL QUIC backend applies this setting to each accepted connection, not to the listener.
 
    .. important::
 
@@ -6478,8 +6478,10 @@ removed in the future without prior notice.
 .. ts:cv:: CONFIG proxy.config.quic.initial_max_streams_bidi_in INT 100
    :reloadable:
 
-   This value will be advertised as ``initial_max_streams_bidi``
-   Transport Parameter.
+   The quiche backend advertises this value as the ``initial_max_streams_bidi``
+   transport parameter. The native OpenSSL QUIC backend uses OpenSSL's own
+   limit instead and logs a startup warning if this record is explicitly set,
+   even to its default value.
 
 .. ts:cv:: CONFIG proxy.config.quic.initial_max_streams_bidi_out INT 100
    :reloadable:
@@ -6490,8 +6492,10 @@ removed in the future without prior notice.
 .. ts:cv:: CONFIG proxy.config.quic.initial_max_streams_uni_in INT 100
    :reloadable:
 
-   This value will be advertised as ``initial_max_streams_uni``
-   Transport Parameter.
+   The quiche backend advertises this value as the ``initial_max_streams_uni``
+   transport parameter. The native OpenSSL QUIC backend uses OpenSSL's own
+   limit instead and logs a startup warning if this record is explicitly set,
+   even to its default value.
 
 .. ts:cv:: CONFIG proxy.config.quic.initial_max_streams_uni_out INT 100
    :reloadable:
