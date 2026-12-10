@@ -134,13 +134,26 @@ public:
    */
   void setCtx(shared_SSL_CTX sc, std::optional<size_t> index);
 
-  /** The certificate the context was built from.
+  /** The context together with the certificate it was built from, read under one lock.
 
-      @return The position in the entry's certificate list of the certificate the context was built from, where it was built
-          from that certificate alone because not every certificate of the entry had the name this SSLCertContext is stored
-          under, or empty if it was made for the whole entry.
+      @return The current context, and the position in the entry's certificate list of the certificate the context was built
+          from, where it was built from that certificate alone because not every certificate of the entry had the name this
+          SSLCertContext is stored under, or empty if it was made for the whole entry.
    */
-  std::optional<size_t> getCertIndex() const;
+  std::pair<shared_SSL_CTX, std::optional<size_t>> getCtxAndCertIndex() const;
+
+  /** Replace the context only if it is still the one that was read.
+
+      A replacement built from an earlier read is refused when a rotation has replaced the context since, so that the
+      replacement cannot restore a context the rotation has superseded. The contexts are compared by identity, which works
+      because every writer installs a newly built context.
+
+      @param[in] expected The context that the replacement was built from, as returned by @c getCtxAndCertIndex.
+      @param[in] sc The new context.
+      @param[in] index The certificate position @a sc was built from, as in @c setCtx.
+      @return @c true if the context was replaced, @c false if it had changed and was left as it is.
+   */
+  bool setCtxIfCurrent(const shared_SSL_CTX &expected, shared_SSL_CTX sc, std::optional<size_t> index);
 
   SSLCertContextType              ctx_type   = SSLCertContextType::GENERIC;
   SSLCertContextOption            opt        = SSLCertContextOption::OPT_NONE; ///< Special handling option.

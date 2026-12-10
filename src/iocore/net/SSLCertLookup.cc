@@ -272,11 +272,23 @@ SSLCertContext::setCtx(shared_SSL_CTX sc, std::optional<size_t> index)
   cert_index = index;
 }
 
-std::optional<size_t>
-SSLCertContext::getCertIndex() const
+std::pair<shared_SSL_CTX, std::optional<size_t>>
+SSLCertContext::getCtxAndCertIndex() const
 {
   std::shared_lock lock(ctx_mutex);
-  return cert_index;
+  return {ctx, cert_index};
+}
+
+bool
+SSLCertContext::setCtxIfCurrent(const shared_SSL_CTX &expected, shared_SSL_CTX sc, std::optional<size_t> index)
+{
+  std::lock_guard lock(ctx_mutex);
+  if (ctx.get() != expected.get()) {
+    return false;
+  }
+  ctx        = std::move(sc);
+  cert_index = index;
+  return true;
 }
 
 SSLCertLookup::SSLCertLookup()
