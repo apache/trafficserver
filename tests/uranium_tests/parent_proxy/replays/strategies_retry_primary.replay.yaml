@@ -14,8 +14,8 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-# Primary parent replay returning 502 and 503 responses configured in
-# strategies.yaml markdown_codes.
+# Primary parent replay returning 502 and 503 responses for parent.config and
+# strategies.yaml unavailable-server retry tests.
 
 meta:
   version: "1.0"

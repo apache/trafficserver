@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 
 import pytest
-from tools.uranium.services import ATS, ATSFactory, DNSServer, ServiceFactory, VerifierServer
+from tools.uranium.services import ATS, ATSFactory, DNSServer, ServiceFactory, VerifierServer, wait_for_file_lines
 
 REPLAY_DIR = Path(__file__).parent / "replays"
 PRIMARY_REPLAY = REPLAY_DIR / "strategies_retry_primary.replay.yaml"
@@ -27,11 +27,15 @@ CLIENT_REPLAY = REPLAY_DIR / "strategies_retry_unavailable.replay.yaml"
 
 
 def _strategies_yaml(primary_port: int, secondary_port: int) -> str:
-    """Build strategies.yaml entries for 502 and 503 unavailable-server retries."""
+    """Build strategies.yaml entries for 502/503 GET retries and the POST markdown check.
+
+    :param primary_port: Listening HTTP port of the primary parent server.
+    :param secondary_port: Listening HTTP port of the secondary parent server.
+    """
     lines = [
         "groups:",
         "  - &primary_only",
-        "    - host: primary-502.test",
+        "    - host: primary-post.test",
         "      protocol:",
         "        - scheme: http",
         f"          port: {primary_port}",
@@ -64,7 +68,6 @@ def _strategies_yaml(primary_port: int, secondary_port: int) -> str:
                 "    go_direct: false",
                 "    parent_is_proxy: true",
                 "    failover:",
-                "      ring_mode: exhaust_ring",
                 "      markdown_codes: [502, 503]",
                 "      health_check:",
                 "        - passive",
@@ -83,7 +86,16 @@ def configure_ats(
     secondary: VerifierServer,
     use_strategies: bool,
 ) -> ATS:
-    """Configure ATS with equivalent parent.config or strategies.yaml 502/503 retry rules."""
+    """Configure ATS with parent.config or strategies.yaml 502/503 retry rules.
+
+    When ``use_strategies`` is true, also configures the single-parent ``retry-post`` route.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param dns: Local DNS server resolving test parent hostnames.
+    :param primary: Primary parent Proxy Verifier server returning 502/503 responses.
+    :param secondary: Secondary parent Proxy Verifier server returning 200 responses.
+    :param use_strategies: Use ``strategies.yaml`` when true, otherwise ``parent.config``.
+    """
     ats = ats_factory.create("ts", enable_cache=False)
     ats.records.update(
         {
@@ -134,7 +146,11 @@ def configure_ats(
 
 
 def _assert_diags_markdown(ats: ATS, *, expected_down: tuple[str, ...]) -> None:
-    """Verify parent markdown state in ATS diags.log."""
+    """Verify parent markdown state in ATS diags.log.
+
+    :param ats: Traffic Server instance whose diagnostics log is checked.
+    :param expected_down: Parent hostnames expected to appear as marked down.
+    """
     diags = ats.diags_log.read_text(errors="replace")
     if not expected_down:
         assert "marked down" not in diags
@@ -150,7 +166,12 @@ def test_strategies_unavailable_server_retry(
     services: ServiceFactory,
     use_strategies: bool,
 ) -> None:
-    """Both parent.config and strategies.yaml retry 502/503 GETs and mark failing primaries down."""
+    """Both parent.config and strategies.yaml retry 502/503 GETs and mark failing primaries down.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory for DNS and Proxy Verifier services.
+    :param use_strategies: Use ``strategies.yaml`` when true, otherwise ``parent.config``.
+    """
     dns = services.dns("dns", default="127.0.0.1")
     primary = services.verifier_server("parent-primary", PRIMARY_REPLAY)
     secondary = services.verifier_server("parent-secondary", CLIENT_REPLAY)
@@ -180,6 +201,11 @@ def test_strategies_unavailable_server_retry(
         assert post_result.returncode == 0, post_result.output
         assert "with key post-502:" in primary.output
         _assert_diags_markdown(ats, expected_down=())
+        wait_for_file_lines(
+            ats.traffic_out,
+            r"skipping parent markdown for unavailable_server retry because request is not retryable",
+            1,
+        )
 
     # Retryable GETs getting 502 and 503 fail over to secondary, mark primary down,
     # and skip primary on follow-up requests.
