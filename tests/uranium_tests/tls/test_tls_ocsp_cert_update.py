@@ -222,6 +222,20 @@ def update_certificate(ats: ATS, replacement: Path) -> None:
     wait_for_file_lines(ats.diags_log, re.escape(f"successfully initialized stapling for {replacement}"), 1)
 
 
+def update_certificate_refused(ats: ATS, replacement: Path) -> None:
+    """Ask cert_update to replace the line's certificate with @a replacement, and wait for Traffic Server to refuse it.
+
+    :param ats: The running Traffic Server.
+    :param replacement: File holding the new certificate followed by its key.
+    """
+
+    ats.allow_errors(r"the name is served by one certificate with a \S+ key, and an update has to keep the key algorithm")
+    result = ats.traffic_ctl("plugin", "msg", "cert_update.server", str(replacement))
+    assert result.returncode == 0, result.output
+    wait_for_file_lines(ats.traffic_out, f"Failed to update server cert with {re.escape(str(replacement))}", 1)
+    wait_for_file_lines(ats.diags_log, r"an update has to keep the key algorithm", 1)
+
+
 def stapled_serial(ats: ATS, version: str, client: str) -> tuple[str, str | None]:
     """Connect as @a client asking for an OCSP response; return the certificate received and the serial stapled for it.
 
@@ -410,3 +424,146 @@ def test_tls_cert_update_keeps_rotated_out_name_to_its_certificate(ats_factory: 
     assert certificate.strip() in replacement.read_text(), (
         f"after the update, the name was not served the new certificate: {certificate}"
     )
+
+
+EC_P256 = ("ec", "-pkeyopt", "ec_paramgen_curve:P-256")
+EC_P384 = ("ec", "-pkeyopt", "ec_paramgen_curve:P-384")
+
+
+def start_one_certificate_names(ats_factory: ATSFactory) -> tuple[ATS, Path, Path]:
+    """Start Traffic Server on an RSA+EC line where each certificate has a name the other lacks.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :return: The running Traffic Server, the RSA certificate (the only one with only-rsa.example.com) and the EC certificate
+        (the only one with only-ec.example.com).
+    """
+
+    directory = ats_factory.run_directory
+    rsa = issue(directory, "line-rsa", ("rsa:2048",), 0x6B1, ("server.example.com", "only-rsa.example.com"))
+    ec = issue(directory, "line-ec", EC_P256, 0x6E1, ("server.example.com", "only-ec.example.com"))
+    ats = start_ats(ats_factory, [rsa, ec], [ocsp_response(rsa, directory / "rsa.der"), ocsp_response(ec, directory / "ec.der")])
+    return ats, rsa, ec
+
+
+@pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
+@pytest.mark.parametrize(
+    "name, replacement_key, original",
+    (
+        pytest.param("only-rsa.example.com", EC_P256, "rsa", id="rsa-name-ec-replacement"),
+        pytest.param("only-ec.example.com", ("rsa:2048",), "ec", id="ec-name-rsa-replacement"),
+    ),
+)
+def test_tls_cert_update_refuses_key_algorithm_change_of_one_certificate_name(
+    ats_factory: ATSFactory, version: str, name: str, replacement_key: tuple[str, ...], original: str
+) -> None:
+    """An update that changes the key algorithm of a name only one certificate has is refused, and the name keeps being served
+    that certificate on both TLS libraries.
+
+    The library decides what a replacement of another key type does to the certificate it replaces, and the two libraries
+    differ, so the update is refused until key types are handled alike.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param version: s_client protocol option, without the leading dash.
+    :param name: Name only one certificate of the line has.
+    :param replacement_key: openssl req -newkey arguments for the replacement certificate's key.
+    :param original: Which line certificate has @a name, "rsa" or "ec".
+    """
+
+    ats, rsa, ec = start_one_certificate_names(ats_factory)
+    served = {"rsa": rsa, "ec": ec}[original]
+    replacement = replacement_file(issue(ats_factory.run_directory, "new", replacement_key, 0x6F1, (name,)))
+
+    certificate = received_certificate(ats, version, name)
+    assert certificate.strip() in served.read_text(), f"before the update, the name was not served its certificate: {certificate}"
+    update_certificate_refused(ats, replacement)
+    certificate = received_certificate(ats, version, name)
+    assert certificate.strip() in served.read_text(), (
+        f"after the refused update, the name was not served its certificate: {certificate}"
+    )
+    assert certificate.strip() not in replacement.read_text(), "the refused certificate was served"
+
+
+@pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
+@pytest.mark.parametrize(
+    "name, replacement_key",
+    (
+        pytest.param("only-ec.example.com", EC_P384, id="ec-curve-change"),
+        pytest.param("only-rsa.example.com", ("rsa:3072",), id="rsa-key-size-change"),
+    ),
+)
+def test_tls_cert_update_allows_same_key_algorithm_for_one_certificate_name(
+    ats_factory: ATSFactory, version: str, name: str, replacement_key: tuple[str, ...]
+) -> None:
+    """An update that keeps the key algorithm of a name only one certificate has, changing only the curve or the key size,
+    still replaces that certificate.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param version: s_client protocol option, without the leading dash.
+    :param name: Name only one certificate of the line has.
+    :param replacement_key: openssl req -newkey arguments for the replacement certificate's key.
+    """
+
+    ats, _, _ = start_one_certificate_names(ats_factory)
+    replacement = replacement_file(issue(ats_factory.run_directory, "new", replacement_key, 0x6F2, (name,)))
+
+    update_certificate(ats, replacement)
+    certificate = received_certificate(ats, version, name)
+    assert certificate.strip() in replacement.read_text(), (
+        f"after the update, the name was not served the new certificate: {certificate}"
+    )
+
+
+def skip_without_ml_dsa(ats_factory: ATSFactory) -> None:
+    """Skip the test unless both Traffic Server's TLS library and the openssl client implement ML-DSA certificates.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    """
+
+    def version_of(text: str) -> tuple[int, ...] | None:
+        match = re.match(r"OpenSSL (\d+)\.(\d+)", text)
+        return tuple(map(int, match.groups())) if match else None
+
+    ats_version = version_of(ats_factory.tls_library())
+    client_version = version_of(openssl("version"))
+    if ats_version is None or ats_version < (3, 5) or client_version is None or client_version < (3, 5):
+        pytest.skip("ML-DSA certificates need OpenSSL 3.5 or newer in both Traffic Server and the openssl client")
+
+
+@pytest.mark.parametrize(
+    "name, replacement_key, original",
+    (
+        pytest.param("only-mldsa.example.com", ("ML-DSA-44",), "mldsa", id="ml-dsa-65-name-ml-dsa-44-replacement"),
+        pytest.param("only-mldsa.example.com", ("rsa:2048",), "mldsa", id="ml-dsa-name-rsa-replacement"),
+        pytest.param("only-rsa.example.com", ("ML-DSA-65",), "rsa", id="rsa-name-ml-dsa-replacement"),
+    ),
+)
+def test_tls_cert_update_refuses_ml_dsa_algorithm_change_of_one_certificate_name(
+    ats_factory: ATSFactory, name: str, replacement_key: tuple[str, ...], original: str
+) -> None:
+    """An update that changes the key algorithm of a name only one certificate has is refused when an ML-DSA key is on either
+    side, including between two ML-DSA parameter sets, and the name keeps being served that certificate.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param name: Name only one certificate of the line has.
+    :param replacement_key: openssl req -newkey arguments for the replacement certificate's key.
+    :param original: Which line certificate has @a name, "rsa" or "mldsa".
+    """
+
+    skip_without_ml_dsa(ats_factory)
+    directory = ats_factory.run_directory
+    rsa = issue(directory, "line-rsa", ("rsa:2048",), 0x6B1, ("server.example.com", "only-rsa.example.com"))
+    mldsa = issue(directory, "line-mldsa", ("ML-DSA-65",), 0x6D1, ("server.example.com", "only-mldsa.example.com"))
+    ats = start_ats(
+        ats_factory, [rsa, mldsa], [ocsp_response(rsa, directory / "rsa.der"), ocsp_response(mldsa, directory / "mldsa.der")]
+    )
+    served = {"rsa": rsa, "mldsa": mldsa}[original]
+    replacement = replacement_file(issue(directory, "new", replacement_key, 0x6F3, (name,)))
+
+    certificate = received_certificate(ats, "tls1_3", name)
+    assert certificate.strip() in served.read_text(), f"before the update, the name was not served its certificate: {certificate}"
+    update_certificate_refused(ats, replacement)
+    certificate = received_certificate(ats, "tls1_3", name)
+    assert certificate.strip() in served.read_text(), (
+        f"after the refused update, the name was not served its certificate: {certificate}"
+    )
+    assert certificate.strip() not in replacement.read_text(), "the refused certificate was served"
