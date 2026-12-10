@@ -149,11 +149,11 @@ mode as its first argument.
 |---|---|
 | `pytest_addoption` | Registers the Uranium options. |
 | `pytest_configure` | Declares the Uranium markers. |
-| `pytest_sessionstart` | On the xdist controller only: takes an exclusive lock on `<sandbox>/.session-lock` so two runs cannot share a sandbox, and resets `.port-counter`. |
+| `pytest_sessionstart` | On the xdist controller only: takes an exclusive lock on `<sandbox>/.session-lock` so two runs cannot share a sandbox, resets `.port-counter`, and clears `.port-reservations`. |
 | `pytest_collect_file` | Claims `*.test.yaml` and `*.test.yml` and returns a `ReplayFile`. Everything else is left to pytest. |
 | `pytest_collection_modifyitems` | Marks `test_*.py` modules as `uranium_procedural`; detects two tests that would share a sandbox name; marks tests in `serial_tests.txt` as `serial` and groups them on one xdist worker; deselects `h2`, `tls`, and `tls_hooks` under `--curl-uds`; applies sharding; moves serial tests to the end. |
 | `pytest_runtest_setup` | Fails any item with a sandbox collision. Raising a usage error inside an xdist worker would crash the controller, so the failure is deferred to here. |
-| `pytest_runtest_makereport` | Deletes the test's sandbox if setup, call, and teardown all passed. `--keep-sandboxes` keeps all of them. |
+| `pytest_runtest_makereport` | Deletes the test's sandbox if setup, call, and teardown all passed. `--keep-sandboxes` keeps all of them. After teardown it returns the test's ports to the pool, unless a phase failed or the test xfailed; those keep their ports for the rest of the session, and the terminal summary lists them under "Uranium ports kept by failed and xfailed tests". |
 
 - **Sharding:** `crc32(nodeid) % count == index`. Hashing the test id rather
   than its position keeps each test on the same shard when other tests are
@@ -339,7 +339,8 @@ These let hundreds of ATS instances run in parallel:
 | Mechanism | What it does |
 |---|---|
 | `.session-lock` | Exclusive lock held by the pytest controller for the whole run. A second run pointed at the same `--sandbox` fails at once. |
-| `.port-counter` | The last port handed out, protected by a lock and shared by every xdist worker. `allocate_port()` increments it, probes the port with a real `bind()`, and skips ports in use, within 10001–29999. |
+| `.port-counter` | The last port handed out, protected by a lock and shared by every xdist worker. `allocate_port()` advances it through 10001–29999, wrapping at the end, and skips ports listed in `.port-reservations` and ports a real `bind()` finds in use on 127.0.0.1 or ::1. |
+| `.port-reservations` | Ports that a running test holds, plus those that a failed or xfailed test keeps for the rest of the session in case it left a process listening. Updated under the `.port-counter` lock. A test that passes, skips, or xpasses returns its ports after teardown. |
 | `.execution-lock` | Readers–writer lock. Normal tests take it shared; serial tests take it exclusive, so they wait for running tests and block new ones. |
 | Sandbox name | Derived from the pytest node id, minus the file path, with unsafe characters replaced. Collisions are detected at collection. |
 | `prepare_sandbox()` | Refuses to delete any path outside the sandbox root, then recreates the directory empty. |
@@ -350,6 +351,7 @@ These let hundreds of ATS instances run in parallel:
 <sandbox>/                          # --sandbox, a short path by default
 ├── .session-lock
 ├── .port-counter
+├── .port-reservations
 ├── .execution-lock
 ├── inactive_timeout-mark-down/     # a replay item, kept only if it failed
 │   ├── connect-down-policy-ts/     # ATS root: bin/ config/ log/ plugin/ ssl/ storage/ …
