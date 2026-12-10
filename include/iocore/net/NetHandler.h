@@ -23,7 +23,6 @@
 
 #pragma once
 
-#include <atomic>
 #include <bitset>
 #include <cstdint>
 #include <limits>
@@ -191,19 +190,17 @@ public:
   /// corresponding bit.
   static std::bitset<std::numeric_limits<unsigned int>::digits> active_thread_types;
 
-  int        mainNetEvent(int event, Event *data);
-  int        waitForActivity(ink_hrtime timeout) override;
-  void       process_enabled_list();
-  void       process_handoffs();
-  void       process_ready_list();
-  void       manage_keep_alive_queue();
-  bool       manage_active_queue(NetEvent *ne, bool ignore_queue_size);
-  void       add_to_keep_alive_queue(NetEvent *ne);
-  void       remove_from_keep_alive_queue(NetEvent *ne);
-  bool       add_to_active_queue(NetEvent *ne);
-  void       remove_from_active_queue(NetEvent *ne);
-  static int get_additional_accepts();
-  static int get_per_client_max_connections_in();
+  int  mainNetEvent(int event, Event *data);
+  int  waitForActivity(ink_hrtime timeout) override;
+  void process_enabled_list();
+  void process_handoffs();
+  void process_ready_list();
+  void manage_keep_alive_queue();
+  bool manage_active_queue(NetEvent *ne, bool ignore_queue_size);
+  void add_to_keep_alive_queue(NetEvent *ne);
+  void remove_from_keep_alive_queue(NetEvent *ne);
+  bool add_to_active_queue(NetEvent *ne);
+  void remove_from_active_queue(NetEvent *ne);
 
   /// Per process initialization logic.
   static void init_for_process();
@@ -301,14 +298,6 @@ public:
   inline static DbgCtl dbg_ctl_iocore_net{"iocore_net"};
 
 private:
-  // The following settings are used potentially by accept threads. These are
-  // shared across threads via std::atomic rather than being pulled through a
-  // TS_EVENT_MGMT_UPDATE event like with the Config settings above because
-  // accept threads are not always on a standard NET thread with a NetHandler
-  // that has TS_EVENT_MGMT_UPDATE handling logic.
-  static std::atomic<int32_t>  additional_accepts;
-  static std::atomic<uint32_t> per_client_max_connections_in;
-
   void _close_ne(NetEvent *ne, ink_hrtime now, int &handle_event, int &closed, int &total_idle_time, int &total_idle_count);
 
   /// Static method used as the callback for runtime configuration updates.
