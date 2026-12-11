@@ -149,18 +149,6 @@ extern Allocator strHeapAllocator;
 
 namespace
 {
-// Mirror the per-thread-freelist branch of the THREAD_FREE macro: push the block
-// onto the freelist and account the free with the same metered call the macro
-// uses (UPDATE_FREE_METRICS).
-void
-freelist_push(Allocator &a, ProxyAllocator &l, void *p)
-{
-  *reinterpret_cast<char **>(p) = reinterpret_cast<char *>(l.freelist);
-  l.freelist                    = p;
-  l.allocated++;
-  a.increment_for_free();
-}
-
 // RAII guard that restores cmd_disable_pfreelist on scope exit, so a failing
 // REQUIRE()/CHECK() does not leak the flipped flag into later tests.
 struct PfreelistGuard {
@@ -212,7 +200,7 @@ TEST_CASE("allocator inuse stays balanced across freelist reuse", "[proxy][hdrhe
     // (inuse--) then reuses it (which must inuse++). Without the fix the reuse
     // does not re-increment and inuse marches negative.
     for (int i = 0; i < 1000; ++i) {
-      freelist_push(*c.allocator, l, p);
+      l.push(*c.allocator, p);
       low = std::min(low, inuse->load());
       p   = thread_alloc(*c.allocator, l);
       REQUIRE(p != nullptr);
