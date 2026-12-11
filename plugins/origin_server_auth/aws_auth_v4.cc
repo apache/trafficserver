@@ -22,14 +22,14 @@
  * @see aws_auth_v4.h
  */
 
-#include <cstring>        /* strlen() */
-#include <string>         /* stoi() */
-#include <ctime>          /* strftime(), time(), gmtime_r() */
-#include <iomanip>        /* std::setw */
-#include <sstream>        /* std::stringstream */
-#include <utility>        /* std::move */
-#include <openssl/sha.h>  /* SHA(), sha256_Update(), SHA256_Final, etc. */
-#include <openssl/hmac.h> /* HMAC() */
+#include <cstring> /* strlen() */
+#include <string>  /* stoi() */
+#include <ctime>   /* strftime(), time(), gmtime_r() */
+#include <iomanip> /* std::setw */
+#include <sstream> /* std::stringstream */
+#include <utility> /* std::move */
+
+#include "tsutil/Digest.h"
 
 #ifdef AWS_AUTH_V4_DETAILED_DEBUG_OUTPUT
 #include <iostream>
@@ -286,31 +286,27 @@ trimWhiteSpaces(const String &s)
 /*
  * Group of static inline helper function for less error prone parameter handling and unit test logging.
  */
+constexpr size_t SHA256_LENGTH = ts::digest_size(ts::DigestAlgorithm::SHA256);
+
 inline static void
-sha256Update(SHA256_CTX *ctx, const char *in, size_t inLen)
+sha256Update(ts::Digest &digest, const char *in, size_t inLen)
 {
-  SHA256_Update(ctx, in, inLen);
+  digest.update(in, inLen);
 #ifdef AWS_AUTH_V4_DETAILED_DEBUG_OUTPUT
   std::cout << String(in, inLen);
 #endif
 }
 
 inline static void
-sha256Update(SHA256_CTX *ctx, const char *in)
+sha256Update(ts::Digest &digest, const char *in)
 {
-  sha256Update(ctx, in, strlen(in));
+  sha256Update(digest, in, strlen(in));
 }
 
 inline static void
-sha256Update(SHA256_CTX *ctx, const String &in)
+sha256Update(ts::Digest &digest, const String &in)
 {
-  sha256Update(ctx, in.c_str(), in.length());
-}
-
-inline static void
-sha256Final(unsigned char hex[SHA256_DIGEST_LENGTH], SHA256_CTX *ctx)
-{
-  SHA256_Final(hex, ctx);
+  sha256Update(digest, in.c_str(), in.length());
 }
 
 /**
@@ -329,10 +325,12 @@ getPayloadSha256(bool signPayload)
     return UNSIGNED_PAYLOAD;
   }
 
-  unsigned char payloadHash[SHA256_DIGEST_LENGTH];
-  SHA256(reinterpret_cast<const unsigned char *>(""), 0, payloadHash); /* empty content */
+  unsigned char payloadHash[SHA256_LENGTH];
+  if (!ts::Digest::hash(ts::DigestAlgorithm::SHA256, "", 0, payloadHash)) { /* empty content */
+    return String();
+  }
 
-  return base16Encode(reinterpret_cast<char *>(payloadHash), SHA256_DIGEST_LENGTH);
+  return base16Encode(reinterpret_cast<char *>(payloadHash), SHA256_LENGTH);
 }
 
 /**
@@ -354,10 +352,8 @@ getCanonicalRequestSha256Hash(TsInterface &api, bool signPayload, const StringSe
 {
   int           length;
   const char   *str = nullptr;
-  unsigned char canonicalRequestSha256Hash[SHA256_DIGEST_LENGTH];
-  SHA256_CTX    canonicalRequestSha256Ctx;
-
-  SHA256_Init(&canonicalRequestSha256Ctx);
+  unsigned char canonicalRequestSha256Hash[SHA256_LENGTH];
+  ts::Digest    canonicalRequestSha256Ctx{ts::DigestAlgorithm::SHA256};
 
 #ifdef AWS_AUTH_V4_DETAILED_DEBUG_OUTPUT
   std::cout << "<CanonicalRequest>";
@@ -365,8 +361,8 @@ getCanonicalRequestSha256Hash(TsInterface &api, bool signPayload, const StringSe
 
   /* <HTTPMethod>\n */
   str = api.getMethod(&length);
-  sha256Update(&canonicalRequestSha256Ctx, str, length);
-  sha256Update(&canonicalRequestSha256Ctx, "\n");
+  sha256Update(canonicalRequestSha256Ctx, str, length);
+  sha256Update(canonicalRequestSha256Ctx, "\n");
 
   /* URI Encoded Canonical URI
    * <CanonicalURI>\n */
@@ -374,8 +370,8 @@ getCanonicalRequestSha256Hash(TsInterface &api, bool signPayload, const StringSe
   String path("/");
   path.append(str, length);
   String canonicalUri = canonicalEncode(path, /* isObjectName */ true);
-  sha256Update(&canonicalRequestSha256Ctx, canonicalUri);
-  sha256Update(&canonicalRequestSha256Ctx, "\n");
+  sha256Update(canonicalRequestSha256Ctx, canonicalUri);
+  sha256Update(canonicalRequestSha256Ctx, "\n");
 
   /* Sorted Canonical Query String
    * <CanonicalQueryString>\n */
@@ -405,8 +401,8 @@ getCanonicalRequestSha256Hash(TsInterface &api, bool signPayload, const StringSe
     queryStr.append(paramName);
     queryStr.append("=").append(paramsMap[paramName]);
   }
-  sha256Update(&canonicalRequestSha256Ctx, queryStr);
-  sha256Update(&canonicalRequestSha256Ctx, "\n");
+  sha256Update(canonicalRequestSha256Ctx, queryStr);
+  sha256Update(canonicalRequestSha256Ctx, "\n");
 
   /* Sorted Canonical Headers
    *  <CanonicalHeaders>\n */
@@ -462,12 +458,12 @@ getCanonicalRequestSha256Hash(TsInterface &api, bool signPayload, const StringSe
   }
 
   for (const auto &it : signedHeadersSet) {
-    sha256Update(&canonicalRequestSha256Ctx, it);
-    sha256Update(&canonicalRequestSha256Ctx, ":");
-    sha256Update(&canonicalRequestSha256Ctx, headersMap[it]);
-    sha256Update(&canonicalRequestSha256Ctx, "\n");
+    sha256Update(canonicalRequestSha256Ctx, it);
+    sha256Update(canonicalRequestSha256Ctx, ":");
+    sha256Update(canonicalRequestSha256Ctx, headersMap[it]);
+    sha256Update(canonicalRequestSha256Ctx, "\n");
   }
-  sha256Update(&canonicalRequestSha256Ctx, "\n");
+  sha256Update(canonicalRequestSha256Ctx, "\n");
 
   for (const auto &it : signedHeadersSet) {
     if (!signedHeaders.empty()) {
@@ -476,20 +472,26 @@ getCanonicalRequestSha256Hash(TsInterface &api, bool signPayload, const StringSe
     signedHeaders.append(it);
   }
 
-  sha256Update(&canonicalRequestSha256Ctx, signedHeaders);
-  sha256Update(&canonicalRequestSha256Ctx, "\n");
+  sha256Update(canonicalRequestSha256Ctx, signedHeaders);
+  sha256Update(canonicalRequestSha256Ctx, "\n");
 
   /* Hex(SHA256Hash(<payload>) (no new-line char at end)
    * @TODO support non-empty content, i.e. POST */
   String payloadSha256Hash = getPayloadSha256(signPayload);
-  sha256Update(&canonicalRequestSha256Ctx, payloadSha256Hash);
+  if (payloadSha256Hash.empty()) {
+    return String();
+  }
+  sha256Update(canonicalRequestSha256Ctx, payloadSha256Hash);
 
   /* Hex(SHA256Hash(<CanonicalRequest>)) */
-  sha256Final(canonicalRequestSha256Hash, &canonicalRequestSha256Ctx);
+  bool const hashed = canonicalRequestSha256Ctx.finalize(canonicalRequestSha256Hash);
 #ifdef AWS_AUTH_V4_DETAILED_DEBUG_OUTPUT
   std::cout << "</CanonicalRequest>" << std::endl;
 #endif
-  return base16Encode(reinterpret_cast<char *>(canonicalRequestSha256Hash), SHA256_DIGEST_LENGTH);
+  if (!hashed) {
+    return String();
+  }
+  return base16Encode(reinterpret_cast<char *>(canonicalRequestSha256Hash), SHA256_LENGTH);
 }
 
 /**
@@ -722,7 +724,7 @@ getStringToSign(const char *dateTime, size_t dateTimeLen, const char *region, si
  * @param stringToSign string to sign
  * @param stringToSignLen length of the string to sign
  * @param base16Signature output buffer where the base16 signature will be stored
- * @param base16SignatureLen size of the signature buffer = EVP_MAX_MD_SIZE (at least)
+ * @param base16SignatureLen size of the signature buffer, at least the SHA-256 digest size
  *
  * @return number of characters written to the output buffer
  */
@@ -731,30 +733,28 @@ getSignature(const char *awsSecret, size_t awsSecretLen, const char *awsRegion, 
              size_t awsServiceLen, const char *dateTime, size_t dateTimeLen, const char *stringToSign, size_t stringToSignLen,
              char *signature, size_t signatureLen)
 {
-  unsigned int  dateKeyLen = EVP_MAX_MD_SIZE;
-  unsigned char dateKey[EVP_MAX_MD_SIZE];
-  unsigned int  dateRegionKeyLen = EVP_MAX_MD_SIZE;
-  unsigned char dateRegionKey[EVP_MAX_MD_SIZE];
-  unsigned int  dateRegionServiceKeyLen = EVP_MAX_MD_SIZE;
-  unsigned char dateRegionServiceKey[EVP_MAX_MD_SIZE];
-  unsigned int  signingKeyLen = EVP_MAX_MD_SIZE;
-  unsigned char signingKey[EVP_MAX_MD_SIZE];
+  unsigned char dateKey[SHA256_LENGTH];
+  unsigned char dateRegionKey[SHA256_LENGTH];
+  unsigned char dateRegionServiceKey[SHA256_LENGTH];
+  unsigned char signingKey[SHA256_LENGTH];
+
+  if (signatureLen < SHA256_LENGTH) {
+    return 0;
+  }
 
   size_t keyLen = 4 + awsSecretLen;
   char   key[keyLen];
   memcpy(key, "AWS4", 4);
   memcpy(key + 4, awsSecret, awsSecretLen);
 
-  unsigned int len = signatureLen;
-  if (HMAC(EVP_sha256(), key, keyLen, (unsigned char *)dateTime, dateTimeLen, dateKey, &dateKeyLen) &&
-      HMAC(EVP_sha256(), dateKey, dateKeyLen, (unsigned char *)awsRegion, awsRegionLen, dateRegionKey, &dateRegionKeyLen) &&
-      HMAC(EVP_sha256(), dateRegionKey, dateRegionKeyLen, (unsigned char *)awsService, awsServiceLen, dateRegionServiceKey,
-           &dateRegionServiceKeyLen) &&
-      HMAC(EVP_sha256(), dateRegionServiceKey, dateRegionServiceKeyLen, reinterpret_cast<const unsigned char *>("aws4_request"), 12,
-           signingKey, &signingKeyLen) &&
-      HMAC(EVP_sha256(), signingKey, signingKeyLen, (unsigned char *)stringToSign, stringToSignLen,
-           reinterpret_cast<unsigned char *>(signature), &len)) {
-    return len;
+  constexpr auto alg = ts::DigestAlgorithm::SHA256;
+  if (ts::Hmac::hash(alg, key, keyLen, dateTime, dateTimeLen, dateKey) &&
+      ts::Hmac::hash(alg, dateKey, sizeof(dateKey), awsRegion, awsRegionLen, dateRegionKey) &&
+      ts::Hmac::hash(alg, dateRegionKey, sizeof(dateRegionKey), awsService, awsServiceLen, dateRegionServiceKey) &&
+      ts::Hmac::hash(alg, dateRegionServiceKey, sizeof(dateRegionServiceKey), "aws4_request", 12, signingKey) &&
+      ts::Hmac::hash(alg, signingKey, sizeof(signingKey), stringToSign, stringToSignLen,
+                     reinterpret_cast<unsigned char *>(signature))) {
+    return SHA256_LENGTH;
   }
 
   return 0;
@@ -799,6 +799,10 @@ AwsAuthV4::getAuthorizationHeader()
 {
   String signedHeaders;
   String canonicalReq = getCanonicalRequestSha256Hash(_api, _signPayload, _includedHeaders, _excludedHeaders, signedHeaders);
+  // An empty value makes the caller fail the request rather than send an unsigned or wrongly signed one.
+  if (canonicalReq.empty()) {
+    return String();
+  }
 
   int         hostLen = 0;
   const char *host    = _api.getHost(&hostLen);
@@ -811,10 +815,13 @@ AwsAuthV4::getAuthorizationHeader()
   std::cout << "<StringToSign>" << stringToSign << "</StringToSign>" << std::endl;
 #endif
 
-  char   signature[EVP_MAX_MD_SIZE] = "";
+  char   signature[ts::DIGEST_MAX_SIZE] = "";
   size_t signatureLen =
     getSignature(_awsSecretAccessKey, _awsSecretAccessKeyLen, awsRegion.c_str(), awsRegion.length(), _awsService, _awsServiceLen,
-                 _dateTime, 8, stringToSign.c_str(), stringToSign.length(), signature, EVP_MAX_MD_SIZE);
+                 _dateTime, 8, stringToSign.c_str(), stringToSign.length(), signature, ts::DIGEST_MAX_SIZE);
+  if (signatureLen == 0) {
+    return String();
+  }
 
   String base16Signature = base16Encode(signature, signatureLen);
 #ifdef AWS_AUTH_V4_DETAILED_DEBUG_OUTPUT

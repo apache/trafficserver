@@ -24,7 +24,6 @@
 
 #include "tsutil/ts_bw_format.h"
 #include "tscore/ink_memory.h"
-#include <openssl/evp.h>
 #include <string_view>
 
 /// Apache Traffic Server commons.
@@ -144,12 +143,13 @@ public:
 
     /// Convenience overload.
     bool finalize(CryptoHash *hash);
-
-  protected:
-    EVP_MD_CTX *_ctx = nullptr;
   };
 
   CryptoContext();
+
+  // The hasher in _base owns a pooled hash context, which a byte-wise copy would share.
+  CryptoContext(CryptoContext const &)            = delete;
+  CryptoContext &operator=(CryptoContext const &) = delete;
 
   /// Update the hash with @a data of @a length bytes.
   bool update(void const *data, int length);

@@ -18,11 +18,8 @@
 #pragma once
 
 #include "tscore/ink_defs.h"
+#include "tsutil/Digest.h"
 
-#include <openssl/sha.h>
-#ifndef HAVE_SHA1
-#include <openssl/evp.h>
-#endif
 #include <cstring>
 #include <unordered_map>
 #include <list>
@@ -66,7 +63,7 @@ public:
   bool initFromUrl(TSHttpTxn txnp);
 
 private:
-  u_char _hash[SHA_DIGEST_LENGTH];
+  u_char _hash[ts::digest_size(ts::DigestAlgorithm::SHA1)];
 };
 
 struct LRUHashHasher {
