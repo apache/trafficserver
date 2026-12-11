@@ -1,0 +1,116 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+meta:
+  version: "1.0"
+
+urtest:
+  requires:
+    plugins: [conf_remap.so]
+  description: 'Verify a positive max_doc_size keeps read-while-writer off for a remap rule that enables it'
+
+  dns:
+    name: 'dns'
+
+  server:
+    name: 'server'
+
+  client:
+    name: 'client'
+    process_config:
+      # Sessions must overlap, or the second request is just a cache hit.
+      other_args: '--thread-limit 2'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http|cache|http_cache'
+      proxy.config.cache.enable_read_while_writer: 0
+      # Well above the response size, so only its conflict with read-while-writer matters.
+      proxy.config.cache.max_doc_size: 1048576
+      proxy.config.cache.read_while_writer.max_retries: 30
+      proxy.config.http.cache.open_write_fail_action: 5
+      proxy.config.http.cache.max_open_write_retries: 1
+      proxy.config.http.cache.max_open_write_retry_timeout: 0
+      proxy.config.http.cache.max_open_read_retries: 3
+      proxy.config.http.cache.open_read_retry_time: 100
+
+    remap_config:
+      - from: "http://rww-on.example.com/"
+        to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
+        plugins:
+          - name: "conf_remap.so"
+            args:
+              - "proxy.config.cache.enable_read_while_writer=1"
+              - "proxy.config.http.background_fill_completed_threshold=0"
+
+sessions:
+  # The second request cannot read while the first writes, so it goes to the origin.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /slowfile-max-doc-size
+          headers:
+            fields:
+              - [uuid, max-doc-size-first]
+              - [Host, rww-on.example.com]
+
+        server-response:
+          delay: 1s
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 100]
+              - [Cache-Control, "max-age=300"]
+              - [X-Response, first-origin]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, {value: 'first-origin', as: equal}]
+
+  - transactions:
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /slowfile-max-doc-size
+          headers:
+            fields:
+              - [uuid, max-doc-size-second]
+              - [Host, rww-on.example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 100]
+              - [Cache-Control, "max-age=300"]
+              - [X-Response, second-origin]
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [X-Response, {value: 'second-origin', as: equal}]

@@ -258,6 +258,9 @@
   X(HTTP_BYPASS_PARENT,                             bypass_parent,                              "proxy.config.http.bypass_parent",                                INT,    GENERIC) \
   X(HTTP_REJECT_HEAD_WITH_CONTENT,                  reject_head_with_content,                   "proxy.config.http.reject_head_with_content",                     INT,    GENERIC) \
   X(SSL_CLIENT_CA_RPK_FILENAME,                     ssl_client_ca_rpk_filename,                 "proxy.config.ssl.client.CA.rpk.filename",                        STRING, NONE) \
-  X(HTTP_CACHE_QUERY_METHOD,                        cache_query_method,                         "proxy.config.http.cache.query_method",                           INT,    GENERIC)
+  X(HTTP_CACHE_QUERY_METHOD,                        cache_query_method,                         "proxy.config.http.cache.query_method",                           INT,    GENERIC) \
+  X(CACHE_ENABLE_READ_WHILE_WRITER,                 cache_enable_read_while_writer,             "proxy.config.cache.enable_read_while_writer",                    INT,    GENERIC) \
+  X(CACHE_READ_WHILE_WRITER_MAX_RETRIES,            cache_read_while_writer_max_retries,        "proxy.config.cache.read_while_writer.max_retries",               INT,    GENERIC) \
+  X(CACHE_READ_WHILE_WRITER_RETRY_DELAY,            cache_read_while_writer_retry_delay,        "proxy.config.cache.read_while_writer_retry.delay",               INT,    GENERIC)
 
 // clang-format on

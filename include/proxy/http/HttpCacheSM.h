@@ -117,6 +117,12 @@ public:
     return readwhilewrite_inprogress;
   }
 
+  int8_t
+  read_while_writer_mode() const
+  {
+    return http_params.get_read_while_writer();
+  }
+
   bool
   is_ram_cache_hit()
   {
@@ -242,7 +248,7 @@ private:
   class HttpConfigAccessorImpl : public HttpConfigAccessor
   {
   public:
-    HttpConfigAccessorImpl(const OverridableHttpConfigParams *params) : HttpConfigAccessor(), _params(params) {}
+    explicit HttpConfigAccessorImpl(const OverridableHttpConfigParams *params) : HttpConfigAccessor(), _params(params) {}
 
     int8_t
     get_ignore_accept_mismatch() const override
@@ -272,6 +278,20 @@ private:
     get_global_user_agent_header() const override
     {
       return this->_params->global_user_agent_header;
+    }
+
+    int8_t get_read_while_writer() const override;
+
+    int
+    get_read_while_writer_max_retries() const override
+    {
+      return this->_params->cache_read_while_writer_max_retries;
+    }
+
+    int
+    get_read_while_writer_retry_delay() const override
+    {
+      return this->_params->cache_read_while_writer_retry_delay;
     }
 
   private:
