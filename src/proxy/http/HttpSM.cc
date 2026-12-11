@@ -5630,6 +5630,8 @@ HttpSM::do_cache_delete_all_alts()
 void
 HttpSM::do_cache_remove_url()
 {
+  // The key of a QUERY without a digest is the key of a GET for the URL, so
+  // there is no QUERY response to remove.
   if (HttpTransact::is_query_without_cache_key(&t_state)) {
     return;
   }
@@ -6893,8 +6895,8 @@ HttpSM::handle_server_setup_error(int event, void *data)
     t_state.set_connect_fail(EPIPE);
     break;
   case VC_EVENT_ERROR:
-    // The request content may have been consumed before a TLS read error. Only
-    // an admitted not-processed retry can rearm it after the request was sent.
+    // The request content may have been consumed before the error. Only an
+    // admitted not-processed retry can rearm it after the request was sent.
     if (server_request_hdr_bytes_written > 0 && (t_state.method == HTTP_WKSIDX_QUERY || sent_content_is_consumed())) {
       t_state.current.state = this->prepare_for_origin_retry() ? HttpTransact::CONNECTION_ERROR : HttpTransact::CONNECTION_CLOSED;
     } else {
