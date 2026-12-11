@@ -113,6 +113,19 @@ set_request_header(TSMBuffer buf, TSMLoc hdr_loc, const char *key, int key_len, 
 }
 
 static void
+remove_request_header(TSMBuffer buf, TSMLoc hdr_loc, const char *key, int key_len)
+{
+  TSMLoc field_loc = TSMimeHdrFieldFind(buf, hdr_loc, key, key_len);
+
+  while (field_loc != TS_NULL_MLOC) {
+    TSMLoc next = TSMimeHdrFieldNextDup(buf, hdr_loc, field_loc);
+    TSMimeHdrFieldDestroy(buf, hdr_loc, field_loc);
+    TSHandleMLocRelease(buf, hdr_loc, field_loc);
+    field_loc = next;
+  }
+}
+
+static void
 read_request(TSHttpTxn txnp, TSCont /* contp ATS_UNUSED */)
 {
   TSMBuffer buf;
@@ -254,6 +267,13 @@ read_request(TSHttpTxn txnp, TSCont /* contp ATS_UNUSED */)
   auto scope = get_tracer("ats")->WithActiveSpan(span);
 
   std::map<std::string, std::string> trace_headers = get_trace_headers();
+
+  if (b3_field_loc != TS_NULL_MLOC && !trace_headers.empty()) {
+    TSHandleMLocRelease(buf, hdr_loc, b3_field_loc);
+    b3_field_loc = TS_NULL_MLOC;
+    remove_request_header(buf, hdr_loc, b3_key.data(), b3_key.length());
+  }
+
   // insert headers to request
   Dbg(dbg_ctl, "[%s] Insert trace headers to upstream request", __FUNCTION__);
   for (auto &p : trace_headers) {
