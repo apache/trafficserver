@@ -115,10 +115,15 @@ def test_body_factory_yaml_fallback_and_diagnostics(ats_factory: ATSFactory, ser
     ats.write_body_factory_file("pt/.body_factory_info", "Content-Language: pt\nContent-Type: text/legacy-pt\n")
     ats.write_body_factory_file("pt/default", "Portuguese error\n")
 
-    # Both present: body_factory.yaml wins and a Note names the ignored legacy file.
+    # Both present with legacy directives: body_factory.yaml wins and a Warning names the ignored legacy file.
     ats.write_body_factory_file("fr/body_factory.yaml", "body_factory:\n  content_type: text/yaml-fr\n")
     ats.write_body_factory_file("fr/.body_factory_info", "Content-Language: fr\nContent-Type: text/legacy-fr\n")
     ats.write_body_factory_file("fr/default", "French error\n")
+
+    # Both present with comment-only legacy file: body_factory.yaml wins and a Note names the ignored legacy file.
+    ats.write_body_factory_file("nl/body_factory.yaml", "body_factory:\n  content_type: text/yaml-nl\n")
+    ats.write_body_factory_file("nl/.body_factory_info", "# default comment-only legacy metadata\n")
+    ats.write_body_factory_file("nl/default", "Dutch error\n")
 
     # Unknown key: warn with key and filename, but still load the set.
     ats.write_body_factory_file(
@@ -152,6 +157,10 @@ def test_body_factory_yaml_fallback_and_diagnostics(ats_factory: ATSFactory, ser
         fetch_unmapped_headers(ats, _curl=curl, accept_language="fr"),
     )
     assert re.search(
+        r"(?im)^Content-Type:\s*text/yaml-nl\s*$",
+        fetch_unmapped_headers(ats, _curl=curl, accept_language="nl"),
+    )
+    assert re.search(
         r"(?im)^Content-Type:\s*text/unknown-de\s*$",
         fetch_unmapped_headers(ats, _curl=curl, accept_language="de"),
     )
@@ -161,7 +170,7 @@ def test_body_factory_yaml_fallback_and_diagnostics(ats_factory: ATSFactory, ser
         assert re.search(r"(?im)^Content-Type:\s*text/x-fallback-default\s*$", skipped_headers)
         assert f"text/legacy-{skipped}" not in skipped_headers
 
-    diags = wait_for_file_lines(ats.diags_log, r"body_factory", 5)
+    diags = wait_for_file_lines(ats.diags_log, r"Body factory set\(s\) \([^)]+\) use deprecated \.body_factory_info", 1)
     deprecation_matches = re.findall(
         r"^.*WARNING:.*Body factory set\(s\) \(([^)]+)\) use deprecated \.body_factory_info.*$",
         diags,
@@ -170,7 +179,9 @@ def test_body_factory_yaml_fallback_and_diagnostics(ats_factory: ATSFactory, ser
     assert len(deprecation_matches) == 1, diags
     assert [name.strip() for name in deprecation_matches[0].split(",")] == ["es", "pt"]
 
-    assert re.search(r"NOTE:.*Ignoring deprecated .*fr/\.body_factory_info.*fr/body_factory\.yaml", diags), diags
+    assert re.search(r"WARNING:.*Ignoring deprecated .*fr/\.body_factory_info.*fr/body_factory\.yaml", diags), diags
+    assert re.search(r"NOTE:.*Ignoring deprecated .*nl/\.body_factory_info.*nl/body_factory\.yaml", diags), diags
     assert re.search(r"WARNING:.*content_langauge.*de/body_factory\.yaml", diags), diags
     assert re.search(r"WARNING:.*bad/body_factory\.yaml", diags), diags
+    assert re.search(r"WARNING:.*Invalid body_factory\.yaml in .*bad.*Not loading body_factory templates", diags), diags
     assert re.search(r"WARNING:.*ymldir/body_factory\.yaml", diags), diags

@@ -122,17 +122,23 @@ probe_metadata_file(char const *dir, char const *filename, char *path_out, size_
   return MetadataState::Regular;
 }
 
+// Parse legacy .body_factory_info; when body_set is non-null, populate its
+// fields and emit line diagnostics. Returns 1 if at least one directive was
+// set, 0 if none were set, or -1 if the file could not be opened or read.
 int
-parse_legacy_info(char const *info_path, HttpBodySet &body_set)
+parse_legacy_info(char const *info_path, HttpBodySet *body_set)
 {
   int const fd = open(info_path, O_RDONLY);
   if (fd < 0) {
-    Warning("Unable to open %s (%s).  Not loading body_factory templates", info_path, strerror(errno));
+    if (body_set != nullptr) {
+      Warning("Unable to open %s (%s).  Not loading body_factory templates", info_path, strerror(errno));
+    }
     return -1;
   }
 
   char buffer[1024], name[1025], value[1024];
-  int  lineno = 0;
+  int  lineno        = 0;
+  bool has_directive = false;
 
   while (true) {
     char *name_s, *name_e, *value_s, *value_e, *hash;
@@ -144,7 +150,9 @@ parse_legacy_info(char const *info_path, HttpBodySet &body_set)
     }
     if (bytes < 0) {
       int const err = bytes == -1 ? errno : -bytes;
-      Warning("Failed to read %s (%s).  Not loading body_factory templates", info_path, strerror(err));
+      if (body_set != nullptr) {
+        Warning("Failed to read %s (%s).  Not loading body_factory templates", info_path, strerror(err));
+      }
       close(fd);
       return -1;
     }
@@ -174,7 +182,9 @@ parse_legacy_info(char const *info_path, HttpBodySet &body_set)
       ++value_s;
     }
     if (*value_s != ':') {
-      Warning("ignoring invalid body factory info line #%d in %s", lineno, info_path);
+      if (body_set != nullptr) {
+        Warning("ignoring invalid body factory info line #%d in %s", lineno, info_path);
+      }
       continue;
     }
     ++value_s; // skip the colon
@@ -193,19 +203,31 @@ parse_legacy_info(char const *info_path, HttpBodySet &body_set)
     value[value_e - value_s] = '\0';
 
     if (strcasecmp(name, "Content-Language") == 0) {
-      ats_free(body_set.content_language);
-      body_set.content_language = ats_strdup(value);
+      has_directive = true;
+      if (body_set != nullptr) {
+        ats_free(body_set->content_language);
+        body_set->content_language = ats_strdup(value);
+      }
     } else if (strcasecmp(name, "Content-Charset") == 0) {
-      ats_free(body_set.content_charset);
-      body_set.content_charset = ats_strdup(value);
+      has_directive = true;
+      if (body_set != nullptr) {
+        ats_free(body_set->content_charset);
+        body_set->content_charset = ats_strdup(value);
+      }
     } else if (strcasecmp(name, "Content-Type") == 0) {
-      ats_free(body_set.content_type);
-      body_set.content_type = ats_strdup(value);
+      has_directive = true;
+      if (body_set != nullptr) {
+        ats_free(body_set->content_type);
+        body_set->content_type = ats_strdup(value);
+      }
+    }
+    if (has_directive && body_set == nullptr) {
+      break;
     }
   }
 
   close(fd);
-  return 0;
+  return has_directive ? 1 : 0;
 }
 
 } // end anonymous namespace
@@ -1102,10 +1124,15 @@ HttpBodySet::init(char *set, char *dir, bool *used_legacy)
       Warning("%.*s", static_cast<int>(note.text().size()), note.text().data());
     }
     if (has_error) {
+      Warning("Invalid %s in %s.  Not loading body_factory templates", ts::filename::BODY_FACTORY, dir);
       return -1;
     }
     if (legacy_state != MetadataState::Missing) {
-      Note("Ignoring deprecated %s because %s is present", legacy_path, yaml_path);
+      if (legacy_state == MetadataState::Regular && parse_legacy_info(legacy_path, nullptr) > 0) {
+        Warning("Ignoring deprecated %s because %s is present", legacy_path, yaml_path);
+      } else {
+        Note("Ignoring deprecated %s because %s is present", legacy_path, yaml_path);
+      }
     }
     if (result.value.content_language.has_value()) {
       this->content_language = ats_strdup(result.value.content_language->c_str());
@@ -1122,7 +1149,7 @@ HttpBodySet::init(char *set, char *dir, bool *used_legacy)
       return -1;
     }
     Dbg(dbg_ctl_body_factory, "    found '%s'", legacy_path);
-    if (parse_legacy_info(legacy_path, *this) < 0) {
+    if (parse_legacy_info(legacy_path, this) < 0) {
       return -1;
     }
     if (used_legacy != nullptr) {

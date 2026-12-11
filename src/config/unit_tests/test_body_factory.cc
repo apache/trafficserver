@@ -22,6 +22,7 @@
 */
 
 #include "config/body_factory.h"
+#include "tsutil/ts_errata.h"
 
 #include "config_test_temp_file.h"
 
@@ -52,6 +53,13 @@ collect_errata(swoc::Errata const &errata)
     text += '\n';
   }
   return text;
+}
+
+void
+check_rejected(ConfigResult<BodyFactoryConfig> const &result)
+{
+  CHECK_FALSE(result.ok());
+  CHECK(result.errata.severity() >= ERRATA_WARN);
 }
 
 } // namespace
@@ -133,6 +141,7 @@ TEST_CASE("BodyFactoryParser warns on unknown and wrong-case keys", "[body_facto
 
   auto result = parse_file_content(YAML, "warn_bf.yaml");
   REQUIRE(result.ok());
+  CHECK(result.errata.severity() == ERRATA_DIAG);
   CHECK_FALSE(result.value.content_language.has_value());
   REQUIRE(result.value.content_charset.has_value());
   CHECK(result.value.content_charset.value() == "utf-8");
@@ -149,7 +158,7 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
   SECTION("Missing body_factory key preserves unknown top-level typo diagnostic")
   {
     auto result = parse_file_content("body_factroy:\n  content_language: en\n", "missing_top.yaml");
-    CHECK_FALSE(result.ok());
+    check_rejected(result);
     std::string const text = collect_errata(result.errata);
     CHECK(text.find("missing_top.yaml") != std::string::npos);
     CHECK(text.find("body_factroy") != std::string::npos);
@@ -159,7 +168,7 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
   {
     for (char const *doc : {"null\n", "~\n", "---\n"}) {
       auto result = parse_file_content(doc, "root_null.yaml");
-      CHECK_FALSE(result.ok());
+      check_rejected(result);
       CHECK(collect_errata(result.errata).find("root_null.yaml") != std::string::npos);
     }
   }
@@ -173,18 +182,18 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
 
     auto second_valid =
       parse_file_content("body_factory:\n  content_language: en\n---\nbody_factory:\n  content_language: fr\n", "multi_doc.yaml");
-    CHECK_FALSE(second_valid.ok());
+    check_rejected(second_valid);
     CHECK(collect_errata(second_valid.errata).find("multi_doc.yaml") != std::string::npos);
 
     auto second_bad = parse_file_content("body_factory:\n  content_language: en\n---\n[unclosed", "multi_bad.yaml");
-    CHECK_FALSE(second_bad.ok());
+    check_rejected(second_bad);
     CHECK(collect_errata(second_bad.errata).find("multi_bad.yaml") != std::string::npos);
   }
 
   SECTION("Multiline scalars and control or NUL characters in header fields are rejected")
   {
     auto block_trailing_nl = parse_file_content("body_factory:\n  content_type: |\n    text/plain\n", "block_nl.yaml");
-    CHECK_FALSE(block_trailing_nl.ok());
+    check_rejected(block_trailing_nl);
     {
       std::string const text = collect_errata(block_trailing_nl.errata);
       CHECK(text.find("content_type") != std::string::npos);
@@ -193,7 +202,7 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
 
     auto multiline_inner =
       parse_file_content("body_factory:\n  content_type: |-\n    text/plain\n    charset=utf-8\n", "multi.yaml");
-    CHECK_FALSE(multiline_inner.ok());
+    check_rejected(multiline_inner);
     {
       std::string const text = collect_errata(multiline_inner.errata);
       CHECK(text.find("content_type") != std::string::npos);
@@ -201,7 +210,7 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
     }
 
     auto embedded_ctl = parse_file_content("body_factory:\n  content_language: \"en\\r\"\n", "ctl_cr.yaml");
-    CHECK_FALSE(embedded_ctl.ok());
+    check_rejected(embedded_ctl);
     {
       std::string const text = collect_errata(embedded_ctl.errata);
       CHECK(text.find("content_language") != std::string::npos);
@@ -209,7 +218,7 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
     }
 
     auto embedded_bell = parse_file_content("body_factory:\n  content_charset: \"utf\\x07-8\"\n", "ctl_bel.yaml");
-    CHECK_FALSE(embedded_bell.ok());
+    check_rejected(embedded_bell);
     {
       std::string const text = collect_errata(embedded_bell.errata);
       CHECK(text.find("content_charset") != std::string::npos);
@@ -219,7 +228,7 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
     BodyFactoryParser parser;
     std::string const nul_yaml("body_factory:\n  content_language: \"en\0fr\"\n", 41);
     auto              embedded_nul = parser.parse_yaml(nul_yaml, "ctl_nul.yaml");
-    CHECK_FALSE(embedded_nul.ok());
+    check_rejected(embedded_nul);
     {
       std::string const text = collect_errata(embedded_nul.errata);
       CHECK(text.find("content_language") != std::string::npos);
@@ -227,7 +236,7 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
     }
 
     auto quoted_nul = parse_file_content("body_factory:\n  content_type: \"text/plain\\0extra\"\n", "yaml_nul.yaml");
-    CHECK_FALSE(quoted_nul.ok());
+    check_rejected(quoted_nul);
     {
       std::string const text = collect_errata(quoted_nul.errata);
       CHECK(text.find("content_type") != std::string::npos);
@@ -235,12 +244,12 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
     }
 
     auto spaces_only = parse_file_content("body_factory:\n  content_type: \"   \"\n", "spaces.yaml");
-    CHECK_FALSE(spaces_only.ok());
+    check_rejected(spaces_only);
     CHECK(collect_errata(spaces_only.errata).find("spaces.yaml") != std::string::npos);
 
     for (char const *ws_val : {"\"\\ttext/plain\"", "\"text/plain\\t\"", "\" text/plain\""}) {
       auto edge_ws = parse_file_content(std::string("body_factory:\n  content_type: ") + ws_val + "\n", "edge_ws.yaml");
-      CHECK_FALSE(edge_ws.ok());
+      check_rejected(edge_ws);
       CHECK(collect_errata(edge_ws.errata).find("edge_ws.yaml") != std::string::npos);
     }
   }
@@ -249,7 +258,7 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
   {
     auto dup_top =
       parse_file_content("body_factory:\n  content_language: en\nbody_factory:\n  content_language: fr\n", "dup_top.yaml");
-    CHECK_FALSE(dup_top.ok());
+    check_rejected(dup_top);
     {
       std::string const text = collect_errata(dup_top.errata);
       CHECK(text.find("body_factory") != std::string::npos);
@@ -257,7 +266,7 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
     }
 
     auto dup_field = parse_file_content("body_factory:\n  content_type:\n  content_type: text/plain\n", "dup_field.yaml");
-    CHECK_FALSE(dup_field.ok());
+    check_rejected(dup_field);
     {
       std::string const text = collect_errata(dup_field.errata);
       CHECK(text.find("content_type") != std::string::npos);
@@ -268,14 +277,14 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
   SECTION("Non-map body_factory value")
   {
     auto result = parse_file_content("body_factory:\n  - en\n", "not_map.yaml");
-    CHECK_FALSE(result.ok());
+    check_rejected(result);
     CHECK(collect_errata(result.errata).find("not_map.yaml") != std::string::npos);
   }
 
   SECTION("Non-scalar field value")
   {
     auto result = parse_file_content("body_factory:\n  content_language:\n    - en\n    - fr\n", "non_scalar.yaml");
-    CHECK_FALSE(result.ok());
+    check_rejected(result);
     std::string const err_text = collect_errata(result.errata);
     CHECK(err_text.find("non_scalar.yaml") != std::string::npos);
     CHECK(err_text.find("content_language") != std::string::npos);
@@ -284,7 +293,7 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
   SECTION("YAML parse error")
   {
     auto result = parse_file_content("body_factory: [unclosed", "bad_syntax.yaml");
-    CHECK_FALSE(result.ok());
+    check_rejected(result);
     CHECK(collect_errata(result.errata).find("bad_syntax.yaml") != std::string::npos);
   }
 
@@ -292,7 +301,7 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
   {
     BodyFactoryParser parser;
     auto              result = parser.parse("/nonexistent/path/body_factory.yaml");
-    CHECK_FALSE(result.ok());
+    check_rejected(result);
     CHECK(result.file_not_found);
   }
 }

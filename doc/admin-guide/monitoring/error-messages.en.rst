@@ -155,9 +155,12 @@ To describe Korean error pages encoded in the ``iso-2022-kr`` character set:
 
 If the file is empty, contains only comments, or has an empty ``body_factory:`` mapping, defaults are
 used (``text/html; charset=utf-8`` and the default language for the directory). A key with no value
-is treated as unset. Unknown keys log a warning and are ignored, while an unparseable file or one
-that is non-empty without a ``body_factory`` mapping logs a warning and skips loading the template
-set.
+is treated as unset. Unknown keys log a warning and their values are ignored, while internal
+horizontal tabs are allowed in field values. The template set is skipped with a warning if the file
+is unreadable or unparseable, contains multiple YAML documents, is a bare ``---`` or explicit
+``null`` root document, lacks a ``body_factory`` mapping, has duplicate recognized keys, uses a
+non-scalar field value, or has a field value containing other control characters or leading/trailing
+whitespace.
 
 For backward compatibility during |TS| 11, directories without ``body_factory.yaml`` fall back
 to the deprecated ``.body_factory_info`` file (with a deprecation warning). If both files are
