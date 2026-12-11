@@ -324,7 +324,9 @@ StringTree<Key, Value>::prefix_match(Key const &prefix, Comparison * /* cmp ATS_
 
   // helper to check prefix on two strings.
   auto const is_prefix = [](Key const &prefix, Key const &value) {
-    return std::mismatch(std::begin(prefix), std::end(prefix), std::begin(value)).first == std::end(prefix);
+    // A stored key can be shorter than @a prefix, and keys are views into a larger buffer. Without an
+    // end iterator for @a value the comparison runs off it and matches the bytes that follow the key.
+    return std::mismatch(std::begin(prefix), std::end(prefix), std::begin(value), std::end(value)).first == std::end(prefix);
   };
 
   // For now we return the entire list, we need to work on the rank to send back only one match, the best one.
