@@ -25,8 +25,8 @@
 # cache write, and the flag that marked its lock as one under the saved key must
 # not outlive it: the third leg starts by asserting it is clear. That assert is
 # compiled only into debug builds, so only a debug build fails without the fix.
-# The third request gets the target's answer, and no write goes under the saved
-# key.
+# The third leg inherits the QUERY with no body, which ATS answers with 411
+# before it reaches the origin; that answer is not what this test is about.
 
 meta:
   version: "1.0"
@@ -84,6 +84,14 @@ urtest:
           - expression: 'the saved write URL replaces'
             min: 0
             max: 0
+          # The third leg of each request starts, and only the third request's
+          # gets the 411.
+          - expression: 'redirect url: /q/target'
+            min: 3
+            max: 3
+          - expression: 'post request without content length'
+            min: 1
+            max: 1
 
 sessions:
 - transactions:
@@ -144,13 +152,10 @@ sessions:
         - [Location, /q/mid]
         - [Content-Length, "0"]
     proxy-response:
-      status: 200
-      headers:
-        fields:
-        - [X-Response, {value: target-r3, as: equal}]
+      status: 411
 
 # The client never sends these; they give the origin its /q/mid and /q/target
-# answers on the redirect legs.
+# answers on the redirect legs. The third request never reaches /q/target.
 - transactions:
   - client-request:
       method: GET
@@ -240,27 +245,6 @@ sessions:
         - [Content-Length, "3"]
         - [Cache-Control, "no-store"]
         - [X-Response, target-r2]
-      content:
-        encoding: plain
-        data: xxx
-    proxy-response:
-      status: 200
-  - client-request:
-      method: GET
-      url: /q/target
-      version: '1.1'
-      headers:
-        fields:
-        - [Host, oof.com]
-        - [uuid, -r3]
-    server-response:
-      status: 200
-      reason: OK
-      headers:
-        fields:
-        - [Content-Length, "3"]
-        - [Cache-Control, "no-store"]
-        - [X-Response, target-r3]
       content:
         encoding: plain
         data: xxx
