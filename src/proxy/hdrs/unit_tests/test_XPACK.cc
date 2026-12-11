@@ -21,6 +21,7 @@
   limitations under the License.
  */
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 
@@ -605,7 +606,7 @@ TEST_CASE("XPACK_String", "[xpack]")
 
   SECTION("Dynamic Table whose size does not divide 2^32")
   {
-    // The entry slots form a ring of as many slots as the table has bytes. Older entries are found by stepping back from the
+    // The entry slots form a ring sized by how many entries fit in the table. Older entries are found by stepping back from the
     // newest, and that step has to wrap within the ring for any size, not only for powers of two.
     XpackDynamicTable dt(220);
     const char       *name      = nullptr;
@@ -626,6 +627,90 @@ TEST_CASE("XPACK_String", "[xpack]")
     result = dt.lookup_relative(1, &name, &name_len, &value, &value_len);
     REQUIRE(result.match_type == XpackLookupResult::MatchType::EXACT);
     REQUIRE(std::string_view(name, name_len) == "name0");
+  }
+
+  SECTION("Dynamic Table full of minimum-size entries")
+  {
+    // An entry with an empty name and value takes 32 bytes, the least any entry can, so a 4096 byte table holds at most 128 of
+    // them. Insert enough to wrap the entry ring several times and check that every entry the size allows is still there.
+    constexpr uint32_t MAX_SIZE    = 4096;
+    constexpr uint32_t MAX_ENTRIES = MAX_SIZE / 32;
+    XpackDynamicTable  dt(MAX_SIZE);
+    const char        *name      = nullptr;
+    size_t             name_len  = 0;
+    const char        *value     = nullptr;
+    size_t             value_len = 0;
+
+    for (uint32_t i = 0; i < 5 * MAX_ENTRIES + 7; ++i) {
+      REQUIRE(dt.insert_entry("", "").index == i);
+      REQUIRE(dt.count() == std::min(i + 1, MAX_ENTRIES));
+      REQUIRE(dt.size() == 32 * dt.count());
+    }
+
+    uint32_t const newest = dt.largest_index();
+    for (uint32_t i = 0; i < MAX_ENTRIES; ++i) {
+      REQUIRE(dt.lookup(newest - i, &name, &name_len, &value, &value_len).match_type == XpackLookupResult::MatchType::EXACT);
+      REQUIRE(dt.lookup_relative(i, &name, &name_len, &value, &value_len).match_type == XpackLookupResult::MatchType::EXACT);
+    }
+    REQUIRE(dt.lookup(newest - MAX_ENTRIES, &name, &name_len, &value, &value_len).match_type == XpackLookupResult::MatchType::NONE);
+  }
+
+  SECTION("Dynamic Table entry ring grows with the maximum size")
+  {
+    // A 128 byte table holds four minimum-size entries. Wrap its ring so the entries do not start at slot 0, then grow the table
+    // and check that the existing entries survive and that the larger table can hold as many entries as its new size allows.
+    XpackDynamicTable dt(128);
+    const char       *name      = nullptr;
+    size_t            name_len  = 0;
+    const char       *value     = nullptr;
+    size_t            value_len = 0;
+
+    for (uint32_t i = 0; i < 7; ++i) {
+      std::string const n = "n" + std::to_string(i);
+      // "nX" plus an empty value is 34 bytes, so only three of them fit in 128 bytes.
+      REQUIRE(dt.insert_entry(n, "").index == i);
+    }
+    REQUIRE(dt.count() == 3);
+
+    constexpr uint32_t LARGER_MAX_SIZE = 4096;
+    REQUIRE(dt.update_maximum_size(LARGER_MAX_SIZE));
+    REQUIRE(dt.count() == 3);
+    REQUIRE(dt.largest_index() == 6);
+    for (uint32_t i = 4; i <= 6; ++i) {
+      XpackLookupResult const result = dt.lookup(i, &name, &name_len, &value, &value_len);
+      REQUIRE(result.match_type == XpackLookupResult::MatchType::EXACT);
+      REQUIRE(std::string_view(name, name_len) == "n" + std::to_string(i));
+    }
+    REQUIRE(dt.lookup("n5", "").index == 5);
+
+    // The three 34 byte entries leave room for (4096 - 102) / 32 = 124 more minimum-size entries without an eviction.
+    for (uint32_t i = 0; i < 124; ++i) {
+      dt.insert_entry("", "");
+    }
+    REQUIRE(dt.count() == 127);
+    XpackLookupResult const oldest = dt.lookup(4, &name, &name_len, &value, &value_len);
+    REQUIRE(oldest.match_type == XpackLookupResult::MatchType::EXACT);
+    REQUIRE(std::string_view(name, name_len) == "n4");
+
+    // The next one evicts the oldest entry.
+    dt.insert_entry("", "");
+    REQUIRE(dt.count() == 127);
+    REQUIRE(dt.lookup(4, &name, &name_len, &value, &value_len).match_type == XpackLookupResult::MatchType::NONE);
+  }
+
+  SECTION("Zero-size Dynamic Table that grows")
+  {
+    // QPACK starts its table at zero and raises the capacity later.
+    XpackDynamicTable dt(0);
+    REQUIRE(dt.insert_entry("name", "value").match_type == XpackLookupResult::MatchType::NONE);
+    REQUIRE(dt.is_empty());
+
+    REQUIRE(dt.update_maximum_size(1024));
+    for (uint32_t i = 0; i < 1024 / 32; ++i) {
+      REQUIRE(dt.insert_entry("", "").index == i);
+    }
+    REQUIRE(dt.count() == 1024 / 32);
+    REQUIRE(dt.size() == 1024);
   }
 }
 
