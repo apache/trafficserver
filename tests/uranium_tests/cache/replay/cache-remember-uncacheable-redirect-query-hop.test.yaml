@@ -17,13 +17,16 @@
 # /q/start answers 302 to /q/mid, which answers 302 to /q/target. The first two
 # requests get no-store from the target, which remembers /q/start, so the third
 # request's first leg defers its write lock and saves its key. Its second leg,
-# for /q/mid, has no memo entry and locks under that saved key, but a Lua script
-# turns that leg into a QUERY at its cache lookup complete hook, after the miss
-# chose to write. A QUERY without a cache key takes no lock, so the leg goes to
-# the origin with no cache write, and the flag that marked its lock as one under
-# the saved key must not outlive it: the third leg starts by asserting it is
-# clear. The third request gets the target's answer, and no write goes under
-# the saved key.
+# for /q/mid, has no memo entry, so it is set to lock under that saved key. A
+# Lua script turns that leg into a QUERY at its cache lookup complete hook. The
+# miss still prepares to write, since it reads the method parsed with the
+# request, which stays GET, but the write lock reads the header's method, and a
+# QUERY without a cache key takes no lock. The leg goes to the origin with no
+# cache write, and the flag that marked its lock as one under the saved key must
+# not outlive it: the third leg starts by asserting it is clear. That assert is
+# compiled only into debug builds, so only a debug build fails without the fix.
+# The third request gets the target's answer, and no write goes under the saved
+# key.
 
 meta:
   version: "1.0"
@@ -76,6 +79,8 @@ urtest:
           - expression: 'QUERY without a cache key, no cache write'
             min: 1
             max: 1
+          # Zero with or without the fix: a leg that takes no lock never swaps
+          # in the saved URL.
           - expression: 'the saved write URL replaces'
             min: 0
             max: 0

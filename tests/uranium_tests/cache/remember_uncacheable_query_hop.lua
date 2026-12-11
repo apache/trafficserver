@@ -15,8 +15,9 @@
 --  limitations under the License.
 
 -- Turns the request into a QUERY at the cache lookup complete hook of the leg whose path the
--- X-Query-At request header names. The leg's miss has already chosen to write by then, so the
--- cache write is refused only later, where a QUERY without a cache key takes no lock.
+-- X-Query-At request header names. The miss that follows the hook still prepares to write, since
+-- it reads the method parsed with the request, which stays GET; only the write lock reads the
+-- header's method, and a QUERY without a cache key takes no lock.
 function cache_lookup_complete()
   local path = ts.client_request.header['X-Query-At']
   if path and ts.client_request.get_uri() == path then
