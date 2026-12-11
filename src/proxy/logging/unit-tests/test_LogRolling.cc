@@ -29,6 +29,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "iocore/eventsystem/IOBuffer.h"
 #include "iocore/utils/Machine.h"
 #include "proxy/logging/Log.h"
 #include "proxy/logging/LogConfig.h"
@@ -112,6 +113,7 @@ struct RollingFixture {
     if (!initialized) {
       setenv("TZ", "UTC", 1);
       tzset();
+      init_buffer_allocators(0);
       Machine::init("localhost", nullptr);
       Log::init_fields();
       LogConfig::register_stat_callbacks(); // opening and rolling a log file bumps log metrics
@@ -230,28 +232,71 @@ TEST_CASE("fast-buffered log reload replaces object on retention change and flus
   RollingFixture fx("fast_reload");
   auto           old_cfg = std::make_unique<LogConfig>();
   auto           new_cfg = std::make_unique<LogConfig>();
-  LogFormat      fmt("rolltest", "%<cqu>");
-  REQUIRE(fmt.valid());
+  // Exceed the normal config retirement delay to exercise pending per-thread buffers outliving old_cfg.
+  old_cfg->max_secs_per_buffer = 3600;
+  new_cfg->max_secs_per_buffer = 3600;
+  Log::config                  = old_cfg.get();
 
-  auto *old_obj = new LogObject(old_cfg.get(), &fmt, fx.dir.c_str(), "fast_retention", LOG_FILE_ASCII, nullptr,
+  std::unique_ptr<LogFormat> fmt(MakeTextLogFormat("fast_retention"));
+  REQUIRE(fmt->valid());
+
+  auto *old_obj = new LogObject(old_cfg.get(), fmt.get(), fx.dir.c_str(), "fast_retention", LOG_FILE_ASCII, nullptr,
                                 Log::ROLL_ON_TIME_ONLY, 1, ONE_DAY, /* rolling_offset_hr */ 0, /* rolling_size_mb */ 0,
                                 /* auto_created */ false, /* rolling_max_count */ 0, /* rolling_min_count */ 1,
-                                /* reopen_after_rolling */ true, /* pipe_buffer_size */ 0, /* fast */ true);
-  auto *new_obj = new LogObject(new_cfg.get(), &fmt, fx.dir.c_str(), "fast_retention", LOG_FILE_ASCII, nullptr,
+                                /* reopen_after_rolling */ false, /* pipe_buffer_size */ 0, /* fast */ true);
+  auto *new_obj = new LogObject(new_cfg.get(), fmt.get(), fx.dir.c_str(), "fast_retention", LOG_FILE_ASCII, nullptr,
                                 Log::ROLL_ON_TIME_ONLY, 1, ONE_DAY, /* rolling_offset_hr */ 0, /* rolling_size_mb */ 0,
                                 /* auto_created */ false, /* rolling_max_count */ 0, /* rolling_min_count */ 3,
-                                /* reopen_after_rolling */ true, /* pipe_buffer_size */ 0, /* fast */ true);
+                                /* reopen_after_rolling */ false, /* pipe_buffer_size */ 0, /* fast */ true);
 
   REQUIRE(old_cfg->log_object_manager.manage_object(old_obj) == LogObjectManager::NO_FILENAME_CONFLICTS);
   REQUIRE(new_cfg->log_object_manager.manage_object(new_obj) == LogObjectManager::NO_FILENAME_CONFLICTS);
+
+  // Write a buffered entry into ThreadLocalLogBufferManager before the reload.
+  REQUIRE(old_obj->log(nullptr, "entry-before-reload") == Log::LOG_OK);
+  CHECK(old_obj->refcount() == 2); // old_cfg->log_object_manager + ThreadLocalLogBufferManager
 
   // Retention changed (min_count 1 -> 3), so transfer_objects() must keep new_obj instead of old_obj.
   new_cfg->log_object_manager.transfer_objects(old_cfg->log_object_manager);
   CHECK(new_cfg->log_object_manager.get_object_with_signature(new_obj->get_signature()) == new_obj);
   CHECK(new_cfg->log_object_manager.get_object_with_signature(new_obj->get_signature()) != old_obj);
 
+  Log::config = new_cfg.get();
+
   // Log::change_configuration() flushes the old manager's objects after transfer_objects().
   // Fast-buffered objects have no shared m_log_buffer, so this must be a safe no-op rather than crashing.
   old_cfg->log_object_manager.flush_all_objects();
   old_obj->check_buffer_expiration(at(2, 0, 0, 1));
+
+  // Retire old_cfg before the thread-local buffer expires: old_obj must stay alive while its buffer is pending.
+  old_cfg.reset();
+  CHECK(old_obj->refcount() == 1);
+
+  // Set up a flush queue so ~LogObject() -> preproc_buffers() -> write_ascii_logbuffer3()
+  // can enqueue the formatted LogFlushData without starting background flush threads.
+  EventNotify   flush_notify;
+  InkAtomicList flush_list;
+  ink_atomiclist_init(&flush_list, "test_LogRolling flush list", 0);
+  Log::flush_notify    = &flush_notify;
+  Log::flush_data_list = &flush_list;
+
+  // Draining pending thread-local buffers hands the buffer to old_obj and releases its last reference,
+  // flushing the buffered entry in ~LogObject().
+  LogObject::flush_thread_local_buffers(false);
+
+  std::string flushed;
+  SLL<LogFlushData, LogFlushData::Link_link> q;
+  q.head = static_cast<LogFlushData *>(ink_atomiclist_popall(&flush_list));
+  while (LogFlushData *fdata = q.pop()) {
+    if (fdata->m_data != nullptr && fdata->m_len > 0) {
+      flushed.append(static_cast<const char *>(fdata->m_data), static_cast<size_t>(fdata->m_len));
+    }
+    delete fdata;
+  }
+
+  Log::flush_notify    = nullptr;
+  Log::flush_data_list = nullptr;
+  Log::config          = fx.cfg.get();
+
+  CHECK(flushed.find("entry-before-reload") != std::string::npos);
 }

@@ -157,7 +157,11 @@ LogObject::~LogObject()
 {
   Dbg(dbg_ctl_log_config, "entering LogObject destructor, this=%p", this);
 
-  preproc_buffers();
+  // Drain every flush queue, not just the one the rotating index happens to pick. A retired object is no longer
+  // visited by the flush threads, and a buffer handed to it just before its last reference went away must not be lost.
+  for (int i = 0; i < m_flush_threads; ++i) {
+    preproc_buffers(i);
+  }
   ats_free(m_basename);
   ats_free(m_filename);
   ats_free(m_alt_filename);
@@ -498,8 +502,11 @@ class ThreadLocalLogBufferManager : public Continuation
 {
 public:
   static LogBuffer *thread_local_buffer(LogObject *o, size_t *offset, size_t bytes_needed);
+  static void       flush_pending_buffers(bool expired_only);
 
 private:
+  static ThreadLocalLogBufferManager &instance();
+
   ThreadLocalLogBufferManager()
   {
     this->thread_affinity = this_ethread();
@@ -509,18 +516,21 @@ private:
     if (period < 1) {
       period = 1;
     }
-    eventProcessor.schedule_every(this, period * HRTIME_SECOND, ET_CALL);
+    if (eventProcessor.thread_group[ET_CALL]._count > 0) {
+      eventProcessor.schedule_every(this, period * HRTIME_SECOND, ET_CALL);
+    }
     Dbg(dbg_ctl_log_config, "thread local buffer manager init: %d wakeup period", period);
   }
 
   ~ThreadLocalLogBufferManager() override
   {
     Dbg(dbg_ctl_log_config, "thread local buffer manager destructor");
-    // only the LogBuffer objects are owned by this
+    // The LogBuffer objects are owned by this, and so is the reference on each LogObject that has one.
     for (auto [o, b] : current_buffers) {
       // ideally we flush these here but there are shutdown order issues so if the
       // logbuffer still exists at this point we have to drop it
       delete b;
+      release(o);
     }
     current_buffers.clear();
   }
@@ -528,29 +538,55 @@ private:
   int
   wakeup(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
   {
-    for (auto &[o, b] : current_buffers) {
-      if (b && ink_hrtime_to_sec(ink_get_hrtime()) > b->expiration_time()) {
-        o->flush_buffer(b);
-        b = nullptr;
-      }
-    }
+    flush(true);
 
     return EVENT_CONT;
+  }
+
+  // Hand this thread's pending buffers (only the expired ones if @a expired_only) to their log objects, and
+  // drop this thread's hold on each of those objects.
+  void
+  flush(bool expired_only)
+  {
+    for (auto it = current_buffers.begin(); it != current_buffers.end();) {
+      auto [o, b] = *it;
+      if (expired_only && ink_hrtime_to_sec(ink_get_hrtime()) <= b->expiration_time()) {
+        ++it;
+        continue;
+      }
+      // Erase the entry first so no stale key remains once the object can go away.
+      it = current_buffers.erase(it);
+      o->flush_buffer(b);
+      release(o);
+    }
+  }
+
+  // A pending buffer is keyed by, and owned through, a raw LogObject pointer. A reload can retire the object
+  // (the old LogConfig, and with it the old LogObjectManager, is destroyed) while this thread still has a buffer
+  // for it, and max_secs_per_buffer can exceed the delay before that happens. So a pending buffer holds a
+  // reference on its object, which keeps the object alive until the buffer has been handed to it.
+  static void
+  release(LogObject *o)
+  {
+    if (o->refcount_dec() == 0) {
+      delete o;
+    }
   }
 
   LogBuffer *
   current_buffer(LogObject *o, size_t *offset, size_t bytes_needed)
   {
-    LogBuffer *buffer = current_buffers[o];
-    if (buffer == nullptr) {
-      buffer             = new LogBuffer(Log::config, o, Log::config->log_buffer_size);
-      current_buffers[o] = buffer;
+    auto it = current_buffers.find(o);
+    if (it == current_buffers.end()) {
+      o->refcount_inc();
+      it = current_buffers.emplace(o, new LogBuffer(Log::config, o, Log::config->log_buffer_size)).first;
     }
+    LogBuffer *buffer = it->second;
     if (buffer->fast_write(offset, bytes_needed) != LogBuffer::LB_OK) {
       o->flush_buffer(buffer);
 
-      buffer             = new LogBuffer(Log::config, o, Log::config->log_buffer_size);
-      current_buffers[o] = buffer;
+      buffer     = new LogBuffer(Log::config, o, Log::config->log_buffer_size);
+      it->second = buffer;
       if (buffer->fast_write(offset, bytes_needed) != LogBuffer::LB_OK) {
         return nullptr;
       }
@@ -565,11 +601,29 @@ private:
  * This will return a LogBuffer object that is per-LogObject and per-Thread.  This function will handle all of
  * the details around flushing buffers to the preproc threads and periodically checking for idle buffers.
  */
+ThreadLocalLogBufferManager &
+ThreadLocalLogBufferManager::instance()
+{
+  thread_local ThreadLocalLogBufferManager manager;
+  return manager;
+}
+
 LogBuffer *
 ThreadLocalLogBufferManager::thread_local_buffer(LogObject *o, size_t *offset, size_t bytes_needed)
 {
-  thread_local ThreadLocalLogBufferManager manager;
-  return manager.current_buffer(o, offset, bytes_needed);
+  return instance().current_buffer(o, offset, bytes_needed);
+}
+
+void
+ThreadLocalLogBufferManager::flush_pending_buffers(bool expired_only)
+{
+  instance().flush(expired_only);
+}
+
+void
+LogObject::flush_thread_local_buffers(bool expired_only)
+{
+  ThreadLocalLogBufferManager::flush_pending_buffers(expired_only);
 }
 
 void
