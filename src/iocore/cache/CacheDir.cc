@@ -65,11 +65,6 @@ ClassAllocator<OpenDirEntry, false> openDirEntryAllocator("openDirEntry");
 
 // OpenDir
 
-OpenDir::OpenDir()
-{
-  SET_HANDLER(&OpenDir::signal_readers);
-}
-
 /*
    If allow_if_writers is false, open_write fails if there are other writers.
    max_writers sets the maximum number of concurrent writers that are
@@ -97,7 +92,6 @@ OpenDir::open_write(CacheVC *cont, int allow_if_writers, int max_writers)
     return 0;
   }
   OpenDirEntry *od = THREAD_ALLOC(openDirEntryAllocator, cont->mutex->thread_holding);
-  od->readers.head = nullptr;
   od->writers.push(cont);
   od->num_writers           = 1;
   od->max_writers           = max_writers;
@@ -114,31 +108,6 @@ OpenDir::open_write(CacheVC *cont, int allow_if_writers, int max_writers)
 }
 
 int
-OpenDir::signal_readers(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
-{
-  Queue<CacheVC, Link_CacheVC_opendir_link> newly_delayed_readers;
-  EThread                                  *t = mutex->thread_holding;
-  CacheVC                                  *c = nullptr;
-  while ((c = delayed_readers.dequeue())) {
-    CACHE_TRY_LOCK(lock, c->mutex, t);
-    if (lock.is_locked()) {
-      c->handleEvent(EVENT_IMMEDIATE, nullptr);
-      continue;
-    }
-    newly_delayed_readers.push(c);
-  }
-  if (newly_delayed_readers.head) {
-    delayed_readers = newly_delayed_readers;
-    EThread *t1     = newly_delayed_readers.head->mutex->thread_holding;
-    if (!t1) {
-      t1 = mutex->thread_holding;
-    }
-    t1->schedule_in(this, HRTIME_MSECONDS(cache_config_mutex_retry_delay));
-  }
-  return 0;
-}
-
-int
 OpenDir::close_write(CacheVC *cont)
 {
   ink_assert(cont->stripe->mutex->thread_holding == this_ethread());
@@ -148,8 +117,6 @@ OpenDir::close_write(CacheVC *cont)
     unsigned int h = cont->first_key.slice32(0);
     int          b = h % OPEN_DIR_BUCKETS;
     bucket[b].remove(cont->od);
-    delayed_readers.append(cont->od->readers);
-    signal_readers(0, nullptr);
     cont->od->vector.clear();
     THREAD_FREE(cont->od, openDirEntryAllocator, cont->mutex->thread_holding);
   }
