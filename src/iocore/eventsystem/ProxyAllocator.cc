@@ -44,6 +44,8 @@ thread_alloc(Allocator &a, ThreadFreelist &l)
 void
 ProxyAllocator::trim(int keep)
 {
+  // A cache over its high watermark trims back to the low watermark.
+  // Thread teardown passes zero to return every cached block.
   void  *head  = freelist;
   void  *tail  = freelist;
   size_t count = 0;

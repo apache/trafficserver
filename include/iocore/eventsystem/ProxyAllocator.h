@@ -121,6 +121,8 @@ thread_alloc(CAlloc &a, ThreadFreelist &l, Args &&...args)
 
 void *thread_alloc(Allocator &a, ThreadFreelist &l);
 
+// Raw IOBuffer blocks use a separate cache because their backing allocator
+// is selected by size class in IOBuffer.cc, so no allocator reference is stored here.
 struct IOBufferThreadCache {
   int   allocated = 0;
   void *freelist  = nullptr;
