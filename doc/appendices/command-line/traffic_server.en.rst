@@ -167,6 +167,12 @@ SIGUSR1
 SIGUSR2
   On `SIGUSR2`, :program:`traffic_server` re-opens its standard error and standard out file descriptors.
 
+Exit Status
+===========
+
+An ``Emergency()`` diagnostic terminates :program:`traffic_server` with exit status ``33``. This
+status indicates that restarting the process cannot recover it.
+
 See also
 ========
 
