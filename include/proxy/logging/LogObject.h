@@ -140,6 +140,16 @@ public:
 
   void check_buffer_expiration(long time_now);
 
+  /** Hand the calling thread's pending fast-mode buffers to their log objects.
+
+      Fast-mode objects write into per-thread buffers. Each pending buffer holds a reference on its object, so
+      that an object retired by a configuration reload stays alive until the buffer has been flushed. This is
+      done periodically for expired buffers by the thread's own wakeup.
+
+      @param[in] expired_only Only flush the buffers that have expired. Pass false to flush them all.
+   */
+  static void flush_thread_local_buffers(bool expired_only = true);
+
   void            display(FILE *fd = stdout);
   static uint64_t compute_signature(LogFormat *format, char *filename, unsigned int flags);
 
