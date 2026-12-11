@@ -70,9 +70,8 @@ public:
   }
 
   void *
-  pop(Allocator &allocator)
+  pop()
   {
-    ink_release_assert(&allocator == &_allocator);
     void *item = freelist;
     freelist   = *static_cast<void **>(item);
     --allocated;
@@ -113,7 +112,7 @@ typename CAlloc::Value_type *
 thread_alloc(CAlloc &a, ThreadFreelist &l, Args &&...args)
 {
   if (!cmd_disable_pfreelist && l && l->freelist) {
-    void *v = l->pop(a.raw());
+    void *v = thread_freelist(l, a.raw()).pop();
     ::new (v) typename CAlloc::Value_type(std::forward<Args>(args)...);
     return static_cast<typename CAlloc::Value_type *>(v);
   }

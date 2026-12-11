@@ -36,7 +36,7 @@ void *
 thread_alloc(Allocator &a, ThreadFreelist &l)
 {
   if (!cmd_disable_pfreelist && l && l->freelist) {
-    return l->pop(a);
+    return thread_freelist(l, a).pop();
   }
   return a.alloc_void();
 }
