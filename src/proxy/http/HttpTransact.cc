@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <array>
 
@@ -7865,7 +7866,8 @@ HttpTransact::calculate_document_freshness_limit(State *s, HTTPHdr *response, ti
         expires_value = date_value;
         TxnDbg(dbg_ctl_http_match, "no expires, using date %" PRId64, (int64_t)expires_value);
       }
-      freshness_limit = static_cast<int>(expires_value - date_value);
+      // A date after 2038 can make the difference larger than an int.
+      freshness_limit = static_cast<int>(std::min<time_t>(expires_value - date_value, std::numeric_limits<int>::max()));
 
       TxnDbg(dbg_ctl_http_match, "Expires: %" PRId64 ", Date: %" PRId64 ", freshness_limit = %d", (int64_t)expires_value,
              (int64_t)date_value, freshness_limit);
@@ -7891,8 +7893,8 @@ HttpTransact::calculate_document_freshness_limit(State *s, HTTPHdr *response, ti
         MgmtFloat f = s->txn_conf->cache_heuristic_lm_factor;
         ink_assert((f >= 0.0) && (f <= 1.0));
         ink_time_t time_since_last_modify = date_value - last_modified_value;
-        int        h_freshness            = static_cast<int>(time_since_last_modify * f);
-        freshness_limit                   = std::max(h_freshness, 0);
+        int        h_freshness = static_cast<int>(std::min<double>(time_since_last_modify * f, std::numeric_limits<int>::max()));
+        freshness_limit        = std::max(h_freshness, 0);
         TxnDbg(dbg_ctl_http_match,
                "heuristic: date=%" PRId64 ", lm=%" PRId64 ", time_since_last_modify=%" PRId64 ", f=%g, freshness_limit = %d",
                (int64_t)date_value, (int64_t)last_modified_value, (int64_t)time_since_last_modify, f, freshness_limit);
