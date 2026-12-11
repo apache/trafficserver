@@ -353,7 +353,9 @@ SSLNetVConnection::read_raw_data()
     }
   }
 
-  if (!this->haveCheckedProxyProtocol) {
+  // A read that returned no data, such as EAGAIN after a deferred accept timed out, must not use up the
+  // PROXY header check: the header is in the first bytes that do arrive.
+  if (!this->haveCheckedProxyProtocol && r > 0) {
     // The PROXY Protocol, by spec, is designed to require only the first TCP packet of bytes
     // because it is under typical MTU. So we only need to perform the following inspection on the
     // first packet.
@@ -524,7 +526,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
   // a PERMISSIVE policy must let the origin handshake continue. A rejecting
   // plugin's reenable still hands the connection to any later plugin on the
   // hook, so wait for that plugin's reenable rather than freeing the VC it holds.
-  if (get_context() == NET_VCONNECTION_IN && getSSLHandShakeRejected()) {
+  if (get_context() == NET_VCONNECTION_IN && is_handshake_rejected()) {
     if (this->is_invoked_state()) {
       return;
     }
@@ -606,14 +608,15 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
       this->read.triggered = 0;
       this->_readSignalError(nh, err);
     } else if (ret == SSL_HANDSHAKE_WANT_READ || ret == SSL_HANDSHAKE_WANT_ACCEPT) {
-      if (SSLConfigParams::ssl_handshake_timeout_in > 0) {
+      // The limit is for handshakes with clients. An outbound handshake is left to the timeouts of the code that opened it.
+      if (SSLConfigParams::ssl_handshake_timeout_in > 0 && this->get_context() == NET_VCONNECTION_IN) {
         double handshake_time = (static_cast<double>(ink_get_hrtime() - this->get_tls_handshake_begin_time()) / 1000000000);
         Dbg(dbg_ctl_ssl, "ssl handshake for vc %p, took %.3f seconds, configured handshake_timer: %d", this, handshake_time,
             SSLConfigParams::ssl_handshake_timeout_in);
         if (handshake_time > SSLConfigParams::ssl_handshake_timeout_in) {
           Dbg(dbg_ctl_ssl, "ssl handshake for vc %p, expired, release the connection", this);
           read.triggered = 0;
-          nh->read_ready_list.remove(this);
+          nh->run_queue.read_ready_list.remove(this);
           this->_readSignalError(nh, ETIMEDOUT);
           return;
         }
@@ -631,12 +634,12 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
         read.triggered = 0;
       }
       if (!read.triggered) {
-        nh->read_ready_list.remove(this);
+        nh->run_queue.read_ready_list.remove(this);
       }
       readReschedule(nh);
     } else if (ret == SSL_HANDSHAKE_WANT_CONNECT || ret == SSL_HANDSHAKE_WANT_WRITE) {
       write.triggered = 0;
-      nh->write_ready_list.remove(this);
+      nh->run_queue.write_ready_list.remove(this);
       writeReschedule(nh);
     } else if (ret == EVENT_DONE) {
       Dbg(dbg_ctl_ssl, "ssl handshake EVENT_DONE ntodo=%" PRId64, ntodo);
@@ -648,7 +651,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
       } else {
         read.triggered = 1;
         if (read.enabled) {
-          nh->read_ready_list.in_or_enqueue(this);
+          nh->run_queue.read_ready_list.in_or_enqueue(this);
         }
       }
     } else if (ret == SSL_WAIT_FOR_HOOK || ret == SSL_WAIT_FOR_ASYNC) {
@@ -708,7 +711,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
     // reset the trigger and remove from the ready queue
     // we will need to be retriggered to read from this socket again
     read.triggered = 0;
-    nh->read_ready_list.remove(this);
+    nh->run_queue.read_ready_list.remove(this);
     Dbg(dbg_ctl_ssl, "read finished - would block");
     break;
 
@@ -1668,13 +1671,13 @@ SSLNetVConnection::sslClientHandShakeEvent(int &err)
         if (total_written > 0) {
           vio.ndone += total_written;
           if (vio.ntodo() != 0) {
-            return SSL_WAIT_FOR_HOOK;
+            return SSL_HANDSHAKE_WANT_WRITE;
           }
         }
 
         if (r < 0) {
           if (r == -EAGAIN || r == -ENOTCONN || -r == EINPROGRESS) {
-            return SSL_WAIT_FOR_HOOK;
+            return SSL_HANDSHAKE_WANT_WRITE;
           } else {
             return EVENT_ERROR;
           }
@@ -1734,6 +1737,7 @@ SSLNetVConnection::sslClientHandShakeEvent(int &err)
     }
 
     Metrics::Counter::increment(ssl_rsb.total_success_handshake_count_out);
+    this->_update_end_of_outbound_handshake_stats();
 
     sslHandshakeStatus = SSLHandshakeStatus::SSL_HANDSHAKE_DONE;
 
@@ -2031,7 +2035,7 @@ SSLNetVConnection::_beReadyToTransferData()
     // we should still be under the connect timeout and shouldn't bother
     // the state machine until the TLS handshake is complete
     this->write.triggered = 0;
-    nh->write_ready_list.remove(this);
+    nh->run_queue.write_ready_list.remove(this);
   }
 
   int err{0}, ret{0};
@@ -2047,16 +2051,16 @@ SSLNetVConnection::_beReadyToTransferData()
     this->_writeSignalError(nh, err);
   } else if (ret == SSL_HANDSHAKE_WANT_READ || ret == SSL_HANDSHAKE_WANT_ACCEPT) {
     this->read.triggered = 0;
-    nh->read_ready_list.remove(this);
+    nh->run_queue.read_ready_list.remove(this);
     this->readReschedule(nh);
   } else if (ret == SSL_HANDSHAKE_WANT_CONNECT || ret == SSL_HANDSHAKE_WANT_WRITE) {
     this->write.triggered = 0;
-    nh->write_ready_list.remove(this);
+    nh->run_queue.write_ready_list.remove(this);
     this->writeReschedule(nh);
   } else if (ret == EVENT_DONE) {
     this->write.triggered = 1;
     if (this->write.enabled) {
-      nh->write_ready_list.in_or_enqueue(this);
+      nh->run_queue.write_ready_list.in_or_enqueue(this);
     }
     // If this was driven by a zero length read, signal complete when
     // the handshake is complete. Otherwise set up for continuing read
@@ -2110,7 +2114,7 @@ SSLNetVConnection::_lookupContextByName(const std::string &servername, SSLCertCo
 }
 
 shared_SSL_CTX
-SSLNetVConnection::_lookupContextByIP()
+SSLNetVConnection::_lookupContextByIP(SSLCertContextType ctxType)
 {
   shared_SSL_CTX                      ctx = nullptr;
   SSLCertificateConfig::scoped_config lookup;
@@ -2127,7 +2131,7 @@ SSLNetVConnection::_lookupContextByIP()
     ip = *proxy_protocol_dst;
     ip_port_text_buffer ipb1;
     ats_ip_nptop(&ip, ipb1, sizeof(ipb1));
-    cc = lookup->find(ip);
+    cc = lookup->find_for_client(ip, ctxType);
     if (dbg_ctl_proxyprotocol.on()) {
       IpEndpoint          src;
       ip_port_text_buffer ipb2;
@@ -2142,7 +2146,7 @@ SSLNetVConnection::_lookupContextByIP()
       DbgPrint(dbg_ctl_proxyprotocol, "IP context is %p for [%s] -> [%s], default context %p", cc, ipb2, ipb1, default_ctx.get());
     }
   } else if (0 == safe_getsockname(this->get_socket(), &ip.sa, &namelen)) {
-    cc = lookup->find(ip);
+    cc = lookup->find_for_client(ip, ctxType);
   }
   if (cc) {
     ctx = cc->getCtx();

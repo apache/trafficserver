@@ -23,7 +23,7 @@
 
 #include "swoc/swoc_file.h"
 
-#include <RolledLogDeleter.h>
+#include "proxy/logging/RolledLogDeleter.h"
 
 #include <catch2/catch_test_macros.hpp>
 

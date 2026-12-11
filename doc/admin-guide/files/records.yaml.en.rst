@@ -938,6 +938,17 @@ Thread Variables
    should improve the situation. Note that this setting should only be used by expert
    system tuners, and will not be beneficial with random fiddling.
 
+.. ts:cv:: CONFIG proxy.config.stats.deferred_counters INT 1
+
+   When enabled, each event thread sums its counter increments locally and applies them to the
+   shared counter metrics once per event loop turn. Every transaction updates dozens of counters,
+   and when every thread does that directly they contend for the same cache lines. As a result, a
+   counter read through :program:`traffic_ctl` or a stats plugin can lag the true value by one
+   event loop turn of the thread that incremented it, and code that increments a counter and
+   reads it back on the same thread may not see its own increment until the turn ends. Gauges,
+   such as current connection counts, are always updated immediately. Set to ``0`` to update
+   counters directly.
+
 Network
 =======
 
@@ -1486,7 +1497,10 @@ uds-group
    This setting is not a destination host or address policy. Use outbound rules in
    :file:`ip_allow.yaml` to control which destination IP addresses may be used for ``CONNECT``
    tunnels. The default :file:`ip_allow.yaml` denies ``CONNECT`` tunnels to unspecified,
-   loopback, private, link-local, and IPv4-mapped IPv6 destination ranges.
+   loopback, private, link-local, and IPv4-mapped IPv6 destination ranges. It also denies
+   inbound ``CONNECT`` requests from clients other than ``127.0.0.1`` and ``::1``; see
+   :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>` to accept
+   ``CONNECT`` from a client network.
 
 
 .. ts:cv:: CONFIG proxy.config.http.forward_connect_method INT 0
@@ -3143,6 +3157,47 @@ Cache Control
    :overridable:
 
    Enables (``1``) or disables (``0``) caching of HTTP POST requests.
+
+.. ts:cv:: CONFIG proxy.config.http.cache.query_method INT 0
+   :reloadable:
+   :overridable:
+
+   Enables (``1``) or disables (``0``) caching of HTTP QUERY requests.
+
+   The content of a QUERY request is part of the resource it identifies. Thus
+   the cache key includes a digest of the request content and of the
+   ``Content-Type`` and ``Content-Encoding`` request fields. |TS| holds the full
+   request content in memory before the cache lookup, as
+   :ts:cv:`proxy.config.http.request_buffer_enabled` does.
+
+   |TS| sends a QUERY request to the origin and does not use the cache when one
+   of these conditions is true:
+
+   - The request has no ``Content-Length``, for example because the content is
+     chunked.
+   - The content is empty.
+   - The request has no ``Content-Type``.
+   - The content is larger than :ts:cv:`proxy.config.http.post_copy_size`.
+   - :ts:cv:`proxy.config.http.post_copy_size` is ``0``.
+
+   When :ts:cv:`proxy.config.http.request_buffer_enabled` is ``1``, a request
+   with content larger than :ts:cv:`proxy.config.http.post_copy_size` fails.
+   This applies to each method that has content, not only to QUERY.
+
+   |TS| caches a QUERY response only when it has explicit freshness
+   information. This is ``max-age`` or ``s-maxage`` in ``Cache-Control``, an
+   ``Expires`` field, or a ``ttl-in-cache`` rule in :file:`cache.config`. |TS|
+   does not apply heuristic freshness to a QUERY response.
+
+   A ``PURGE`` request, or a request with an unsafe method such as ``POST``,
+   does not remove the cached QUERY responses for the same URL. To invalidate
+   them, change :ts:cv:`proxy.config.http.cache.generation` for the remap rule
+   of the URL. A change of the global value invalidates all the cached objects,
+   not only the QUERY responses.
+
+   When a cached QUERY response is stale, |TS| sends a conditional QUERY to the
+   origin with the validators of the cached response. A ``304`` response gives
+   the cached response a new lifetime.
 
 .. ts:cv:: CONFIG proxy.config.http.cache.generation INT -1
    :reloadable:
@@ -6050,7 +6105,7 @@ HTTP/2 Configuration
    were initialized, including for streams opened after the reload. Close and
    reopen a connection to use the new policy.
 
-.. ts:cv:: CONFIG proxy.config.http2.flow_control.policy_out INT 0
+.. ts:cv:: CONFIG proxy.config.http2.flow_control.policy_out INT 1
    :reloadable:
 
    Specifies the mechanism |TS| uses to maintain flow control via the HTTP/2

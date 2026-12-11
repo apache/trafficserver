@@ -21,7 +21,7 @@
 
 #include "SSLRPKUtils.h"
 
-#include "P_SSLUtils.h"
+#include "tscore/ScopedOpenSSL.h"
 #include "iocore/net/SSLDiags.h"
 
 #include <openssl/err.h>

@@ -31,6 +31,7 @@
  ****************************************************************************/
 #pragma once
 
+#include <string>
 #include <string_view>
 #include <optional>
 #include <memory>
@@ -460,6 +461,8 @@ private:
   void do_cache_prepare_update();
   void do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_info, bool retry, bool allow_multiple = false);
   void do_cache_delete_all_alts();
+  void do_cache_remove_url();
+  bool does_response_invalidate_url();
   void do_cache_delete_compat_alts();
   void do_auth_callout();
   int  do_api_callout();
@@ -469,8 +472,10 @@ private:
   void do_drain_request_body(HTTPHdr &response);
 
   void wait_for_full_body();
+  void compute_request_body_digest();
   void generate_cache_key(HttpCacheKey *key, URL *url);
   void generate_cache_key92(HttpCacheKey *key, URL *url);
+  void fold_request_body_digest(HttpCacheKey *key);
 
   virtual void        handle_api_return();
   void                handle_server_setup_error(int event, void *data);
@@ -561,15 +566,23 @@ public:
   int     server_connection_provided_cert = 0;
   int64_t client_request_body_bytes       = 0;
   int64_t server_request_body_bytes       = 0;
-  int64_t server_response_body_bytes      = 0;
-  int64_t client_response_body_bytes      = 0;
-  int64_t cache_response_body_bytes       = 0;
-  int64_t pushed_response_body_bytes      = 0;
-  bool    is_internal                     = false;
-  bool    server_ssl_reused               = false;
-  bool    server_connection_is_ssl        = false;
-  bool    is_waiting_for_full_body        = false;
-  bool    is_buffering_request_body       = false;
+
+  // True when the origin got request content that ATS cannot send again. A plugin body from
+  // TSHttpTxnServerRequestBodySet is added again on each attempt.
+  bool
+  sent_content_is_consumed() const
+  {
+    return server_request_body_bytes > 0 && !t_state.api_server_request_body_set;
+  }
+  int64_t server_response_body_bytes = 0;
+  int64_t client_response_body_bytes = 0;
+  int64_t cache_response_body_bytes  = 0;
+  int64_t pushed_response_body_bytes = 0;
+  bool    is_internal                = false;
+  bool    server_ssl_reused          = false;
+  bool    server_connection_is_ssl   = false;
+  bool    is_waiting_for_full_body   = false;
+  bool    is_buffering_request_body  = false;
   // Set once the client's request declared a body that ATS undertook to forward, and the
   // request head has been written to the origin.  Cleared once that body has reached the
   // origin in full, measured against the length in server_request.  While it is set the
@@ -594,6 +607,13 @@ public:
   const char         *server_protocol       = "-";
   int                 server_transact_count = 0;
 
+  // TLS version, cipher suite and key exchange group negotiated with the origin, captured when a
+  // TLS origin session is attached, new or reused; "-" otherwise. The version and cipher name
+  // point at static TLS library strings, so they outlive the origin connection.
+  const char *server_sec_protocol   = "-";
+  const char *server_cipher_suite   = "-";
+  std::string server_security_group = "-";
+
   TransactionMilestones milestones;
   ink_hrtime            api_timer = 0;
   // The next two enable plugins to tag the state machine for
@@ -603,6 +623,8 @@ public:
   int64_t     plugin_id  = 0;
 
   CompatibilityCacheLookup compatibility_cache_lookup = CompatibilityCacheLookup::COMPAT_CACHE_LOOKUP_NORMAL;
+  // The cache has the URL, but no stored response matched the request.
+  bool cache_lookup_alt_miss = false;
 
 private:
   HttpTunnel tunnel;

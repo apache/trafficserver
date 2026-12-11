@@ -31,8 +31,9 @@ import pytest
 from .config import ReplayConfigError, ReplaySpec
 from .process import ProcessError
 from .replay import ReplaySkip, ReplayTest
-from .runtime import TestRuntime
+from .runtime import PORT_COUNTER_NAME, PORT_RANGE_FIRST, PORT_RESERVATIONS_NAME, TestRuntime
 from .services.ats import ATS, ATSFactory
+from .services.ats_config import ATSConfigError
 from .services.context import ProceduralContext
 from .services.curl import Curl
 from .services.service_factory import ServiceFactory
@@ -46,6 +47,13 @@ class MarkableItem(Protocol):
 
     def add_marker(self, marker: str | pytest.MarkDecorator, append: bool = True) -> None:
         """Attach @a marker to this item."""
+
+
+# pytest.Config attribute caching the TestRuntime that get_runtime() builds.
+RUNTIME_CACHE_NAME = "_uranium_test_runtime"
+# Teardown-report user property naming the ports a failed test kept.
+KEPT_PORTS_PROPERTY = "uranium_kept_ports"
+KEPT_PORTS_PLUGIN_NAME = "uranium-kept-ports"
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -77,6 +85,7 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "uranium_sandbox_collision: Uranium test whose sandbox name is not unique")
     if getattr(config.option, "numprocesses", None) and getattr(config.option, "dist", None) == "load":
         config.option.dist = "loadgroup"
+    config.pluginmanager.register(KeptPortsReport(), KEPT_PORTS_PLUGIN_NAME)
 
 
 def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> pytest.File | None:
@@ -111,7 +120,8 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         lock.close()
         raise pytest.UsageError(f"Cannot lock Uranium sandbox {directory}: {error}. Choose a different --sandbox.") from None
     config.add_cleanup(lock.close)
-    (directory / ".port-counter").write_text("10000")
+    (directory / PORT_COUNTER_NAME).write_text(str(PORT_RANGE_FIRST - 1))
+    (directory / PORT_RESERVATIONS_NAME).unlink(missing_ok=True)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -191,15 +201,77 @@ def pytest_runtest_makereport(
     item: pytest.Item,
     call: pytest.CallInfo[None],
 ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
-    """Discard successful Uranium sandboxes after fixture teardown.
+    """Discard successful Uranium sandboxes and settle the test's ports after fixture teardown.
 
     :param item: Pytest item whose phase just completed.
     :param call: Result information for the completed pytest phase.
     """
 
     report = yield
-    _update_sandbox_retention(item, report)
+    try:
+        _update_sandbox_retention(item, report)
+    finally:
+        _settle_ports(item, report)
     return report
+
+
+def _settle_ports(item: pytest.Item, report: pytest.TestReport) -> None:
+    """Return a test's ports to the pool after its teardown, or keep them if the test failed.
+
+    A test with no failed phase returns its ports, and so do a skip and a
+    non-strict xpass. A test that failed any phase, or an xfail, whose body
+    raised, keeps them for the rest of the session: replays stop their
+    processes in the call phase and procedural tests in teardown, and a failed
+    stop can leave a process holding a port. The kept ports go on the teardown
+    report so the terminal summary can name them.
+
+    :param item: Pytest item whose phase just completed.
+    :param report: Report for the item's current setup, call, or teardown phase.
+    """
+
+    if report.failed or (report.skipped and hasattr(report, "wasxfail")):
+        setattr(item, "_uranium_ports_failed", True)
+    if report.when != "teardown" or (runtime := getattr(item.config, RUNTIME_CACHE_NAME, None)) is None:
+        return
+    if not getattr(item, "_uranium_ports_failed", False):
+        runtime.release_ports()
+    elif kept := runtime.keep_ports():
+        report.user_properties = [*report.user_properties, (KEPT_PORTS_PROPERTY, kept)]
+
+
+class KeptPortsReport:
+    """Collect the ports failed and xfailed tests kept and list them at the end of the session.
+
+    It runs on the xdist controller as well as without xdist, since the
+    teardown report carries the ports from the worker.
+    """
+
+    def __init__(self) -> None:
+        self.kept: list[tuple[str, list[int]]] = []
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        """Record the ports a failed or xfailed test kept.
+
+        :param report: Report for one phase of one test, from this process or an xdist worker.
+        """
+
+        if report.when != "teardown":
+            return
+        for name, value in report.user_properties:
+            if name == KEPT_PORTS_PROPERTY:
+                self.kept.append((report.nodeid, list(value)))
+
+    def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
+        """Name each failed or xfailed test whose ports stay reserved for the rest of the session.
+
+        :param terminalreporter: Terminal reporter of the controller or the only process.
+        """
+
+        if not self.kept:
+            return
+        terminalreporter.section("Uranium ports kept by failed and xfailed tests")
+        for nodeid, ports in self.kept:
+            terminalreporter.line(f"{nodeid}: {' '.join(str(port) for port in ports)}")
 
 
 def _update_sandbox_retention(item: pytest.Item, report: pytest.TestReport) -> None:
@@ -279,7 +351,7 @@ class ReplayItem(pytest.Item):
     def repr_failure(self, excinfo: pytest.ExceptionInfo[BaseException], style: str | None = None) -> str:
         """Present system-test failures without pytest's internal collector frames."""
 
-        if isinstance(excinfo.value, (AssertionError, ProcessError, ReplayConfigError)):
+        if isinstance(excinfo.value, (AssertionError, ATSConfigError, ProcessError, ReplayConfigError)):
             return str(excinfo.value)
         return super().repr_failure(excinfo, style=style)
 
@@ -292,8 +364,7 @@ class ReplayItem(pytest.Item):
 def get_runtime(config: pytest.Config) -> TestRuntime:
     """Build and cache the runtime selected by pytest command-line options."""
 
-    cache_name = "_uranium_test_runtime"
-    cached = getattr(config, cache_name, None)
+    cached = getattr(config, RUNTIME_CACHE_NAME, None)
     if cached is not None:
         return cached
 
@@ -314,7 +385,7 @@ def get_runtime(config: pytest.Config) -> TestRuntime:
         verifier_bin=Path(values["verifier_bin"]),
         sandbox_root=Path(values["sandbox"]),
     )
-    setattr(config, cache_name, runtime)
+    setattr(config, RUNTIME_CACHE_NAME, runtime)
     return runtime
 
 
@@ -323,32 +394,6 @@ def uranium_test_runtime(pytestconfig: pytest.Config) -> TestRuntime:
     """Provide installed ATS paths and capabilities to handwritten tests."""
 
     return get_runtime(pytestconfig)
-
-
-@pytest.fixture
-def uranium_replay(procedural_context: ProceduralContext) -> Callable[[Path], None]:
-    """Return a helper that executes a replay file from a handwritten pytest test.
-
-    :param procedural_context: Owning native scenario and sandbox.
-    """
-
-    count = 0
-
-    def run(path: Path) -> None:
-        """Run variants in separate children without touching live sibling services.
-
-        :param path: Replay manifest selected by the native scenario.
-        """
-
-        nonlocal count
-        for spec in ReplaySpec.load_all(path):
-            count += 1
-            name = f"replay-{count}-{path.stem}"
-            if spec.variant_name:
-                name += f"-{spec.variant_name}"
-            ReplayTest(spec, procedural_context.runtime, name, sandbox_parent=procedural_context.run_directory).run()
-
-    return run
 
 
 @pytest.fixture

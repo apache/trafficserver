@@ -45,6 +45,7 @@
 #include "tscore/PluginUserArgs.h"
 #include "tscore/Layout.h"
 #include "tscore/Diags.h"
+#include "tscore/ScopedOpenSSL.h"
 #include "tsutil/Metrics.h"
 
 #include "api/InkAPIInternal.h"
@@ -4015,6 +4016,9 @@ TSContScheduleEveryOnPool(TSCont contp, TSHRTime every, TSThreadPool tp)
   /* ensure we are on a EThread */
   sdk_assert(sdk_sanity_check_null_ptr((void *)this_ethread()) == TS_SUCCESS);
 
+  /* a non-positive period would schedule a polling event or a one-shot event */
+  sdk_assert(every > 0);
+
   FORCE_PLUGIN_SCOPED_MUTEX(contp);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
@@ -4057,6 +4061,9 @@ TSContScheduleEveryOnThread(TSCont contp, TSHRTime every, TSEventThread ethread)
 
   sdk_assert(sdk_sanity_check_iocore_structure(contp) == TS_SUCCESS);
 
+  /* a non-positive period would schedule a polling event or a one-shot event */
+  sdk_assert(every > 0);
+
   FORCE_PLUGIN_SCOPED_MUTEX(contp);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
@@ -4085,6 +4092,7 @@ TSContScheduleEveryOnEntirePool(TSCont contp, TSHRTime every, TSThreadPool tp)
   /* ensure we are on a EThread */
   sdk_assert(sdk_sanity_check_null_ptr((void *)this_ethread()) == TS_SUCCESS);
 
+  /* negative periods are internal (poll events) and not a supported interface */
   sdk_assert(every != 0);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
@@ -4263,6 +4271,8 @@ TSHttpSsnTransactionCount(TSHttpSsn ssnp)
 TSVConn
 TSHttpSsnClientVConnGet(TSHttpSsn ssnp)
 {
+  sdk_assert(sdk_sanity_check_http_ssn(ssnp) == TS_SUCCESS);
+
   ProxySession *cs = reinterpret_cast<ProxySession *>(ssnp);
   return reinterpret_cast<TSVConn>(cs->get_netvc());
 }
@@ -4338,7 +4348,7 @@ TSHttpSsnReenable(TSHttpSsn ssnp, TSEvent event)
     EThread *affinity_thread = cs->getThreadAffinity();
     if (affinity_thread && affinity_thread->is_event_type(ET_NET)) {
       NetHandler *nh = get_NetHandler(affinity_thread);
-      affinity_thread->schedule_imm(new TSHttpSsnCallback(cs, nh->mutex, event), ET_NET);
+      affinity_thread->schedule_imm(new TSHttpSsnCallback(cs, nh->mutex, event));
     } else {
       eventProcessor.schedule_imm(new TSHttpSsnCallback(cs, cs->mutex, event), ET_NET);
     }
@@ -4348,7 +4358,7 @@ TSHttpSsnReenable(TSHttpSsn ssnp, TSEvent event)
       EThread *affinity_thread = cs->getThreadAffinity();
       if (affinity_thread && affinity_thread->is_event_type(ET_NET)) {
         NetHandler *nh = get_NetHandler(affinity_thread);
-        affinity_thread->schedule_imm(new TSHttpSsnCallback(cs, nh->mutex, event), ET_NET);
+        affinity_thread->schedule_imm(new TSHttpSsnCallback(cs, nh->mutex, event));
       } else {
         eventProcessor.schedule_imm(new TSHttpSsnCallback(cs, cs->mutex, event), ET_NET);
       }
@@ -8580,6 +8590,8 @@ TSVConnTunnel(TSVConn sslp)
 TSSslConnection
 TSVConnSslConnectionGet(TSVConn sslp)
 {
+  sdk_assert(sdk_sanity_check_null_ptr(sslp) == TS_SUCCESS);
+
   TSSslConnection ssl   = nullptr;
   NetVConnection *netvc = reinterpret_cast<NetVConnection *>(sslp);
   if (auto tbs = netvc->get_service<TLSBasicSupport>(); tbs) {
@@ -8652,6 +8664,8 @@ TSClientHelloExtensionGet(TSClientHello ch, unsigned int type, const unsigned ch
 TSSslVerifyCTX
 TSVConnSslVerifyCTXGet(TSVConn sslp)
 {
+  sdk_assert(sdk_sanity_check_null_ptr(sslp) == TS_SUCCESS);
+
   NetVConnection  *vc    = reinterpret_cast<NetVConnection *>(sslp);
   TLSBasicSupport *tlsbs = vc->get_service<TLSBasicSupport>();
   if (tlsbs != nullptr) {
@@ -9443,6 +9457,34 @@ TSHttpSsnClientProtocolStackContains(TSHttpSsn ssnp, const char *tag)
   return cs->protocol_contains(std::string_view{tag});
 }
 
+TSReturnCode
+TSVConnProtocolStackGet(TSVConn vconn, int count, const char **result, int *actual)
+{
+  sdk_assert(sdk_sanity_check_iocore_structure(vconn) == TS_SUCCESS);
+  sdk_assert(count == 0 || result != nullptr);
+  auto const *vc        = reinterpret_cast<NetVConnection *>(vconn);
+  int         new_count = 0;
+  if (count > 0) {
+    auto mem  = static_cast<std::string_view *>(alloca(sizeof(std::string_view) * count));
+    new_count = vc->populate_protocol(mem, count);
+    for (int i = 0; i < new_count; ++i) {
+      result[i] = mem[i].data();
+    }
+  }
+  if (actual) {
+    *actual = new_count;
+  }
+  return TS_SUCCESS;
+}
+
+const char *
+TSVConnProtocolStackContains(TSVConn vconn, const char *tag)
+{
+  sdk_assert(sdk_sanity_check_iocore_structure(vconn) == TS_SUCCESS);
+  NetVConnection *vc = reinterpret_cast<NetVConnection *>(vconn);
+  return vc->protocol_contains(std::string_view{tag});
+}
+
 const char *
 TSHttpTxnServerProtocolStackContains(TSHttpTxn txnp, const char *tag)
 {
@@ -9564,6 +9606,9 @@ TSHostStatusSet(const char *hostname, const size_t hostname_len, TSHostStatus st
 void
 TSHttpTxnResponseActionSet(TSHttpTxn txnp, TSResponseAction *action)
 {
+  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
+  sdk_assert(sdk_sanity_check_null_ptr(action) == TS_SUCCESS);
+
   HttpSM              *sm    = reinterpret_cast<HttpSM *>(txnp);
   HttpTransact::State *s     = &(sm->t_state);
   s->response_action.handled = true;
@@ -9580,6 +9625,9 @@ TSHttpTxnResponseActionSet(TSHttpTxn txnp, TSResponseAction *action)
 void
 TSHttpTxnResponseActionGet(TSHttpTxn txnp, TSResponseAction *action)
 {
+  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
+  sdk_assert(sdk_sanity_check_null_ptr(action) == TS_SUCCESS);
+
   HttpSM              *sm = reinterpret_cast<HttpSM *>(txnp);
   HttpTransact::State *s  = &(sm->t_state);
   if (!s->response_action.handled) {

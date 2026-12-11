@@ -293,6 +293,11 @@ public:
 private:
   mutable PreservationTable _preserved_dirs;
 
+  /// @internal Whether the directory read from disk has the stripe magic, a supported version, and write positions in the stripe.
+  bool _dir_header_is_valid() const;
+  /// @internal Clears each directory segment that recovery cannot use safely.
+  void _clear_corrupt_dir_segments();
+
   int _agg_copy(CacheVC *vc);
   int _copy_writer_to_aggregation(CacheVC *vc);
   int _copy_evacuator_to_aggregation(CacheVC *vc);

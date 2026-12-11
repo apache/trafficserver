@@ -215,11 +215,6 @@ struct CacheVC : public CacheVConnection {
   bool     set_pin_in_cache(time_t time_pin) override;
   time_t   get_pin_in_cache() override;
 
-  // number of bytes to memset to 0 in the CacheVC when we free
-  // it. All member variables starting from vio are memset to 0.
-  // This variable is initialized in CacheVC constructor.
-  static int size_to_init;
-
   // Start Region A
   // This set of variables are not reset when the cacheVC is freed.
   // A CacheVC must set these to the correct values whenever needed
@@ -249,50 +244,48 @@ struct CacheVC : public CacheVConnection {
   // end Region B
 
   // Start Region C
-  // These variables are memset to 0 when the structure is freed.
-  // The size of this region is size_to_init which is initialized
-  // in the CacheVC constructor. It assumes that vio is the start
-  // of this region.
-  // NOTE: NOTE: NOTE: If vio is NOT the start, then CHANGE the
-  // size_to_init initialization
+  // These variables are reset by their default member initializers.
+  // Every allocation constructs the CacheVC, including one taken from
+  // a freelist, so a recycled CacheVC starts with these values too.
+  // Give every new member in this region a default member initializer.
   VIO                       vio;
-  CacheFragType             frag_type;
-  CacheHTTPInfo            *info;
-  CacheHTTPInfoVector      *write_vector;
-  const HttpConfigAccessor *params;
-  int                       header_len;   // for communicating with agg_copy
-  int                       frag_len;     // for communicating with agg_copy
-  uint32_t                  write_len;    // for communicating with agg_copy
-  uint32_t                  agg_len;      // for communicating with aggWrite
-  uint32_t                  write_serial; // serial of the final write for SYNC
-  StripeSM                 *stripe;
-  Dir                      *last_collision;
-  Event                    *trigger;
-  CacheKey                 *read_key;
+  CacheFragType             frag_type      = CACHE_FRAG_TYPE_NONE;
+  CacheHTTPInfo            *info           = nullptr;
+  CacheHTTPInfoVector      *write_vector   = nullptr;
+  const HttpConfigAccessor *params         = nullptr;
+  int                       header_len     = 0; // for communicating with agg_copy
+  int                       frag_len       = 0; // for communicating with agg_copy
+  uint32_t                  write_len      = 0; // for communicating with agg_copy
+  uint32_t                  agg_len        = 0; // for communicating with aggWrite
+  uint32_t                  write_serial   = 0; // serial of the final write for SYNC
+  StripeSM                 *stripe         = nullptr;
+  Dir                      *last_collision = nullptr;
+  Event                    *trigger        = nullptr;
+  CacheKey                 *read_key       = nullptr;
   ContinuationHandler       save_handler;
-  uint32_t                  pin_in_cache;
-  ink_hrtime                start_time;
-  int                       op_type; // Index into the metrics array for this operation, rather than a CacheOpType (fewer casts)
-  int                       recursive;
-  int                       closed;
-  uint64_t                  seek_to;       // pread offset
-  int64_t                   offset;        // offset into 'blocks' of data to write
-  int64_t                   writer_offset; // offset of the writer for reading from a writer
-  int64_t                   length;        // length of data available to write
-  int64_t                   doc_pos;       // read position in 'buf'
-  uint64_t                  write_pos;     // length written
-  uint64_t                  total_len;     // total length written and available to write
-  uint64_t                  doc_len;       // total_length (of the selected alternate for HTTP)
-  uint64_t                  update_len;
-  int                       fragment;
-  int                       scan_msec_delay;
-  CacheVC                  *write_vc;
+  uint32_t                  pin_in_cache = 0;
+  ink_hrtime                start_time   = 0;
+  int                       op_type = 0; // Index into the metrics array for this operation, rather than a CacheOpType (fewer casts)
+  int                       recursive       = 0;
+  int                       closed          = 0;
+  uint64_t                  seek_to         = 0; // pread offset
+  int64_t                   offset          = 0; // offset into 'blocks' of data to write
+  int64_t                   writer_offset   = 0; // offset of the writer for reading from a writer
+  int64_t                   length          = 0; // length of data available to write
+  int64_t                   doc_pos         = 0; // read position in 'buf'
+  uint64_t                  write_pos       = 0; // length written
+  uint64_t                  total_len       = 0; // total length written and available to write
+  uint64_t                  doc_len         = 0; // total_length (of the selected alternate for HTTP)
+  uint64_t                  update_len      = 0;
+  int                       fragment        = 0;
+  int                       scan_msec_delay = 0;
+  CacheVC                  *write_vc        = nullptr;
   std::string_view          hostname;
-  int                       header_to_write_len;
-  void                     *header_to_write;
-  short                     writer_lock_retry;
+  int                       header_to_write_len = 0;
+  void                     *header_to_write     = nullptr;
+  short                     writer_lock_retry   = 0;
   union {
-    uint32_t flags;
+    uint32_t flags = 0;
     struct {
       unsigned int use_first_key            : 1;
       unsigned int overwrite                : 1; // overwrite first_key Dir if it exists
@@ -318,10 +311,10 @@ struct CacheVC : public CacheVConnection {
   };
   // BTF optimization used to skip reading stuff in cache partition that doesn't contain any
   // dir entries.
-  char *scan_stripe_map;
+  char *scan_stripe_map = nullptr;
   // BTF fix to handle objects that overlapped over two different reads,
   // this is how much we need to back up the buffer to get the start of the overlapping object.
-  off_t scan_fix_buffer_offset;
+  off_t scan_fix_buffer_offset = 0;
   // end region C
 };
 

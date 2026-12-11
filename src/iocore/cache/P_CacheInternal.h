@@ -239,8 +239,9 @@ free_CacheVCCommon(CacheVC *cont)
   cont->alternate_index = CACHE_ALT_INDEX_DEFAULT;
 
   ats_free(cont->scan_stripe_map);
+  cont->scan_stripe_map = nullptr;
 
-  memset(reinterpret_cast<char *>(&cont->vio), 0, cont->size_to_init);
+  // Region C is reset by the constructor when this CacheVC is allocated again.
 #ifdef DEBUG
   SET_CONTINUATION_HANDLER(cont, &CacheVC::dead);
 #endif
@@ -266,6 +267,9 @@ free_CacheEvacuateDocVC(CacheEvacuateDocVC *cont)
 inline int
 CacheVC::calluser(int event)
 {
+  if (stripe) {
+    Mutex_release_unadopted(stripe->mutex.get(), this_ethread());
+  }
   recursive++;
   ink_assert(!stripe || this_ethread() != stripe->mutex->thread_holding);
   vio.cont->handleEvent(event, &vio);
@@ -280,6 +284,9 @@ CacheVC::calluser(int event)
 inline int
 CacheVC::callcont(int event)
 {
+  if (stripe) {
+    Mutex_release_unadopted(stripe->mutex.get(), this_ethread());
+  }
   recursive++;
   ink_assert(!stripe || this_ethread() != stripe->mutex->thread_holding);
   _action.continuation->handleEvent(event, this);
