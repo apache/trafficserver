@@ -1,0 +1,447 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# The pull request checks that Jenkins runs, on GitHub-hosted runners. The
+# Linux jobs run in the CI images that apache/trafficserver-ci publishes to
+# GHCR, with the same presets and steps as the Jenkins jobs of the same names.
+#
+# Linux container jobs run as uid 1001, the runner's own user, which owns the
+# mounted workspace. The Jenkins jobs also run unprivileged, and
+# traffic_server changes to another user when it starts as root.
+#
+# Each pull request runs only the jobs its changes need, as
+# ci/github/ci-tier.py decides. Branch protection requires only the All Checks
+# job, which fails if any job that ran failed. A skipped job counts as passing.
+
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push to a pull request supersedes the run for the older one.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      quick: ${{ steps.tier.outputs.quick }}
+      urtest: ${{ steps.tier.outputs.urtest }}
+      full: ${{ steps.tier.outputs.full }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/github
+
+      - name: Determine the CI tier
+        id: tier
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+        run: |
+          set -euo pipefail
+          paths=$RUNNER_TEMP/changed-paths.txt
+          : > "$paths"
+          if [ -n "$PR" ]; then
+            files=$RUNNER_TEMP/changed-files.tsv
+            gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+              --jq '.[] | [.filename, .previous_filename // ""] | @tsv' > "$files"
+            # The API lists at most 3000 files. Anything it leaves out is
+            # unknown, so the full tier runs.
+            listed=$(wc -l < "$files")
+            if [ "$listed" -eq "$CHANGED_FILES" ]; then
+              # Renamed files count under their old paths as well as their new.
+              tr '\t' '\n' < "$files" > "$paths"
+            else
+              echo "The API listed $listed of $CHANGED_FILES changed files."
+            fi
+          fi
+          cat "$paths"
+          python3 ci/github/ci-tier.py --outputs < "$paths" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.image }}
+    needs: changes
+    if: ${{ needs.changes.outputs.full == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: fedora:45
+            preset: ci-fedora-cxx20
+            hrw4u: true
+          - image: debian:12
+            preset: ci-debian
+          - image: ubuntu:20.04
+            preset: ci-ubuntu
+            # clang-12 is the compiler this job checks.
+            extra_path: /usr/lib/llvm-12/bin
+          - image: rockylinux:8
+            preset: ci-rocky
+            setup: source /opt/rh/gcc-toolset-11/enable
+            # Rocky builds against the libswoc and yaml-cpp installed in the
+            # image instead of the copies bundled in lib/.
+            cmake_args: >-
+              -DEXTERNAL_LIBSWOC=ON -Dlibswoc_ROOT=/opt/libswoc
+              -DEXTERNAL_YAML_CPP=ON -Dyaml-cpp_ROOT=/opt/yaml-cpp
+            pkg_config_path: /opt/libswoc/lib/pkgconfig
+    container:
+      image: ghcr.io/apache/trafficserver-ci/${{ matrix.image }}
+      options: --user 1001:1001
+    env:
+      # uid 1001 has no passwd entry in the images, so tools that look up the
+      # user name, such as pytest's tmp_path, need it from the environment.
+      USER: runner
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: HRW4U tests
+        if: ${{ matrix.hrw4u }}
+        shell: bash
+        working-directory: tools/hrw4u
+        run: |
+          set -exo pipefail
+          export PATH=/opt/bin:$PATH
+          # uv cannot hardlink from its cache into a virtual environment on
+          # another file system.
+          export UV_LINK_MODE=copy
+          # Fedora installs the ANTLR generator as antlr4; the Makefile defaults
+          # to the Homebrew name.
+          make ANTLR=antlr4 test
+
+      - name: Build
+        shell: bash
+        env:
+          PRESET: ${{ matrix.preset }}
+          SETUP: ${{ matrix.setup }}
+          EXTRA_PATH: ${{ matrix.extra_path }}
+          CMAKE_ARGS: ${{ matrix.cmake_args }}
+          EXTRA_PKG_CONFIG_PATH: ${{ matrix.pkg_config_path }}
+        run: |
+          set -exo pipefail
+          eval "$SETUP"
+          export PATH=/opt/bin${EXTRA_PATH:+:$EXTRA_PATH}:$PATH
+          export PKG_CONFIG_PATH=${EXTRA_PKG_CONFIG_PATH}${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}
+          # CMAKE_ARGS holds several arguments, so it is split on purpose.
+          # shellcheck disable=SC2086
+          cmake -B build --preset "$PRESET" -DENABLE_CCACHE=OFF $CMAKE_ARGS
+          cmake --build build -j "$(nproc)"
+          cmake --install build
+
+      - name: Unit tests
+        shell: bash
+        working-directory: build
+        env:
+          SETUP: ${{ matrix.setup }}
+        run: |
+          set -exo pipefail
+          eval "$SETUP"
+          export PATH=/opt/bin:$PATH
+          ctest -j "$(nproc)" --output-on-failure --no-compress-output -T Test
+
+      - name: Regression tests
+        shell: bash
+        run: |
+          set -exo pipefail
+          # The ci-rocky preset builds with ASan and installs to its own
+          # prefix.
+          prefix=$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' build/CMakeCache.txt)
+          LSAN_OPTIONS=suppressions=$GITHUB_WORKSPACE/ci/asan_leak_suppression/regression.txt \
+            "$prefix/bin/traffic_server" -K -R 3
+
+  format:
+    name: Format
+    needs: changes
+    if: ${{ needs.changes.outputs.quick == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ghcr.io/apache/trafficserver-ci/rockylinux:8
+      options: --user 1001:1001
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check formatting
+        run: |
+          set -ex
+          export PATH=/opt/bin:$PATH
+          cmake -B build
+          cmake --build build --target format
+          git diff --exit-code
+
+  rat:
+    name: RAT
+    needs: changes
+    if: ${{ needs.changes.outputs.quick == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ghcr.io/apache/trafficserver-ci/rockylinux:8
+      options: --user 1001:1001
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check licenses
+        shell: bash
+        run: |
+          set -exo pipefail
+          export PATH=/opt/bin:$PATH
+          cmake -B build
+          cmake --build build --target rat | tee RAT.txt
+          # RAT exits zero even when it finds files without a license.
+          grep -Eq '^INFO:[[:space:]]+Unapproved:[[:space:]]+0$' RAT.txt
+          grep -Eq '^INFO:[[:space:]]+Unknown:[[:space:]]+0$' RAT.txt
+
+  doxygen:
+    name: Doxygen
+    needs: changes
+    if: ${{ needs.changes.outputs.quick == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ghcr.io/apache/trafficserver-ci/fedora:45
+      options: --user 1001:1001
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check Doxygen comments
+        run: |
+          set -ex
+          export PATH=/opt/bin:$PATH
+          # Configured like the Fedora build so the same optional features,
+          # such as the QUIC backend, are documented. The check-only mode
+          # skips the HTML, which takes most of the time but reports nothing.
+          cmake -B build --preset ci-fedora -DENABLE_DOXYGEN=ON -DDOXYGEN_CHECK_ONLY=ON
+          cmake --build build --target doxygen
+
+  docs:
+    name: Docs
+    needs: changes
+    if: ${{ needs.changes.outputs.quick == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/apache/trafficserver-ci/rockylinux:8
+      options: --user 1001:1001
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # The parent commit shows what this change touched.
+          fetch-depth: 2
+
+      - name: Check for documentation changes
+        id: changes
+        shell: bash
+        run: |
+          set -exo pipefail
+          # Files that the documentation pulls in with literalinclude count as
+          # documentation too.
+          includes=$(git grep -h literalinclude doc/ | awk '{print $3}' | xargs -rn1 basename | sort -u | paste -sd'|')
+          if git diff --name-only HEAD^ HEAD | grep -Eq "^doc/${includes:+|$includes}"; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No documentation changes, so the docs are not built."
+          fi
+
+      - name: Build the docs
+        if: ${{ steps.changes.outputs.build == 'true' }}
+        run: |
+          set -ex
+          export PATH=/opt/bin:$PATH
+          cmake -B docs-build --preset ci-docs
+          cmake --build docs-build --target generate_docs
+
+      - name: Upload the docs
+        if: ${{ steps.changes.outputs.build == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: docs-html
+          path: docs-build/doc/docbuild/html
+          retention-days: 14
+
+  clang-analyzer:
+    name: Clang-Analyzer
+    needs: changes
+    if: ${{ needs.changes.outputs.full == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/apache/trafficserver-ci/ubuntu:26.04
+      options: --user 1001:1001
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Analyze
+        run: PATH=/opt/bin:$PATH bash ci/github/clang-analyzer.sh
+      - name: Upload the report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: clang-analyzer-report
+          path: output/clang-analyzer
+          retention-days: 14
+
+  clang-tidy:
+    name: Clang-Tidy
+    needs: changes
+    if: ${{ needs.changes.outputs.full == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/apache/trafficserver-ci/ubuntu:26.04
+      options: --user 1001:1001
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Run clang-tidy
+        run: PATH=/opt/bin:$PATH bash ci/github/clang-tidy.sh
+      - name: Upload the report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: clang-tidy-report
+          path: output/clang-tidy
+          retention-days: 14
+
+  urtest:
+    name: URTest ${{ matrix.shard }}of${{ strategy.job-total }}
+    needs: changes
+    if: ${{ needs.changes.outputs.urtest == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each shard builds ATS and runs every test whose id hashes to it.
+        shard: [1, 2, 3]
+    env:
+      IMAGE: ghcr.io/apache/trafficserver-ci/fedora:45
+      # The tests mostly wait on sockets and timers, so more workers than the
+      # runner's four vCPUs keeps them busy.
+      URTEST_WORKERS: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The tests run with docker directly rather than as a container job,
+      # because they need host networking, which a container job cannot
+      # request.
+      - name: Build and test
+        env:
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ strategy.job-total }}
+        run: |
+          # Some tests and traffic_layout look the user up with getpwuid(), and
+          # the image has no entry for the runner's uid, so one is added to
+          # copies of the image's passwd and group files.
+          docker run --rm --entrypoint cat "$IMAGE" /etc/passwd > "$RUNNER_TEMP/passwd"
+          docker run --rm --entrypoint cat "$IMAGE" /etc/group > "$RUNNER_TEMP/group"
+          echo "runner:x:$(id -u):$(id -g):runner:/tmp/home:/bin/bash" >> "$RUNNER_TEMP/passwd"
+          echo "runner:x:$(id -g):" >> "$RUNNER_TEMP/group"
+          docker run --rm --init --cap-add=SYS_PTRACE --network=host \
+            --user "$(id -u):$(id -g)" \
+            -v "$RUNNER_TEMP/passwd:/etc/passwd:ro" -v "$RUNNER_TEMP/group:/etc/group:ro" \
+            -e HOME=/tmp/home -e USER=runner \
+            -e SHARD="$((SHARD_INDEX - 1))" -e SHARDCNT="$SHARD_COUNT" \
+            -e URTEST_WORKERS \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$GITHUB_WORKSPACE" \
+            "$IMAGE" bash ci/github/urtest.sh
+
+      - name: Upload the sandbox
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: urtest-sandbox-${{ matrix.shard }}
+          path: output/urtest-sandbox.tar.gz
+          if-no-files-found: ignore
+          retention-days: 14
+
+  osx:
+    name: macOS
+    needs: changes
+    if: ${{ needs.changes.outputs.full == 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: brew install fmt openssl@3 pcre2
+
+      - name: Build
+        env:
+          CC: clang
+          CXX: clang++
+          CXXFLAGS: -Qunused-arguments
+        run: |
+          set -ex
+          cmake -B build --preset ci-osx -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          cmake --build build -j "$(sysctl -n hw.ncpu)"
+          cmake --install build
+
+      - name: Unit tests
+        working-directory: build
+        run: ctest -j "$(sysctl -n hw.ncpu)" --output-on-failure --no-compress-output -T Test
+
+      - name: Regression tests
+        run: /tmp/ats/bin/traffic_server -K -R 3
+
+  all-checks:
+    name: All Checks
+    needs: [changes, build, format, rat, doxygen, docs, clang-analyzer, clang-tidy, urtest, osx]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check the job results
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || needs.changes.result != 'success' }}
+        run: |
+          echo "Job results: $RESULTS"
+          if [ "$FAILED" = "true" ]; then
+            echo "A required job failed or was cancelled."
+            exit 1
+          fi
