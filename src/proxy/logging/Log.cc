@@ -117,7 +117,9 @@ make_alias_map(Ptr<LogFieldAliasTable> &table)
 void
 Log::change_configuration()
 {
-  LogConfig *prev_config = Log::config;
+  // The publish below schedules the release of the previous config. The reference keeps that config
+  // until the last flush here, however long this thread takes to get there.
+  LogConfig *prev_config = acquire_config();
   LogConfig *new_config  = nullptr;
 
   Dbg(dbg_ctl_log_config, "Changing configuration ...");
@@ -157,6 +159,7 @@ Log::change_configuration()
   // If we replaced the logging configuration, flush any log
   // objects that weren't transferred to the new config ...
   prev_config->log_object_manager.flush_all_objects();
+  release_config(prev_config);
 
   Dbg(dbg_ctl_log_config, "... new configuration in place");
 }
