@@ -29,54 +29,33 @@ extern int cmd_disable_pfreelist;
 
 ProxyAllocator::~ProxyAllocator()
 {
-  if (_allocator && freelist) {
-    void *tail = freelist;
-    while (void *next = *static_cast<void **>(tail)) {
-      tail = next;
-    }
-    // push() has already accounted for these frees.
-    _allocator->free_void_bulk(freelist, tail, allocated);
-  }
+  trim(0);
 }
 
 void *
-thread_alloc(Allocator &a, ProxyAllocator &l)
+thread_alloc(Allocator &a, ThreadFreelist &l)
 {
-  if (!cmd_disable_pfreelist && l.freelist) {
-    void *v    = l.freelist;
-    l.freelist = *static_cast<void **>(l.freelist);
-    --(l.allocated);
-#if TS_USE_ALLOCATOR_METRICS
-    // Reusing an item from the per-thread freelist is an allocation as far as
-    // the metrics are concerned. THREAD_FREE decremented inuse when the item
-    // was pushed onto the freelist, so without this the counted frees exceed
-    // the counted allocs and inuse underflows. The templated thread_alloc()
-    // below already does this; the two paths must stay symmetric.
-    a.increment_for_alloc();
-#endif
-    return v;
+  if (!cmd_disable_pfreelist && l && l->freelist) {
+    return l->pop(a);
   }
   return a.alloc_void();
 }
 
 void
-thread_freeup(Allocator &a, ProxyAllocator &l)
+ProxyAllocator::trim(int keep)
 {
-  void  *head  = l.freelist;
-  void  *tail  = l.freelist;
+  void  *head  = freelist;
+  void  *tail  = freelist;
   size_t count = 0;
-  while (l.freelist && l.allocated > thread_freelist_low_watermark) {
-    tail       = l.freelist;
-    l.freelist = *static_cast<void **>(l.freelist);
-    --(l.allocated);
+  while (freelist && allocated > keep) {
+    tail     = freelist;
+    freelist = *static_cast<void **>(freelist);
+    --allocated;
     ++count;
   }
 
-  if (unlikely(count == 1)) {
-    a.free_void(tail);
-  } else if (count > 0) {
-    a.free_void_bulk(head, tail, count);
+  if (count > 0) {
+    // push() has already accounted for these frees.
+    _allocator.free_void_bulk(head, tail, count);
   }
-
-  ink_assert(l.allocated >= thread_freelist_low_watermark);
 }
