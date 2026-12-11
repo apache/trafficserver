@@ -51,6 +51,30 @@ TSRemapDone(void)
 {
 }
 
+namespace
+{
+// Calls the function whose address the test gives, as TSRemapInit does.
+void
+call_reload_hook()
+{
+  if (const char *hook = getenv("TS_TEST_REMAP_RELOAD_HOOK"); hook != nullptr) {
+    reinterpret_cast<void (*)()>(strtoull(hook, nullptr, 10))();
+  }
+}
+} // namespace
+
+void
+TSRemapPreConfigReload(void)
+{
+  call_reload_hook();
+}
+
+void
+TSRemapPostConfigReload([[maybe_unused]] TSRemapReloadStatus reloadStatus)
+{
+  call_reload_hook();
+}
+
 TSRemapStatus
 TSRemapDoRemap([[maybe_unused]] void *ih, [[maybe_unused]] TSHttpTxn rh, [[maybe_unused]] TSRemapRequestInfo *rri)
 {

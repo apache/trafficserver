@@ -526,6 +526,55 @@ SCENARIO("loading plugins", "[plugin][core]")
       teardownConfigPathTest();
     }
 
+    WHEN("a reload notifies a loaded plugin")
+    {
+      fs::path configPath = fs::path("plugin_init_hook.so");
+      fs::path buildPath  = pluginBuildDir / configPath;
+      setupConfigPathTest(configPath, buildPath, tempComponent, effectivePath, runtimePath);
+      auto             factory = getFactory(tempComponent);
+      RemapPluginInst *plugin  = factory->getRemapPlugin(configPath, 0, nullptr, error, isPluginDynamicReloadEnabled());
+      REQUIRE(nullptr != plugin);
+      PluginDso &dso = plugin->_plugin;
+
+      static int notifications;
+      static int references_in_notification;
+      notifications              = 0;
+      references_in_notification = -1;
+      void (*hook)()             = [] {
+        ++notifications;
+        references_in_notification = pluginThreadContext->refcount();
+      };
+      setenv("TS_TEST_REMAP_RELOAD_HOOK", std::to_string(reinterpret_cast<uintptr_t>(hook)).c_str(), 1);
+
+      THEN("expect a reference to the plugin during each notification")
+      {
+        factory->indicatePreReload();
+        CHECK(notifications == 1);
+        CHECK(references_in_notification == 2);
+        CHECK(dso.refcount() == 1);
+
+        references_in_notification = -1;
+        factory->indicatePostReload(true);
+        CHECK(notifications == 2);
+        CHECK(references_in_notification == 2);
+        CHECK(dso.refcount() == 1);
+      }
+
+      THEN("expect no notification to a plugin on its last release")
+      {
+        // The state between the decrement in PluginDso::release() and the removal from the list.
+        dso.refcount_dec();
+        factory->indicatePreReload();
+        factory->indicatePostReload(true);
+        CHECK(notifications == 0);
+        CHECK(dso.refcount() == 0);
+        dso.refcount_inc();
+      }
+
+      unsetenv("TS_TEST_REMAP_RELOAD_HOOK");
+      teardownConfigPathTest();
+    }
+
     WHEN("instance initialization fails")
     {
       fs::path configPath = fs::path("plugin_instinit_fail.so");

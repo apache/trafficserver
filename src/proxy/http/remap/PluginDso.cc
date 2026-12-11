@@ -385,42 +385,80 @@ PluginDso::LoadedPlugins::acquireByEffectivePath(const fs::path &path, bool dyna
   SCOPED_MUTEX_LOCK(lock, _mutex, this_ethread());
 
   PluginDso *plugin = findByEffectivePath(path, dynamicReloadEnabled);
+
+  return plugin != nullptr && acquireIfLive(*plugin) ? plugin : nullptr;
+}
+
+bool
+PluginDso::LoadedPlugins::acquireIfLive(PluginDso &plugin)
+{
   // A count of zero means that release() is about to remove and delete the plugin.
-  if (plugin != nullptr && plugin->refcount_inc() == 1) {
-    plugin->refcount_dec();
-    plugin = nullptr;
+  if (plugin.refcount_inc() == 1) {
+    plugin.refcount_dec();
+    return false;
   }
-  return plugin;
+  return true;
+}
+
+std::vector<PluginDso *>
+PluginDso::LoadedPlugins::acquireLivePlugins()
+{
+  std::vector<PluginDso *> live;
+
+  for (auto &plugin : _list) {
+    if (acquireIfLive(plugin)) {
+      live.push_back(&plugin);
+    }
+  }
+  return live;
 }
 
 void
 PluginDso::LoadedPlugins::indicatePreReload(const char *factoryId)
 {
-  SCOPED_MUTEX_LOCK(lock, _mutex, this_ethread());
+  std::vector<PluginDso *> live;
+  {
+    SCOPED_MUTEX_LOCK(lock, _mutex, this_ethread());
 
-  PluginDbg(_dbg_ctl(), "indicated config is going to be reloaded by factory '%s' to %zu plugin%s", factoryId, _list.count(),
-            _list.count() != 1 ? "s" : "");
+    PluginDbg(_dbg_ctl(), "indicated config is going to be reloaded by factory '%s' to %zu plugin%s", factoryId, _list.count(),
+              _list.count() != 1 ? "s" : "");
 
-  _list.apply([](PluginDso &plugin) -> void { plugin.indicatePreReload(); });
+    live = acquireLivePlugins();
+    for (PluginDso *plugin : live) {
+      plugin->indicatePreReload();
+    }
+  }
+  // A last release removes the plugin from the list, so the releases come after the loop.
+  for (PluginDso *plugin : live) {
+    plugin->release();
+  }
 }
 
 void
 PluginDso::LoadedPlugins::indicatePostReload(bool reloadSuccessful, const std::unordered_map<PluginDso *, int> &pluginUsed,
                                              const char *factoryId)
 {
-  SCOPED_MUTEX_LOCK(lock, _mutex, this_ethread());
+  std::vector<PluginDso *> live;
+  {
+    SCOPED_MUTEX_LOCK(lock, _mutex, this_ethread());
 
-  PluginDbg(_dbg_ctl(), "indicated config is done reloading by factory '%s' to %zu plugin%s", factoryId, _list.count(),
-            _list.count() != 1 ? "s" : "");
+    PluginDbg(_dbg_ctl(), "indicated config is done reloading by factory '%s' to %zu plugin%s", factoryId, _list.count(),
+              _list.count() != 1 ? "s" : "");
 
-  for (auto &plugin : _list) {
-    TSRemapReloadStatus status = TSREMAP_CONFIG_RELOAD_FAILURE;
-    if (reloadSuccessful) {
-      /* reload succeeded but was the plugin instantiated by this factory? */
-      status = (pluginUsed.end() == pluginUsed.find(&plugin) ? TSREMAP_CONFIG_RELOAD_SUCCESS_PLUGIN_UNUSED :
-                                                               TSREMAP_CONFIG_RELOAD_SUCCESS_PLUGIN_USED);
+    live = acquireLivePlugins();
+    for (PluginDso *plugin : live) {
+      TSRemapReloadStatus status = TSREMAP_CONFIG_RELOAD_FAILURE;
+      if (reloadSuccessful) {
+        /* reload succeeded but was the plugin instantiated by this factory? */
+        status = (pluginUsed.end() == pluginUsed.find(plugin) ? TSREMAP_CONFIG_RELOAD_SUCCESS_PLUGIN_UNUSED :
+                                                                TSREMAP_CONFIG_RELOAD_SUCCESS_PLUGIN_USED);
+      }
+      plugin->indicatePostReload(status);
     }
-    plugin.indicatePostReload(status);
+  }
+  // A last release removes the plugin from the list, so the releases come after the loop.
+  for (PluginDso *plugin : live) {
+    plugin->release();
   }
 }
 

@@ -148,6 +148,16 @@ public:
     };
 
     std::forward_list<DisableDSOReloadPluginInfo> _optoutDsoReloadPlugins;
+
+    /** Take a reference to a listed plugin for the caller.
+     *  @return @c false, with no reference, if the plugin is on its last release().
+     */
+    static bool acquireIfLive(PluginDso &plugin);
+    /** Take a reference to each listed plugin that is not on its last release().
+     *  The caller holds @c _mutex, and releases each plugin after it releases @c _mutex or
+     *  completes its loop over the list.
+     */
+    std::vector<PluginDso *> acquireLivePlugins();
   };
 
   static const Ptr<LoadedPlugins> &
