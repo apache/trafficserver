@@ -48,7 +48,7 @@ endif()
 target_link_libraries(
   http
   PUBLIC ts::inkevent ts::inkhostdb ts::proxy ts::tsutil ts::tscore
-  PRIVATE ts::http2 ts::http_remap ts::inkcache ts::inkutils ts::logging
+  PRIVATE ts::config ts::http2 ts::http_remap ts::inkcache ts::inkutils ts::logging
 )
 
 if(TS_USE_QUIC OR TS_USE_QMUX)
@@ -65,7 +65,7 @@ if(BUILD_TESTING)
   add_executable(test_proxy_http unit_tests/test_ForwardedConfig.cc unit_tests/test_error_page_selection.cc
                  unit_tests/test_PreWarm.cc ForwardedConfig.cc HttpBodyFactory.cc
   )
-  target_link_libraries(test_proxy_http PRIVATE Catch2::Catch2WithMain hdrs tscore inkevent proxy logging)
+  target_link_libraries(test_proxy_http PRIVATE Catch2::Catch2WithMain hdrs tscore inkevent proxy logging ts::config)
   add_catch2_test(NAME test_proxy_http COMMAND test_proxy_http)
 endif(BUILD_TESTING)
 
