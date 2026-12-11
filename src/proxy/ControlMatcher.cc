@@ -229,7 +229,8 @@ HostMatcher<Data, MatchResult>::NewEntry(matcher_line *line_info)
 // UrlMatcher<Data,MatchResult>::UrlMatcher()
 //
 template <class Data, class MatchResult>
-UrlMatcher<Data, MatchResult>::UrlMatcher(const char *name, const char *filename) : BaseMatcher<Data>(name, filename)
+UrlMatcher<Data, MatchResult>::UrlMatcher(const char *name, const char *filename, bool keep_duplicates)
+  : BaseMatcher<Data>(name, filename), keep_duplicates(keep_duplicates)
 {
 }
 
@@ -302,7 +303,7 @@ UrlMatcher<Data, MatchResult>::NewEntry(matcher_line *line_info)
   ink_assert(line_info->dest_entry < MATCHER_MAX_TOKENS);
   ink_assert(pattern != nullptr);
 
-  if (url_ht.find(pattern) != url_ht.end()) {
+  if (!keep_duplicates && url_ht.find(pattern) != url_ht.end()) {
     return Result::failure("%s url expression error (have exist) at line %d position", matcher_name, line_info->line_num);
   }
 
@@ -348,7 +349,8 @@ UrlMatcher<Data, MatchResult>::Match(RequestData *rdata, MatchResult *result) co
     url_str = ats_strdup("");
   }
 
-  if (auto it = url_ht.find(url_str); it != url_ht.end()) {
+  auto const [first, last] = url_ht.equal_range(url_str);
+  for (auto it = first; it != last; ++it) {
     Dbg(dbg_ctl_matcher, "%s Matched %s with url at line %d", matcher_name, url_str, data_array[it->second].line_num);
     data_array[it->second].UpdateMatch(result, rdata);
   }
@@ -551,7 +553,8 @@ HostRegexMatcher<Data, MatchResult>::Match(RequestData *rdata, MatchResult *resu
 // IpMatcher<Data,MatchResult>::IpMatcher()
 //
 template <class Data, class MatchResult>
-IpMatcher<Data, MatchResult>::IpMatcher(const char *name, const char *filename) : BaseMatcher<Data>(name, filename)
+IpMatcher<Data, MatchResult>::IpMatcher(const char *name, const char *filename, bool keep_overlaps)
+  : BaseMatcher<Data>(name, filename), keep_overlaps(keep_overlaps)
 {
 }
 
@@ -616,7 +619,14 @@ IpMatcher<Data, MatchResult>::NewEntry(matcher_line *line_info)
   cur_d = data_array + num_el;
   error = cur_d->Init(line_info);
   if (!error.failed()) {
-    ip_addrs.mark(addrs, cur_d);
+    if (keep_overlaps) {
+      ip_addrs.blend(addrs, cur_d, [](std::vector<Data *> &candidates, Data *const &data) {
+        candidates.push_back(data);
+        return true;
+      });
+    } else {
+      ip_addrs.mark(addrs, std::vector<Data *>{cur_d});
+    }
     ++num_el;
   }
 
@@ -630,9 +640,11 @@ template <class Data, class MatchResult>
 void
 IpMatcher<Data, MatchResult>::Match(sockaddr const *addr, RequestData *rdata, MatchResult *result) const
 {
-  if (auto [range, data]{*ip_addrs.find(swoc::IPAddr(addr))}; !range.empty()) {
-    ink_assert(data != nullptr);
-    data->UpdateMatch(result, rdata);
+  if (auto spot = ip_addrs.find(swoc::IPAddr(addr)); spot != ip_addrs.end()) {
+    for (Data *data : spot->payload()) {
+      ink_assert(data != nullptr);
+      data->UpdateMatch(result, rdata);
+    }
   }
 }
 
@@ -642,9 +654,11 @@ IpMatcher<Data, MatchResult>::Print() const
 {
   std::string tmp;
   std::cout << swoc::bwprint(tmp, "\tIp Matcher with {} elements, {} ranges.", num_el, ip_addrs.count()) << std::endl;
-  for (auto &&[range, data] : ip_addrs) {
+  for (auto &&[range, candidates] : ip_addrs) {
     std::cout << swoc::bwprint(tmp, "Range {}", range);
-    data->Print();
+    for (Data *data : candidates) {
+      data->Print();
+    }
   }
 }
 
@@ -737,7 +751,7 @@ ControlMatcher<Data, MatchResult>::Match(RequestData *rdata, MatchResult *result
 
 // int ControlMatcher::BuildTable()
 //
-//    Reads the cache.config file and build the records array
+//    Reads a matcher configuration and builds the records array
 //      from it
 //
 template <class Data, class MatchResult>
@@ -794,7 +808,8 @@ ControlMatcher<Data, MatchResult>::BuildTableFromString(char *file_buf, ConfigCo
         // Line parsed ok.  Figure out what the destination
         //  type is and link it into our list
         numEntries++;
-        current->line_num = line_num;
+        current->line_num         = line_num;
+        current->config_file_path = config_file_path;
 
         switch (current->type) {
         case MATCH_HOST:
@@ -842,7 +857,7 @@ ControlMatcher<Data, MatchResult>::BuildTableFromString(char *file_buf, ConfigCo
   }
 
   if ((flags & ALLOW_URL_TABLE) && url > 0) {
-    urlMatch = std::make_unique<UrlMatcher<Data, MatchResult>>(matcher_name, config_file_path);
+    urlMatch = std::make_unique<UrlMatcher<Data, MatchResult>>(matcher_name, config_file_path, (flags & KEEP_ALL_CANDIDATES) != 0);
     urlMatch->AllocateSpace(url);
   }
 
@@ -852,7 +867,7 @@ ControlMatcher<Data, MatchResult>::BuildTableFromString(char *file_buf, ConfigCo
   }
 
   if ((flags & ALLOW_IP_TABLE) && ip > 0) {
-    ipMatch = std::make_unique<IpMatcher<Data, MatchResult>>(matcher_name, config_file_path);
+    ipMatch = std::make_unique<IpMatcher<Data, MatchResult>>(matcher_name, config_file_path, (flags & KEEP_ALL_CANDIDATES) != 0);
     ipMatch->AllocateSpace(ip);
   }
 
