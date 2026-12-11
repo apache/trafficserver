@@ -7064,20 +7064,34 @@ TSTextLogObjectCreate(const char *filename, int mode, TSTextLogObject *new_objec
     return TS_ERROR;
   }
 
-  TextLogObject *tlog = new TextLogObject(
-    filename, Log::config->logfile_dir, static_cast<bool>(mode) & TS_LOG_MODE_ADD_TIMESTAMP, nullptr, Log::config->rolling_enabled,
-    Log::config->preproc_threads, Log::config->rolling_interval_sec, Log::config->rolling_offset_hr, Log::config->rolling_size_mb,
-    Log::config->rolling_max_count, Log::config->rolling_min_count, Log::config->rolling_allow_empty);
+  // The reference keeps each config while this function reads it and while its manager runs.
+  LogConfig *config = Log::acquire_config();
+  if (config == nullptr) {
+    *new_object = nullptr;
+    return TS_ERROR;
+  }
+
+  TextLogObject *tlog =
+    new TextLogObject(filename, config->logfile_dir, static_cast<bool>(mode) & TS_LOG_MODE_ADD_TIMESTAMP, nullptr,
+                      config->rolling_enabled, config->preproc_threads, config->rolling_interval_sec, config->rolling_offset_hr,
+                      config->rolling_size_mb, config->rolling_max_count, config->rolling_min_count, config->rolling_allow_empty);
   if (tlog == nullptr) {
+    Log::release_config(config);
     *new_object = nullptr;
     return TS_ERROR;
   }
 
   int err;
-  do {
-    LogObjectManager &manager = Log::config->log_object_manager;
+  while (true) {
+    LogObjectManager &manager = config->log_object_manager;
     err = (mode & TS_LOG_MODE_DO_NOT_RENAME ? manager.manage_api_object(tlog, 0) : manager.manage_api_object(tlog));
-  } while (err == LogObjectManager::MANAGER_RETIRED);
+    Log::release_config(config);
+    if (err != LogObjectManager::MANAGER_RETIRED) {
+      break;
+    }
+    // A reload retired the manager. The new config is active before the retire.
+    config = Log::acquire_config();
+  }
   if (err != LogObjectManager::NO_FILENAME_CONFLICTS) {
     delete tlog;
     *new_object = nullptr;
@@ -7132,11 +7146,7 @@ TSTextLogObjectDestroy(TSTextLogObject the_object) noexcept
 try {
   sdk_assert(sdk_sanity_check_iocore_structure(the_object) == TS_SUCCESS);
 
-  if (Log::config->log_object_manager.unmanage_api_object(reinterpret_cast<TextLogObject *>(the_object))) {
-    return TS_SUCCESS;
-  }
-
-  return TS_ERROR;
+  return Log::unmanage_api_object(reinterpret_cast<TextLogObject *>(the_object)) ? TS_SUCCESS : TS_ERROR;
 } catch (...) {
   ink_abort("exception escaped %s", __func__);
 }
