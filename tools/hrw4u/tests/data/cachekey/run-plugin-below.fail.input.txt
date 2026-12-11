@@ -1,0 +1,7 @@
+CACHEKEY {
+    cache.url.pristine();
+}
+
+REMAP {
+    run-plugin("cachekey.so", "--canonical-prefix=true");
+}

@@ -1,0 +1,8 @@
+cond %{REMAP_PSEUDO_HOOK} [AND]
+cond %{CLIENT-HEADER:Host} ="a.example.com"
+    set-header @Hrw4u-Key-264903ec "%{GEO:COUNTRY}"
+    set-header @Hrw4u-Key-9f7e55f0 "%{CLIENT-HEADER:X-Tenant}-%{METHOD}"
+    run-plugin "cachekey.so" "--key-type=cache_key,parent_selection_url" "--include-headers=X-A,@Hrw4u-Key-264903ec,@Hrw4u-Key-9f7e55f0"
+else
+    set-header @Hrw4u-Key-264903ec "%{GEO:COUNTRY}"
+    run-plugin "cachekey.so" "--key-type=cache_key,parent_selection_url" "--include-headers=X-A,@Hrw4u-Key-264903ec"

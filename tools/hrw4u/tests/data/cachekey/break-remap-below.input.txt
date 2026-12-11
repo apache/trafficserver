@@ -1,0 +1,13 @@
+REMAP {
+    inbound.req.X-A = "1";
+}
+
+CACHEKEY {
+    cache.url.pristine();
+}
+
+REMAP {
+    if inbound.req.X-Stop {
+        break;
+    }
+}

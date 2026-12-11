@@ -1,0 +1,11 @@
+procedure local::plugin($so="cachekey.so") {
+    run-plugin("$so", "--canonical-prefix=true");
+}
+
+REMAP {
+    local::plugin();
+}
+
+CACHEKEY {
+    cache.url.pristine();
+}

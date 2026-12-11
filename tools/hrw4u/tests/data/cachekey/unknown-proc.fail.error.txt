@@ -1,0 +1,1 @@
+tests/data/cachekey/unknown-proc.fail.input.txt:3:8: error: unknown procedure 'test::add-debug-header': not loaded via 'use'
