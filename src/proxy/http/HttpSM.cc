@@ -5754,6 +5754,9 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
 
   ink_assert(pending_action.empty());
 
+  // Taken before the QUERY return below, which issues no lock, so the flag never outlives this call.
+  bool const saved_key_lock = std::exchange(t_state.uncacheable_memo_saved_key_lock, false);
+
   // The same outcome as a failed write lock on a redirect: no cache write, and no error for the client.
   if (HttpTransact::is_query_without_cache_key(&t_state)) {
     SMDbg(dbg_ctl_http_cache_write, "QUERY without a cache key, no cache write");
@@ -5786,10 +5789,9 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
   // A deferred miss takes the lock only once the response arrives, after a plugin may have
   // rewritten the request URL in place, so it writes under the URL saved where the lock would have
   // been issued. A redirect leg that did not defer writes there too; see HttpTransact's
-  // locks_under_saved_write_key(). Only those locks do: the flag is cleared here, so a transform's
+  // locks_under_saved_write_key(). Only those locks do: the flag is cleared above, so a transform's
   // second lock, for the transformed copy, takes the URL and key as they are then, as it does when
   // the miss did not defer.
-  bool const saved_key_lock = std::exchange(t_state.uncacheable_memo_saved_key_lock, false);
   if (saved_key_lock) {
     ink_release_assert(t_state.uncacheable_memo_write_url.valid() && t_state.uncacheable_memo_write_hash);
     SMDbg(dbg_ctl_http_cache_write, "the saved write URL replaces %s", s_url->string_get(&t_state.arena));
