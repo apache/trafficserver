@@ -3795,9 +3795,9 @@ HttpTransact::start_uncacheable_memo_leg(State *s)
   // kept (see locks_under_saved_write_key()), and under the target otherwise. A leg after legs that
   // saved nothing, or after a lock under the saved key was lost, saves its own key if it defers,
   // the target's, which is what a lock of its own would use.
-  // HttpSM::do_cache_prepare_action() clears the saved key lock flag as it opens that lock, so it
-  // is already clear here. It is cleared again anyway, so a new leg never starts with a lock under
-  // the saved key that it did not issue.
+  // HttpSM::do_cache_prepare_action() clears the saved key lock flag on entry, whether or not it
+  // opens a lock, so it is already clear here. It is cleared again anyway, so a new leg never
+  // starts with a lock under the saved key that it did not issue.
   ink_assert(!s->uncacheable_memo_saved_key_lock);
   s->uncacheable_memo_saved_key_lock = false;
 }

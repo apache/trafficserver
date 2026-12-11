@@ -747,12 +747,13 @@ public:
 
     /// Set when this leg's deferred miss issues its late write lock, or when a redirect leg that
     /// did not defer issues its lock while an earlier leg's saved key is kept, and cleared by
-    /// HttpSM::do_cache_prepare_action() as it opens that lock, so that only that lock uses
-    /// uncacheable_memo_write_url and uncacheable_memo_write_hash. A transform that caches only its
-    /// transformed copy writes it under that lock. One asked to cache the untransformed copy too
-    /// opens a second lock, for the transformed copy, once its response headers are ready, and takes
-    /// it under the URL and key as they are then, as it does in a leg that did not defer. That lock
-    /// stores nothing: the transformed copy is written only when the untransformed one is not.
+    /// HttpSM::do_cache_prepare_action() on entry, whether or not it opens a lock, so that only
+    /// that lock uses uncacheable_memo_write_url and uncacheable_memo_write_hash. A transform that
+    /// caches only its transformed copy writes it under that lock. One asked to cache the
+    /// untransformed copy too opens a second lock, for the transformed copy, once its response
+    /// headers are ready, and takes it under the URL and key as they are then, as it does in a leg
+    /// that did not defer. That lock stores nothing: the transformed copy is written only when the
+    /// untransformed one is not.
     bool uncacheable_memo_saved_key_lock = false;
 
     /// True if the response is cacheable because of negative caching configuration.
