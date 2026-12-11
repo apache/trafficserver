@@ -41,6 +41,7 @@ using namespace std::literals;
 #include "proxy/http/HttpSM.h"
 #include "proxy/http/HttpCacheSM.h" //Added to get the scope of HttpCacheSM object - YTS Team, yamsat
 #include "proxy/http/HttpDebugNames.h"
+#include "proxy/http/UncacheableKeyMemo.h"
 #include <ctime>
 #include "tscore/ParseRules.h"
 #include "tscore/Filenames.h"
@@ -944,10 +945,54 @@ does_method_effect_cache(int method)
            method == HTTP_WKSIDX_POST || method == HTTP_WKSIDX_QUERY));
 }
 
+static void save_uncacheable_memo_write_key(HttpTransact::State *s);
+
+/** Whether the write lock this leg issues, or has just had answered, goes under the key an earlier
+    leg saved. That key stands in for the lock the leg that saved it would have held had it not
+    deferred, and every later leg of a followed redirect would have reused that lock. A redirect leg
+    that does not defer therefore takes its write lock under the saved key rather than its own, so
+    its answer goes where it would have gone had no leg deferred. An update or delete lock stays
+    under the key its lookup found.
+ */
+static bool
+locks_under_saved_write_key(HttpTransact::State const *s)
+{
+  return s->cache_info.action == HttpTransact::CacheAction_t::PREPARE_TO_WRITE && s->redirect_info.redirect_in_process &&
+         !s->cache_open_write_deferred && s->uncacheable_memo_write_url.valid();
+}
+
 inline static HttpTransact::StateMachineAction_t
 how_to_open_connection(HttpTransact::State *s)
 {
   ink_assert((s->pending_work == nullptr) || (s->current.request_to == ResolveInfo::PARENT_PROXY));
+
+  // A miss that does not defer issues its write lock here, so this is where a deferred miss saves
+  // the URL and key its late lock will use, or, on a followed redirect, keeps the ones an earlier
+  // leg saved, if one did and no lock taken under them was lost.
+  if (s->cache_open_write_deferred) {
+    save_uncacheable_memo_write_key(s);
+    // With a cache open write fail action of 5 or 6, a miss that does not defer runs the held-back
+    // cache lookup complete hook once the lock it issues here returns, so a plugin that rewrites
+    // the URL in that hook moves neither its key nor its origin request. A deferred miss runs the
+    // hook at the same point, after the save above, and goes on to the origin the same way. The test
+    // sits inside this block on purpose: a save that finds no URL clears cache_open_write_deferred,
+    // and the hook must still run. Only a first pass to the origin gets here with the hook held back,
+    // so no caller that replaces transact_return_point, as OSDNSLookup() does on a retry, sees it.
+    if (s->cache_lookup_complete_deferred) {
+      TxnDbg(dbg_ctl_http_trans, "Firing deferred CACHE_LOOKUP_COMPLETE with MISS for a deferred cache write");
+      s->cache_lookup_complete_deferred = false;
+      s->cache_lookup_result            = HttpTransact::CacheLookupResult_t::MISS;
+      s->transact_return_point          = HttpTransact::handle_cache_write_lock_go_to_origin_continue;
+      return HttpTransact::StateMachineAction_t::API_CACHE_LOOKUP_COMPLETE;
+    }
+  }
+
+  // See locks_under_saved_write_key().
+  if (locks_under_saved_write_key(s)) {
+    TxnDbg(dbg_ctl_http_trans, "redirect leg locks under the saved write URL %s",
+           s->uncacheable_memo_write_url.string_get(&s->arena));
+    s->uncacheable_memo_saved_key_lock = true;
+  }
 
   // Originally we returned which type of server to open
   // Now, however, we may want to issue a cache
@@ -3344,6 +3389,16 @@ HttpTransact::handle_cache_write_lock(State *s)
 
   ink_assert(s->cache_info.action == CacheAction_t::PREPARE_TO_DELETE || s->cache_info.action == CacheAction_t::PREPARE_TO_UPDATE ||
              s->cache_info.action == CacheAction_t::PREPARE_TO_WRITE);
+  // A lost lock taken under the saved key leaves no lock for a later leg to reuse, as a lost late
+  // lock does, so the key goes with it and the next leg locks or saves under its own. With a read
+  // retry fail action, the retry looks up HttpSM::cache_lookup_url(). On a redirect leg that is this
+  // leg's own URL, so a leg that lost to a writer under the saved key does not find that writer's
+  // object and goes to the origin. The exception is redirect_use_orig_cache_key with
+  // pristine_host_hdr on, where it is the original request's URL, the saved key, so the retry can.
+  if (s->cache_info.write_lock_state != CacheWriteLock_t::SUCCESS && locks_under_saved_write_key(s)) {
+    s->uncacheable_memo_write_url.destroy();
+    s->uncacheable_memo_write_hash.reset();
+  }
 
   switch (s->cache_info.write_lock_state) {
   case CacheWriteLock_t::SUCCESS:
@@ -3533,7 +3588,9 @@ HttpTransact::handle_cache_write_lock_go_to_origin(State *s)
 ///////////////////////////////////////////////////////////////////////////////
 // Name       : handle_cache_write_lock_go_to_origin_continue
 // Description: Continuation of handle_cache_write_lock_go_to_origin after
-//              the deferred CACHE_LOOKUP_COMPLETE hook fires.
+//              the deferred CACHE_LOOKUP_COMPLETE hook fires, and of
+//              how_to_open_connection() after it fires the hook for a
+//              deferred cache write.
 //
 ///////////////////////////////////////////////////////////////////////////////
 void
@@ -3548,6 +3605,375 @@ HttpTransact::handle_cache_write_lock_go_to_origin_continue(State *s)
     s->next_action = next;
     ink_assert(s->next_action == StateMachineAction_t::DNS_LOOKUP);
     return;
+  }
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// Name       : handle_deferred_cache_write_complete
+// Description: Called when the late cache open-write for a deferred miss
+//              completes, whether or not it got the lock. The server
+//              response headers are already here.
+//
+// Possible Next States From Here:
+// - handle_cache_operation_on_forward_server_response (if cache write succeeded)
+// - handle_no_cache_operation_on_forward_server_response (if cache write failed)
+//
+///////////////////////////////////////////////////////////////////////////////
+void
+HttpTransact::handle_deferred_cache_write_complete(State *s)
+{
+  TxnDbg(dbg_ctl_http_trans, "handle_deferred_cache_write_complete");
+  TxnDbg(dbg_ctl_http_seq, "Entering handle_deferred_cache_write_complete");
+
+  ink_assert(s->cache_info.action == CacheAction_t::PREPARE_TO_WRITE);
+
+  switch (s->cache_info.write_lock_state) {
+  case CacheWriteLock_t::SUCCESS:
+    TxnDbg(dbg_ctl_http_trans, "[hdcwc] cache write lock acquired");
+    SET_UNPREPARE_CACHE_ACTION(s->cache_info);
+    handle_cache_operation_on_forward_server_response(s);
+    return;
+
+  case CacheWriteLock_t::FAIL:
+    // The response is already here, so serve it rather than apply the open write fail action.
+    // Drop the action too, or a later lookup on a redirect leg would still serve stale by it.
+    TxnDbg(dbg_ctl_http_trans, "[hdcwc] cache write lock failed, continuing without cache");
+    Metrics::Counter::increment(http_rsb.cache_open_write_fail_count);
+    s->cache_open_write_fail_action = static_cast<MgmtByte>(CacheOpenWriteFailAction_t::DEFAULT);
+    s->cache_info.action            = CacheAction_t::NO_ACTION;
+    s->cache_info.write_status      = CacheWriteStatus_t::LOCK_MISS;
+    break;
+
+  case CacheWriteLock_t::READ_RETRY:
+    // With fail actions 5 and 6 a lost lock comes back as a request for a fresh cache lookup. The
+    // response is already here, so serve it instead. HttpSM set the lookup result to NONE; plugins
+    // reading it after this point expect the miss it was.
+    TxnDbg(dbg_ctl_http_trans, "[hdcwc] cache write lock failed with a read retry fail action, continuing without cache");
+    Metrics::Counter::increment(http_rsb.cache_open_write_fail_count);
+    s->cache_open_write_fail_action = static_cast<MgmtByte>(CacheOpenWriteFailAction_t::DEFAULT);
+    s->cache_lookup_result          = CacheLookupResult_t::MISS;
+    s->cache_info.action            = CacheAction_t::NO_ACTION;
+    s->cache_info.write_status      = CacheWriteStatus_t::LOCK_MISS;
+    break;
+
+  case CacheWriteLock_t::INIT:
+  default:
+    ink_release_assert(0);
+    break;
+  }
+
+  // The saved key stands in for the lock the leg that saved it would have held had it not deferred,
+  // so that a redirect leg writes where that lock would have. That lock is lost, so the key goes
+  // too: a redirect leg that defers then saves its own, the target's, as a leg after a miss that
+  // did not defer and lost its lock takes a lock of its own under the target.
+  s->uncacheable_memo_write_url.destroy();
+  s->uncacheable_memo_write_hash.reset();
+  handle_no_cache_operation_on_forward_server_response(s);
+}
+
+/** The URL this leg's cache write would use now, chosen by the branches
+    HttpSM::do_cache_prepare_action() takes before it substitutes the saved write URL.
+
+    Before that substitution, a followed redirect's write goes under the target whichever URL it
+    looks up, so on a redirect leg the URL is the target's.
+ */
+static URL *
+uncacheable_memo_url(HttpTransact::State *s)
+{
+  URL *url = nullptr;
+  if (s->redirect_info.redirect_in_process) {
+    url = s->hdr_info.client_request.url_get();
+  } else if (s->cache_info.original_url.valid()) {
+    url = &s->cache_info.original_url;
+  } else {
+    url = s->cache_info.lookup_url;
+  }
+  return (url != nullptr && url->valid()) ? url : nullptr;
+}
+
+/** The memo key of the URL this leg's cache write would use now, computed as the cache write
+    computes it. The lookup's own key is not reused because a compatibility lookup leaves the
+    legacy key behind.
+ */
+bool
+HttpTransact::uncacheable_memo_key(State *s, CryptoHash &hash)
+{
+  URL *url = uncacheable_memo_url(s);
+  if (url == nullptr) {
+    return false;
+  }
+  HttpCacheKey key;
+  s->state_machine->generate_cache_key(&key, url);
+  hash = key.hash;
+  return true;
+}
+
+/** Save the URL and key a deferred miss's late write lock uses, and that a later redirect leg that
+    does not defer locks under (see locks_under_saved_write_key()). They are taken in
+    how_to_open_connection(), where a miss that does not defer issues its lock, so they reflect any
+    origin DNS hook just as that lock would. Saved by the first deferred miss to get there while
+    none is kept, and kept until a lock taken under them is lost. An origin retry that passes
+    through there again keeps them, as it keeps a lock taken there, and a followed redirect keeps
+    them, as it keeps a lock an earlier leg holds. A lost lock taken under them leaves no lock to
+    keep, so handle_deferred_cache_write_complete() or handle_cache_write_lock() drops them and the
+    next leg that defers saves its own. With a cache open write fail action of 5 or 6,
+    how_to_open_connection() runs the held-back cache lookup complete hook just after this save, as
+    a miss that does not defer runs it just after its lock, so a plugin that rewrites the URL or
+    changes the ignore_query or generation setting in that hook moves neither write's key.
+ */
+static void
+save_uncacheable_memo_write_key(HttpTransact::State *s)
+{
+  if (s->uncacheable_memo_write_url.valid()) {
+    TxnDbg(dbg_ctl_http_trans, "kept the late write URL %s saved by an earlier pass",
+           s->uncacheable_memo_write_url.string_get(&s->arena));
+    return;
+  }
+  CryptoHash hash;
+  if (!HttpTransact::uncacheable_memo_key(s, hash)) {
+    // The miss checked for a URL before deferring, so one should be here. If it is gone there is
+    // nothing to key the late lock by: a debug build stops, and a release build serves the response
+    // without storing it rather than ending the transaction.
+    ink_assert(!"a deferred miss has no URL to save for its late write lock");
+    SiteThrottledWarning("[%" PRId64 "] deferred cache miss has no URL for its late write lock; serving without caching",
+                         s->state_machine->sm_id);
+    s->cache_open_write_deferred = false;
+    return;
+  }
+  // The hash comes from the same URL that is copied here, under the settings as they are now.
+  s->uncacheable_memo_write_hash = hash;
+  s->uncacheable_memo_write_url.create(nullptr);
+  s->uncacheable_memo_write_url.copy(uncacheable_memo_url(s));
+  TxnDbg(dbg_ctl_http_trans, "saved the late write URL %s", s->uncacheable_memo_write_url.string_get(&s->arena));
+}
+
+/** This leg's memo key as its miss looked it up, or as it is now for a leg that saved none: one
+    that had no miss, or whose transaction turned the setting on after its miss. That key may come
+    from a URL a plugin has since rewritten, which can make a later miss defer or not defer
+    wrongly. It can also differ from the key the leg's write goes under, which is taken as the
+    request goes to the origin, after the origin DNS hook when a lookup follows the miss; see
+    save_uncacheable_memo_write_key().
+ */
+static bool
+leg_memo_key(HttpTransact::State *s, CryptoHash &hash)
+{
+  if (s->uncacheable_memo_leg_key) {
+    hash = *s->uncacheable_memo_leg_key;
+    return true;
+  }
+  return HttpTransact::uncacheable_memo_key(s, hash);
+}
+
+/** Start a redirect leg: keep the first leg's memo key, then forget this leg's memo key and saved
+    key lock flag. The saved write key is left as it is; see the comment in the body for when a leg
+    keeps it and when it saves its own.
+
+    The redirect leg's answer is the first leg's answer too, so it is noted or forgotten under
+    both keys: the first leg's next miss decides on its own write lock under the key kept here. A
+    leg that replayed a request body is the exception: replaying it clears redirect_in_process,
+    so that leg's answer is noted or forgotten under its own key only. The first leg's key is kept
+    before the reset clears it, and only once: the redirect_in_process test stops a later hop's
+    key from being kept when the first leg kept none, unless a body replay has cleared that flag,
+    and the uncacheable_memo_first_leg_key test stops it from replacing the kept key after a body
+    replay. The reset runs with the setting off too, since a plugin may have turned it off after
+    the first leg's miss.
+ */
+void
+HttpTransact::start_uncacheable_memo_leg(State *s)
+{
+  if (is_remember_uncacheable_on(s) && !s->uncacheable_memo_first_leg_key && !s->redirect_info.redirect_in_process) {
+    CryptoHash hash;
+    if (leg_memo_key(s, hash)) {
+      s->uncacheable_memo_first_leg_key = hash;
+    }
+  }
+  s->uncacheable_memo_leg_key.reset();
+  // The saved write key is kept. A redirect leg that reuses an earlier leg's lock writes under the
+  // key that lock was opened with; a leg that defers keeps the key an earlier leg saved, unless a
+  // lock taken under it was lost, so its late write goes where that leg's lock would have. A leg
+  // that does not defer and holds no lock takes one of its own, under the saved key while one is
+  // kept (see locks_under_saved_write_key()), and under the target otherwise. A leg after legs that
+  // saved nothing, or after a lock under the saved key was lost, saves its own key if it defers,
+  // the target's, which is what a lock of its own would use.
+  // HttpSM::do_cache_prepare_action() clears the saved key lock flag on entry, whether or not it
+  // opens a lock, so it is already clear here. It is cleared again anyway, so a new leg never
+  // starts with a lock under the saved key that it did not issue.
+  ink_assert(!s->uncacheable_memo_saved_key_lock);
+  s->uncacheable_memo_saved_key_lock = false;
+}
+
+/** Whether a miss should fetch from the origin before taking the cache write lock.
+
+    Yes when this key is remembered as uncacheable: waiting on the write lock would likely be
+    wasted, since the response is expected to be uncacheable again. If it turns out cacheable, the
+    lock is taken once it arrives. A yes increments
+    proxy.process.http.cache.remember_uncacheable.hits. A transaction that already holds the lock,
+    as a followed redirect can, keeps using it. The caller tests is_remember_uncacheable_on() first,
+    since this may build the memo.
+ */
+bool
+HttpTransact::should_defer_cache_write(State *s)
+{
+  ink_assert(is_remember_uncacheable_on(s));
+  if (s->cache_info.write_lock_state == CacheWriteLock_t::SUCCESS) {
+    return false;
+  }
+  if (!s->uncacheable_memo_leg_key || !UncacheableKeyMemo::instance().contains(*s->uncacheable_memo_leg_key, ink_get_hrtime())) {
+    return false;
+  }
+  Metrics::Counter::increment(http_rsb.remember_uncacheable_hits);
+  return true;
+}
+
+/** Whether the state machine may follow the origin's response as a redirect: a plugin set a
+    redirect URL, or the response has a redirect status.
+
+    This mirrors HttpSM::is_redirect_required(), whose status list it must match, less its fresh
+    hit test, since only a miss gets here. That one reads the client response, which is not built
+    yet when the origin response is classified and was destroyed if a redirect is already being
+    followed. A wrong answer changes only whether later misses take the write lock, never what
+    the client gets. A redirect that is not followed, for want of a Location or because a redirect
+    action returns or rejects it, goes unremembered.
+    A redirect URL or status a plugin sets only after the response is classified, at the
+    send-response hook, is missed, so the first leg's answer is counted as well.
+ */
+static bool
+origin_response_may_redirect(HttpTransact::State *s)
+{
+  HttpSM const *sm = s->state_machine;
+  if (!sm->enable_redirection || sm->redirection_tries >= s->txn_conf->number_of_redirections) {
+    return false;
+  }
+  // A plugin's redirect URL is followed whatever the status, so the response is not the answer.
+  if (sm->redirect_url != nullptr) {
+    return true;
+  }
+  if (!s->hdr_info.server_response.valid()) {
+    return false;
+  }
+  switch (s->hdr_info.server_response.status_get()) {
+  case HTTPStatus::MULTIPLE_CHOICES:
+  case HTTPStatus::MOVED_PERMANENTLY:
+  case HTTPStatus::MOVED_TEMPORARILY:
+  case HTTPStatus::SEE_OTHER:
+  case HTTPStatus::USE_PROXY:
+  case HTTPStatus::TEMPORARY_REDIRECT:
+  case HTTPStatus::PERMANENT_REDIRECT:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/** Whether this transaction may teach the memo anything about its key.
+
+    Only a plain GET miss whose storability depends on the origin's response qualifies.
+    When the request itself, a plugin or a cache rule kept the response out of the cache,
+    the next request for the key may well be storable, so the key is left alone.
+ */
+bool
+HttpTransact::can_remember_uncacheable(State *s)
+{
+  ink_assert(is_remember_uncacheable_on(s));
+  if (s->cache_lookup_result != CacheLookupResult_t::MISS || s->method != HTTP_WKSIDX_GET || s->api_server_response_no_store ||
+      s->cache_control.never_cache || !s->hdr_info.server_response.valid() || origin_response_may_redirect(s)) {
+    return false;
+  }
+  // A client no-store keeps the response out only when the configuration honors it.
+  if (!s->cache_info.directives.does_client_permit_storing && !s->cache_control.ignore_client_no_cache) {
+    return false;
+  }
+  HTTPHdr &request = s->hdr_info.client_request;
+  if (request.presence(MIME_PRESENCE_RANGE)) {
+    return false;
+  }
+  // Setting 1 of cache_responses_to_cookies is the only one that ignores a request Cookie.
+  if (request.presence(MIME_PRESENCE_COOKIE) && s->txn_conf->cache_responses_to_cookies != 1) {
+    return false;
+  }
+  if (s->client_info.is_transparent && !s->dns_info.cta_validated_p) {
+    return false;
+  }
+  return true;
+}
+
+static void
+note_uncacheable_key(HttpTransact::State *s, CryptoHash const &hash, int64_t seconds)
+{
+  UncacheableKeyMemo::Outcome const outcome =
+    UncacheableKeyMemo::instance().remember(hash, ink_get_hrtime(), HRTIME_SECONDS(seconds));
+  switch (outcome.what) {
+  case UncacheableKeyMemo::Remembered::SEEN_ONCE:
+    TxnDbg(dbg_ctl_http_trans, "uncacheable key seen once, remembered on a second answer within %" PRId64 " s", seconds);
+    break;
+  case UncacheableKeyMemo::Remembered::ADMITTED:
+    TxnDbg(dbg_ctl_http_trans, "remembering the key as uncacheable for %" PRId64 " s", seconds);
+    Metrics::Counter::increment(http_rsb.remember_uncacheable_admits);
+    break;
+  case UncacheableKeyMemo::Remembered::RENEWED:
+    TxnDbg(dbg_ctl_http_trans, "still uncacheable, remembered for another %" PRId64 " s", seconds);
+    break;
+  case UncacheableKeyMemo::Remembered::NOTHING:
+    break;
+  }
+  if (outcome.evicted) {
+    TxnDbg(dbg_ctl_http_trans, "a seen-once key in the uncacheable memo made room");
+    Metrics::Counter::increment(http_rsb.remember_uncacheable_evictions);
+  }
+  if (outcome.displaced) {
+    TxnDbg(dbg_ctl_http_trans, "a remembered key in a full uncacheable memo set made room");
+    Metrics::Counter::increment(http_rsb.remember_uncacheable_set_full);
+  }
+}
+
+/** The first leg's key when a redirect is being followed and it differs from this leg's. */
+static CryptoHash const *
+first_leg_memo_key(HttpTransact::State const *s, CryptoHash const &leg_key, bool have_leg_key)
+{
+  if (!s->redirect_info.redirect_in_process || !s->uncacheable_memo_first_leg_key) {
+    return nullptr;
+  }
+  CryptoHash const &first = *s->uncacheable_memo_first_leg_key;
+  return (have_leg_key && first == leg_key) ? nullptr : &first;
+}
+
+/** Note a qualifying uncacheable response for this key; the second within the ttl remembers it.
+
+    On a redirect leg the first leg's key is noted too, since this is the answer to its request.
+ */
+void
+HttpTransact::remember_uncacheable_response(State *s)
+{
+  if (!can_remember_uncacheable(s) || HttpTransactHeaders::is_status_an_error_response(s->hdr_info.server_response.status_get())) {
+    return;
+  }
+  // A plugin override skips the records.yaml range check, so cap it here before it is scaled to nanoseconds.
+  int64_t const seconds = std::min<int64_t>(s->txn_conf->cache_remember_uncacheable, 86400);
+  CryptoHash    hash;
+  bool const    have_hash = leg_memo_key(s, hash);
+  if (have_hash) {
+    note_uncacheable_key(s, hash, seconds);
+  }
+  if (CryptoHash const *first = first_leg_memo_key(s, hash, have_hash)) {
+    note_uncacheable_key(s, *first, seconds);
+  }
+}
+
+/** A key about to be stored is no longer uncacheable, whichever way its write lock was taken.
+
+    On a redirect leg the first leg's key is forgotten too, so its next miss takes the write lock.
+ */
+void
+HttpTransact::forget_uncacheable_key(State *s)
+{
+  ink_assert(is_remember_uncacheable_on(s));
+  CryptoHash hash;
+  bool const have_hash = leg_memo_key(s, hash);
+  if (have_hash && UncacheableKeyMemo::instance().forget(hash)) {
+    TxnDbg(dbg_ctl_http_trans, "the key is being stored, so the uncacheable memo forgot it");
+  }
+  if (CryptoHash const *first = first_leg_memo_key(s, hash, have_hash); first && UncacheableKeyMemo::instance().forget(*first)) {
+    TxnDbg(dbg_ctl_http_trans, "the redirected key is being stored, so the uncacheable memo forgot the original key");
   }
 }
 
@@ -3577,6 +4003,17 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
     s->cache_info.action = CacheAction_t::NO_ACTION;
     s->next_action       = StateMachineAction_t::INTERNAL_CACHE_NOOP;
     return;
+  }
+  // The lookup URL can be the request's own, which a plugin may rewrite in place once the response
+  // arrives, so the memo key is computed now, from the URL as the lookup saw it. A later pass
+  // through here, as after a DNS lookup, keeps it.
+  if (is_remember_uncacheable_on(s) && !s->uncacheable_memo_leg_key) {
+    CryptoHash hash;
+    if (uncacheable_memo_key(s, hash)) {
+      s->uncacheable_memo_leg_key = hash;
+    } else {
+      TxnDbg(dbg_ctl_http_trans, "no URL to key the uncacheable memo by; this miss does not defer its write lock");
+    }
   }
   // reinitialize some variables to reflect cache miss state.
   s->cache_info.object_read = nullptr;
@@ -3627,6 +4064,18 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
     // is still the same request, so keep the existing write lock instead of
     // re-preparing a write as if this were a redirect or a new cache miss.
     TxnDbg(dbg_ctl_http_trans, "Reusing existing cache write lock while retrying origin selection");
+  } else if (s->cache_open_write_deferred) {
+    // The DNS lookup brought this miss back here; the decision below was made on the first pass.
+    s->cache_info.action = CacheAction_t::NO_ACTION;
+  } else if (is_remember_uncacheable_on(s) && uncacheable_memo_url(s) != nullptr && should_defer_cache_write(s)) {
+    // Go to the origin without the write lock and take it only if the response
+    // turns out to be cacheable. Concurrent misses on this key are not collapsed.
+    s->cache_open_write_deferred = true;
+    s->cache_info.action         = CacheAction_t::NO_ACTION;
+    // The URL and key the late lock uses are saved in how_to_open_connection(), where a miss that
+    // does not defer issues its lock. A miss with no URL to key that write by does not defer, since
+    // the save needs one.
+    TxnDbg(dbg_ctl_http_trans, "deferring the cache write until the response arrives");
   } else {
     HttpTransact::set_cache_prepare_write_action_for_new_request(s);
   }
@@ -3639,9 +4088,14 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
   // Don't fire yet if action == PREPARE_TO_WRITE and write_lock_state != READ_RETRY,
   // because we're about to attempt the write lock and may find content on retry.
   // In that case, the hook will fire later:
-  // - If READ_RETRY finds HIT: handle_cache_write_lock fires CACHE_LOOKUP_COMPLETE with HIT
+  // - If READ_RETRY finds HIT: handle_cache_write_lock looks the object up again, and
+  //   HandleCacheOpenReadHitFreshness fires CACHE_LOOKUP_COMPLETE with the hit
   // - If READ_RETRY finds MISS: We come back here with write_lock_state == READ_RETRY
-  if (s->cache_lookup_complete_deferred) {
+  // A deferred miss has no lock to wait for, but holds the hook until how_to_open_connection(), where
+  // a miss that does not defer issues its lock, so that the hook runs after its write key is saved.
+  // A miss that ends before it gets there, on an only-if-cached request, a parent that is down or a
+  // failed origin DNS lookup, does not run the hook, as a miss waiting for its lock does not.
+  if (s->cache_lookup_complete_deferred && !s->cache_open_write_deferred) {
     if (s->cache_info.action == CacheAction_t::NO_ACTION || s->cache_info.write_lock_state == CacheWriteLock_t::READ_RETRY) {
       TxnDbg(dbg_ctl_http_trans, "Firing deferred CACHE_LOOKUP_COMPLETE with MISS (action=%d, write_lock_state=%d)",
              static_cast<int>(s->cache_info.action), static_cast<int>(s->cache_info.write_lock_state));
@@ -3945,12 +4399,14 @@ HttpTransact::handle_response_from_parent(State *s)
     if (s->response_action.handled) {
       if (s->response_action.action.no_cache) {
         TxnDbg(dbg_ctl_http_trans, "plugin set response_action.no_cache, do not cache.");
-        s->cache_info.action = CacheAction_t::NO_ACTION;
+        s->cache_info.action         = CacheAction_t::NO_ACTION;
+        s->cache_open_write_deferred = false;
       }
     } else {
       if (s->parent_result.do_not_cache_response) {
         TxnDbg(dbg_ctl_http_trans, "response is from a next hop peer, do not cache.");
-        s->cache_info.action = CacheAction_t::NO_ACTION;
+        s->cache_info.action         = CacheAction_t::NO_ACTION;
+        s->cache_open_write_deferred = false;
       }
     }
     handle_forward_server_connection_open(s);
@@ -4874,10 +5330,16 @@ HttpTransact::handle_cache_operation_on_forward_server_response(State *s)
     } else if (s->cache_info.action == CacheAction_t::WRITE) {
       if (!cacheable) {
         s->cache_info.action = CacheAction_t::NO_ACTION;
+        if (is_remember_uncacheable_on(s)) {
+          remember_uncacheable_response(s);
+        }
       } else if (s->method == HTTP_WKSIDX_HEAD) {
         s->cache_info.action = CacheAction_t::NO_ACTION;
       } else {
         s->cache_info.action = CacheAction_t::WRITE;
+        if (is_remember_uncacheable_on(s)) {
+          forget_uncacheable_key(s);
+        }
         auto *client_request = &s->hdr_info.client_request;
         if (client_request->presence(MIME_PRESENCE_RANGE) &&
             HttpTransactCache::validate_ifrange_header_if_any(client_request, base_response)) {
@@ -5092,6 +5554,33 @@ HttpTransact::handle_no_cache_operation_on_forward_server_response(State *s)
   TxnDbg(dbg_ctl_http_trans, "(hncoofsr)");
   TxnDbg(dbg_ctl_http_seq, "Entering handle_no_cache_operation_on_forward_server_response");
 
+  bool const was_deferred = s->cache_open_write_deferred;
+  if (s->cache_open_write_deferred && s->txn_conf->cache_http) {
+    // The flag is cleared first so that a lost lock lands back here without deferring again.
+    s->cache_open_write_deferred = false;
+    bool cacheable               = is_response_cacheable(s, &s->hdr_info.client_request, &s->hdr_info.server_response);
+    TxnDbg(dbg_ctl_http_trans, "[hncoofsr] deferred cache write, response %s cacheable", cacheable ? "is" : "is not");
+
+    if (cacheable) {
+      // A deferred miss reaches the origin only through how_to_open_connection(), which saved these
+      // or cleared cache_open_write_deferred.
+      ink_assert(s->uncacheable_memo_write_url.valid() && s->uncacheable_memo_write_hash);
+      s->cache_info.action               = CacheAction_t::PREPARE_TO_WRITE;
+      s->cache_info.write_lock_state     = CacheWriteLock_t::INIT;
+      s->uncacheable_memo_saved_key_lock = true;
+      TRANSACT_RETURN(StateMachineAction_t::CACHE_ISSUE_WRITE, handle_deferred_cache_write_complete);
+    }
+    // A plugin may have turned the setting off since the miss was deferred.
+    if (is_remember_uncacheable_on(s)) {
+      remember_uncacheable_response(s);
+    }
+  } else if (is_remember_uncacheable_on(s) && s->txn_conf->cache_http && can_remember_uncacheable(s) &&
+             !is_response_cacheable(s, &s->hdr_info.client_request, &s->hdr_info.server_response)) {
+    // A miss that lost the write lock to another transaction still counts as a sighting of an
+    // uncacheable key, so a later miss on it need not queue for the lock.
+    remember_uncacheable_response(s);
+  }
+
   bool        keep_alive = s->current.server->keep_alive == HTTPKeepAlive::KEEPALIVE;
   const char *warn_text  = nullptr;
 
@@ -5140,7 +5629,9 @@ HttpTransact::handle_no_cache_operation_on_forward_server_response(State *s)
       s->next_action = StateMachineAction_t::SEND_ERROR_CACHE_NOOP;
     } else {
       s->already_downgraded = true;
-      s->next_action        = how_to_open_connection(s);
+      // The downgraded retry's response decides the deferred cache write afresh.
+      s->cache_open_write_deferred = was_deferred;
+      s->next_action               = how_to_open_connection(s);
     }
     return;
   case HTTPStatus::PARTIAL_CONTENT:

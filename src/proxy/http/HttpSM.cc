@@ -71,6 +71,7 @@
 #include <openssl/ssl.h>
 #include <algorithm>
 #include <atomic>
+#include <utility>
 
 using namespace std::literals;
 
@@ -2826,7 +2827,12 @@ HttpSM::state_cache_open_write(int event, void *data)
     if (!t_state.cache_info.object_read) {
       t_state.cache_open_write_fail_action = t_state.txn_conf->cache_open_write_fail_action;
       // READ_RETRY mode: write lock failed, no stale object available.
-      // CACHE_LOOKUP_COMPLETE will fire from HandleCacheOpenReadMiss with MISS result.
+      // A miss that asked for this lock before going to the origin still holds back
+      // CACHE_LOOKUP_COMPLETE. handle_cache_write_lock looks the object up again, and
+      // that lookup fires the hook: HandleCacheOpenReadHitFreshness on a hit,
+      // HandleCacheOpenReadMiss on a miss. A deferred miss's late lock comes after the
+      // hook has run, and handle_deferred_cache_write_complete serves the response it
+      // already has.
       ink_assert(t_state.cache_open_write_fail_action == static_cast<MgmtByte>(CacheOpenWriteFailAction_t::READ_RETRY) ||
                  t_state.cache_open_write_fail_action ==
                    static_cast<MgmtByte>(CacheOpenWriteFailAction_t::READ_RETRY_STALE_ON_REVALIDATE));
@@ -2963,10 +2969,23 @@ HttpSM::state_cache_open_read(int event, void *data)
     t_state.transact_return_point = HttpTransact::HandleCacheOpenRead;
 
     // For READ_RETRY actions (5 and 6), skip the CACHE_LOOKUP_COMPLETE hook now.
-    // The hook will fire later with the final result: HIT if stale content is found
-    // during retry, or MISS if nothing is found (from HandleCacheOpenReadMiss).
-    // This ensures plugins see only the final cache lookup result, avoiding issues
-    // like stats double-counting and duplicate hook registrations.
+    // The hook fires later with the final result: HIT if the retry finds content
+    // or action 6 serves a stale fallback, or MISS as the miss goes on to the
+    // origin. Holding the hook back ensures plugins see only the final cache
+    // lookup result, avoiding issues like stats double-counting and duplicate hook
+    // registrations. That MISS fires from HandleCacheOpenReadMiss when the miss
+    // will not write to the cache, or a retry still misses; from
+    // handle_cache_write_lock_go_to_origin once a write lock is won or lost
+    // without a retry; and from how_to_open_connection for a miss that defers its
+    // write lock, just after save_uncacheable_memo_write_key() saves the key that
+    // lock will use. On a followed redirect that call keeps the key an earlier leg
+    // saved, unless a lock taken under it was lost, which drops it. A miss that
+    // waits for its write lock, or defers it, and ends before the origin, as an
+    // only-if-cached request does, never fires it. Neither does a miss on a
+    // followed redirect leg that reuses the write lock an earlier leg won: it will
+    // write to the cache, so HandleCacheOpenReadMiss holds the hook for a lock
+    // attempt, but it issues no lock and defers none, so no later site runs it,
+    // unlike fail actions 0 to 4, where each leg's lookup runs it.
     if (t_state.txn_conf->cache_open_write_fail_action == static_cast<MgmtByte>(CacheOpenWriteFailAction_t::READ_RETRY) ||
         t_state.txn_conf->cache_open_write_fail_action ==
           static_cast<MgmtByte>(CacheOpenWriteFailAction_t::READ_RETRY_STALE_ON_REVALIDATE)) {
@@ -5735,6 +5754,9 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
 
   ink_assert(pending_action.empty());
 
+  // Taken before the QUERY return below, which issues no lock, so the flag never outlives this call.
+  bool const saved_key_lock = std::exchange(t_state.uncacheable_memo_saved_key_lock, false);
+
   // The same outcome as a failed write lock on a redirect: no cache write, and no error for the client.
   if (HttpTransact::is_query_without_cache_key(&t_state)) {
     SMDbg(dbg_ctl_http_cache_write, "QUERY without a cache key, no cache write");
@@ -5764,12 +5786,28 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
     URL *c_url = t_state.hdr_info.client_request.url_get();
     s_url->copy(c_url);
   }
+  // A deferred miss takes the lock only once the response arrives, after a plugin may have
+  // rewritten the request URL in place, so it writes under the URL saved where the lock would have
+  // been issued. A redirect leg that did not defer writes there too; see HttpTransact's
+  // locks_under_saved_write_key(). Only those locks do: the flag is cleared above, so a transform's
+  // second lock, for the transformed copy, takes the URL and key as they are then, as it does when
+  // the miss did not defer.
+  if (saved_key_lock) {
+    ink_release_assert(t_state.uncacheable_memo_write_url.valid() && t_state.uncacheable_memo_write_hash);
+    SMDbg(dbg_ctl_http_cache_write, "the saved write URL replaces %s", s_url->string_get(&t_state.arena));
+    s_url = &t_state.uncacheable_memo_write_url;
+  }
 
   ink_assert(s_url != nullptr && s_url->valid());
   SMDbg(dbg_ctl_http_cache_write, "writing to cache with URL %s", s_url->string_get(&t_state.arena));
 
   HttpCacheKey key;
   generate_cache_key(&key, s_url);
+  // The hash also depends on the transaction's ignore_query and generation settings, which a
+  // plugin may have changed since the URL was saved, so the lock uses the hash saved with it.
+  if (saved_key_lock) {
+    key.hash = *t_state.uncacheable_memo_write_hash;
+  }
 
   // A compatibility read returns an object stored under the legacy key. Passing
   // that object to a write using the canonical key turns the write into an
@@ -9167,7 +9205,11 @@ HttpSM::redirect_request(const char *arg_redirect_url, const int arg_redirect_le
     valid_origHost = false;
   }
 
+  HttpTransact::start_uncacheable_memo_leg(&t_state);
   t_state.redirect_info.redirect_in_process = true;
+  // The redirect leg looks up the target and keeps the first leg's write lock or decides afresh.
+  // A deferral left over from the first leg would make it skip that decision.
+  t_state.cache_open_write_deferred = false;
 
   // set the passed in location url and parse it
   URL redirectUrl;
@@ -9430,6 +9472,7 @@ HttpSM::is_redirect_required()
   if (redirect_required == true) {
     HTTPStatus status = t_state.hdr_info.client_response.status_get();
     // check to see if the response from the origin was a 301, 302, or 303
+    // origin_response_may_redirect() in HttpTransact.cc keeps a copy of this list.
     switch (status) {
     case HTTPStatus::MULTIPLE_CHOICES:   // 300
     case HTTPStatus::MOVED_PERMANENTLY:  // 301

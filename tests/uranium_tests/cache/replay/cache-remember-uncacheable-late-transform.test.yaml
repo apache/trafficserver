@@ -1,0 +1,300 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+
+# A transform asked to cache both its transformed and its untransformed copy
+# opens a second write lock, for the transformed copy, once its response
+# headers are ready. A miss that does not defer takes that lock under the URL as
+# it is then, so after a plugin rewrites the request URL once the response
+# arrives, that lock is on the rewritten URL. A deferred miss's saved URL and key
+# are for its own late lock only, so its transform's second lock must be taken
+# the same way. That lock stores nothing: ATS writes the transformed copy only
+# when it does not cache the untransformed one, and then, for an origin
+# response, through the first lock.
+# The Lua script upper-cases the body of a request that carries X-Transform,
+# asks to cache both copies, and rewrites the request path to the one the
+# response names in X-Rewrite. The first three requests show it for a miss that
+# does not defer: only the untransformed copy is stored, under /memo/o, and
+# nothing under /memo/o-rw. Then two no-store answers remember /memo/t, and the
+# sixth request, a deferred miss, must take its transform's lock under
+# /memo/t-rw while its untransformed copy is stored under /memo/t, which the
+# seventh request hits, and nothing under /memo/t-rw, which the eighth request
+# misses. The eighth takes a lock under /memo/t-rw too, so the sixth request's
+# lock check names its state machine.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'After a late write lock, a transform takes its second lock under the URL as it is then'
+  requires: {plugins: [tslua.so]}
+
+  server:
+    name: 'server'
+
+  client:
+    name: 'client'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache|http_cache_write|ts_lua'
+      proxy.config.http.cache.remember_uncacheable: 60
+    copy_to_config_dir: ["remember_uncacheable_late_transform.lua"]
+    remap_config:
+      - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/remember_uncacheable_late_transform.lua"
+
+    # The sixth request defers its write lock. The third and the seventh are the only hits.
+    metric_checks:
+      - metric: proxy.process.http.cache.remember_uncacheable.hits
+        value: 1
+      - metric: proxy.process.http.cache.remember_uncacheable.admits
+        value: 1
+        delay: 0
+      - metric: proxy.process.http.cache_hit_fresh
+        value: 2
+        delay: 0
+    log_validation:
+      traffic_out:
+        contains:
+          - expression: 'read response hook rewrote the request path to /memo/o-rw'
+            description: 'The Lua script rewrote the first request once its response arrived'
+          - expression: 'read response hook rewrote the request path to /memo/t-rw'
+            description: 'The Lua script rewrote the deferred miss once its response arrived'
+          - expression: '\[0\] writing to cache with URL http://127\.0\.0\.1:[0-9]+/memo/o-rw'
+            description: 'The first request, a miss that did not defer, took its transform second lock under the rewritten URL'
+          - expression: 'the saved write URL replaces'
+            description: 'The sixth answer issued its late write lock under the saved URL'
+          - expression: '\[5\] writing to cache with URL http://127\.0\.0\.1:[0-9]+/memo/t-rw'
+            description: 'The sixth request, a deferred miss, took its transform second lock under the rewritten URL'
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /memo/o
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, o1]
+        - [X-Transform, 1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Which, o1]
+        - [X-Rewrite, /memo/o-rw]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: o1, as: equal}]
+      content:
+        verify: {value: XXX, as: equal}
+  - client-request:
+      # The first response is sent before its cache writes finish; let them.
+      delay: 1s
+      method: GET
+      url: /memo/o-rw
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, o2]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, o2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: o2, as: equal}]
+      content:
+        verify: {value: xxx, as: equal}
+  - client-request:
+      method: GET
+      url: /memo/o
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, o3]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, o3]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: o1, as: equal}]
+      content:
+        verify: {value: xxx, as: equal}
+  - client-request:
+      method: GET
+      url: /memo/t
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, t1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, t1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: t1, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/t
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, t2]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, t2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: t2, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/t
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, t3]
+        - [X-Transform, 1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Which, t3]
+        - [X-Rewrite, /memo/t-rw]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: t3, as: equal}]
+      content:
+        verify: {value: XXX, as: equal}
+  - client-request:
+      # The first response is sent before its cache writes finish; let them.
+      delay: 1s
+      method: GET
+      url: /memo/t
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, t4]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, t4]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: t3, as: equal}]
+      content:
+        verify: {value: xxx, as: equal}
+  - client-request:
+      method: GET
+      url: /memo/t-rw
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, t5]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, t5]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: t5, as: equal}]
+      content:
+        verify: {value: xxx, as: equal}
