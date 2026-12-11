@@ -7127,10 +7127,10 @@ HttpTransact::is_request_retryable(State *s)
     return false;
   }
 
-  // Safe methods (RFC 9110, section 9.2.1) can be retried irrespective of bytes sent or connection state. An unsafe
-  // method cannot be retried after its request header is queued, unless the connection failed. QUERY is safe, but its
-  // content is not kept for replay: it cannot be retried after a byte of its request header is written. The same
-  // applies to a different safe method that sent content.
+  // A safe method (RFC 9110, section 9.2.1) that sent no content can be retried irrespective of bytes sent or
+  // connection state. An unsafe method cannot be retried after its request header is queued, unless the connection
+  // failed. QUERY is safe, but its content is not kept for replay: it cannot be retried after a byte of its request
+  // header is written. The same applies to a different safe method that sent content.
   bool const retry_only_before_sending = !HttpTransactHeaders::is_method_safe(s->method) || s->method == HTTP_WKSIDX_QUERY ||
                                          s->state_machine->sent_content_is_consumed();
   bool const request_bytes_sent = s->method == HTTP_WKSIDX_QUERY ? s->state_machine->server_request_hdr_bytes_written > 0 :
