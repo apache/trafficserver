@@ -438,6 +438,143 @@ SCENARIO("loading plugins", "[plugin][core]")
       teardownConfigPathTest();
     }
 
+    WHEN("plugin initialization reads the reference count of the plugin")
+    {
+      fs::path configPath = fs::path("plugin_init_hook.so");
+      fs::path buildPath  = pluginBuildDir / configPath;
+      setupConfigPathTest(configPath, buildPath, tempComponent, effectivePath, runtimePath);
+
+      // Without a reference during TSRemapInit, a thread from TSThreadCreate that returns there
+      // releases the last reference and unloads the plugin.
+      static int references_in_init;
+      references_in_init     = -1;
+      TSReturnCode (*hook)() = [] {
+        references_in_init = pluginThreadContext->refcount();
+        return TS_SUCCESS;
+      };
+      setenv("TS_TEST_REMAP_INIT_HOOK", std::to_string(reinterpret_cast<uintptr_t>(hook)).c_str(), 1);
+      auto             factory = getFactory(tempComponent);
+      RemapPluginInst *plugin  = factory->getRemapPlugin(configPath, 0, nullptr, error, isPluginDynamicReloadEnabled());
+      unsetenv("TS_TEST_REMAP_INIT_HOOK");
+
+      THEN("expect the factory to hold a reference during the initialization")
+      {
+        CHECK(references_in_init == 1);
+        CHECK(nullptr != plugin);
+        CHECK(nullptr != PluginDso::loadedPlugins()->findByEffectivePath(effectivePath, isPluginDynamicReloadEnabled()));
+      }
+
+      teardownConfigPathTest();
+    }
+
+    WHEN("plugin initialization fails with a reference still held")
+    {
+      fs::path configPath = fs::path("plugin_init_hook.so");
+      fs::path buildPath  = pluginBuildDir / configPath;
+      setupConfigPathTest(configPath, buildPath, tempComponent, effectivePath, runtimePath);
+
+      // A thread from TSThreadCreate that is still running holds a reference like this one.
+      static PluginThreadContext *held;
+      held                   = nullptr;
+      TSReturnCode (*hook)() = [] {
+        held = pluginThreadContext;
+        held->acquire();
+        return TS_ERROR;
+      };
+      setenv("TS_TEST_REMAP_INIT_HOOK", std::to_string(reinterpret_cast<uintptr_t>(hook)).c_str(), 1);
+      auto             factory = getFactory(tempComponent);
+      RemapPluginInst *plugin  = factory->getRemapPlugin(configPath, 0, nullptr, error, isPluginDynamicReloadEnabled());
+      unsetenv("TS_TEST_REMAP_INIT_HOOK");
+
+      THEN("expect the plugin to stay until the reference is released")
+      {
+        CHECK(nullptr == plugin);
+        CHECK(nullptr == PluginDso::loadedPlugins()->findByEffectivePath(effectivePath, isPluginDynamicReloadEnabled()));
+        CHECK(held->refcount() == 1);
+      }
+
+      held->release();
+      teardownConfigPathTest();
+    }
+
+    WHEN("a loaded plugin is looked up again")
+    {
+      fs::path configPath = pluginName;
+      setupConfigPathTest(configPath, buildPath, tempComponent, effectivePath, runtimePath);
+      auto             factory = getFactory(tempComponent);
+      RemapPluginInst *first   = factory->getRemapPlugin(configPath, 0, nullptr, error, isPluginDynamicReloadEnabled());
+      REQUIRE(nullptr != first);
+      PluginDso &dso = first->_plugin;
+
+      THEN("expect a second instance to add one reference")
+      {
+        RemapPluginInst *second = factory->getRemapPlugin(configPath, 0, nullptr, error, isPluginDynamicReloadEnabled());
+        REQUIRE(nullptr != second);
+        CHECK(&second->_plugin == &dso);
+        CHECK(dso.refcount() == 2);
+      }
+
+      THEN("expect a plugin on its last release to not be found")
+      {
+        // The state between the decrement in PluginDso::release() and the removal from the list.
+        dso.refcount_dec();
+        CHECK(nullptr == PluginDso::loadedPlugins()->acquireByEffectivePath(effectivePath, isPluginDynamicReloadEnabled()));
+        CHECK(dso.refcount() == 0);
+        dso.refcount_inc();
+      }
+
+      teardownConfigPathTest();
+    }
+
+    WHEN("a reload notifies a loaded plugin")
+    {
+      fs::path configPath = fs::path("plugin_init_hook.so");
+      fs::path buildPath  = pluginBuildDir / configPath;
+      setupConfigPathTest(configPath, buildPath, tempComponent, effectivePath, runtimePath);
+      auto             factory = getFactory(tempComponent);
+      RemapPluginInst *plugin  = factory->getRemapPlugin(configPath, 0, nullptr, error, isPluginDynamicReloadEnabled());
+      REQUIRE(nullptr != plugin);
+      PluginDso &dso = plugin->_plugin;
+
+      static int notifications;
+      static int references_in_notification;
+      notifications              = 0;
+      references_in_notification = -1;
+      void (*hook)()             = [] {
+        ++notifications;
+        references_in_notification = pluginThreadContext->refcount();
+      };
+      setenv("TS_TEST_REMAP_RELOAD_HOOK", std::to_string(reinterpret_cast<uintptr_t>(hook)).c_str(), 1);
+
+      THEN("expect a reference to the plugin during each notification")
+      {
+        factory->indicatePreReload();
+        CHECK(notifications == 1);
+        CHECK(references_in_notification == 2);
+        CHECK(dso.refcount() == 1);
+
+        references_in_notification = -1;
+        factory->indicatePostReload(true);
+        CHECK(notifications == 2);
+        CHECK(references_in_notification == 2);
+        CHECK(dso.refcount() == 1);
+      }
+
+      THEN("expect no notification to a plugin on its last release")
+      {
+        // The state between the decrement in PluginDso::release() and the removal from the list.
+        dso.refcount_dec();
+        factory->indicatePreReload();
+        factory->indicatePostReload(true);
+        CHECK(notifications == 0);
+        CHECK(dso.refcount() == 0);
+        dso.refcount_inc();
+      }
+
+      unsetenv("TS_TEST_REMAP_RELOAD_HOOK");
+      teardownConfigPathTest();
+    }
+
     WHEN("instance initialization fails")
     {
       fs::path configPath = fs::path("plugin_instinit_fail.so");

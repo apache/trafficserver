@@ -174,7 +174,7 @@ PluginFactory::getRemapPlugin(const fs::path &configPath, int argc, char **argv,
   }
 
   /* Only one plugin with this effective path can be loaded by a plugin factory */
-  RemapPluginInfo *plugin = dynamic_cast<RemapPluginInfo *>(findByEffectivePath(effectivePath, dynamicReloadEnabled));
+  RemapPluginInfo *plugin = dynamic_cast<RemapPluginInfo *>(acquireByEffectivePath(effectivePath, dynamicReloadEnabled));
   RemapPluginInst *inst   = nullptr;
 
   if (nullptr == plugin) {
@@ -219,6 +219,10 @@ PluginFactory::getRemapPlugin(const fs::path &configPath, int argc, char **argv,
     if (nullptr != plugin) {
       bool loaded      = false;
       bool initialized = false;
+
+      // TSRemapInit can take and release a reference, for example with a thread that returns. This
+      // reference keeps the plugin until the first instance has its own reference.
+      plugin->acquire();
       {
         // TSRemapInit is plugin-global: hide the loading rule from the strategy APIs.
         UrlMappingInstanceScope const no_rule{nullptr};
@@ -235,11 +239,12 @@ PluginFactory::getRemapPlugin(const fs::path &configPath, int argc, char **argv,
             /* Plugin loading and instance init went fine. */
             _instList.append(inst);
           }
+          plugin->release();
         } else {
-          /* Plugin DSO load succeeded but instance init failed. */
-          PluginDbg(_dbg_ctl(), "plugin '%s' instance init failed", configPath.c_str());
-          plugin->unload(error);
-          delete plugin;
+          /* Plugin DSO load succeeded but plugin init failed. A thread that TSRemapInit started can
+             still hold a reference, so the last release unloads the plugin. */
+          PluginDbg(_dbg_ctl(), "plugin '%s' init failed", configPath.c_str());
+          plugin->release();
         }
 
       } else {
@@ -254,6 +259,7 @@ PluginFactory::getRemapPlugin(const fs::path &configPath, int argc, char **argv,
     if (nullptr != inst) {
       _instList.append(inst);
     }
+    plugin->release();
   }
 
   return inst;
@@ -318,12 +324,12 @@ PluginFactory::cleanup()
  *
  * @param path effective (canonical) path
  * @param[in] dynamicReloadEnabled Whether to find a dynamically reloadable copy of the plugin.
- * @return plugin found or nullptr if not found
+ * @return plugin found, with a reference that the caller must release, or nullptr if not found
  */
 PluginDso *
-PluginFactory::findByEffectivePath(const fs::path &path, bool dynamicReloadEnabled)
+PluginFactory::acquireByEffectivePath(const fs::path &path, bool dynamicReloadEnabled)
 {
-  return PluginDso::loadedPlugins()->findByEffectivePath(path, dynamicReloadEnabled);
+  return PluginDso::loadedPlugins()->acquireByEffectivePath(path, dynamicReloadEnabled);
 }
 
 /**
