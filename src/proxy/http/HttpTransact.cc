@@ -6791,11 +6791,26 @@ HttpTransact::is_response_cacheable(State *s, HTTPHdr *request, HTTPHdr *respons
   // make a response cacheable. A plugin that adds @WWW-Auth checks the
   // credentials of each request.
   if (s->txn_conf->cache_ignore_auth == 0 && request->presence(MIME_PRESENCE_AUTHORIZATION)) {
+    // A 304 can omit fields of the stored response (RFC 9111 Section 4.3.4),
+    // so the rule applies to the stored response with the 304 merged into it.
+    HTTPHdr  merged;
+    HTTPHdr *stored = response;
+    if (response->status_get() == HTTPStatus::NOT_MODIFIED && s->cache_info.object_read != nullptr) {
+      merged.create(HTTPType::RESPONSE);
+      merged.copy(s->cache_info.object_read->response_get());
+      merge_response_header_with_cached_header(&merged, response);
+      merged.m_mime->recompute_cooked_stuff(nullptr, s->txn_conf->targeted_cache_control_headers.get_headers(),
+                                            s->txn_conf->targeted_cache_control_headers.get_count());
+      stored = &merged;
+    }
     bool const ttl_override     = s->cache_control.ttl_in_cache > 0;
-    bool const directive_allows = response->is_cache_control_set(HTTP_VALUE_PUBLIC.c_str()) ||
-                                  response->is_cache_control_set(HTTP_VALUE_S_MAXAGE.c_str()) ||
-                                  response->is_cache_control_set(HTTP_VALUE_MUST_REVALIDATE.c_str());
-    bool const plugin_checks_auth = response->field_find("@WWW-Auth"sv) != nullptr;
+    bool const directive_allows = stored->is_cache_control_set(HTTP_VALUE_PUBLIC.c_str()) ||
+                                  stored->is_cache_control_set(HTTP_VALUE_S_MAXAGE.c_str()) ||
+                                  stored->is_cache_control_set(HTTP_VALUE_MUST_REVALIDATE.c_str());
+    bool const plugin_checks_auth = stored->field_find("@WWW-Auth"sv) != nullptr;
+    if (merged.valid()) {
+      merged.destroy();
+    }
     if (!ttl_override && !directive_allows && !plugin_checks_auth) {
       TxnDbg(dbg_ctl_http_trans, "request has Authorization and the response does not allow storing, response is not cacheable");
       return false;

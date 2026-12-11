@@ -292,3 +292,76 @@ sessions:
 
         proxy-response:
           status: 404
+
+
+  # A 304 without Cache-Control keeps a stored response that public allowed.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /auth/revalidate
+          headers:
+            fields:
+              - [uuid, revalidate-fill]
+              - [Host, example.com]
+              - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "public, max-age=2"]
+              - [ETag, '"stored"']
+
+        proxy-response:
+          status: 200
+
+      # The stored response is stale, so ATS revalidates it.
+      - client-request:
+          delay: 3s
+          method: "GET"
+          version: "1.1"
+          url: /auth/revalidate
+          headers:
+            fields:
+              - [uuid, revalidate-304]
+              - [Host, example.com]
+              - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+        proxy-request:
+          headers:
+            fields:
+              - [If-None-Match, {value: '"stored"', as: equal}]
+
+        server-response:
+          status: 304
+          reason: "Not Modified"
+          headers:
+            fields:
+              - [ETag, '"stored"']
+
+        proxy-response:
+          status: 200
+
+      # The 304 made the stored response fresh, so ATS serves it and the
+      # request does not go to the origin.
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /auth/revalidate
+          headers:
+            fields:
+              - [uuid, revalidate-hit]
+              - [Host, example.com]
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
