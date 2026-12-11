@@ -119,11 +119,17 @@ QUICStreamVCAdapter::_peek(iovec *iov, int max_iov, size_t len, size_t &bytes)
     return 0;
   }
 
-  // The buffers point into the reader's own blocks, which hold the data until it is consumed. Only the blocks needed
-  // for @a len are visited, so the cost does not grow with how much is buffered.
-  int     count  = 0;
-  int64_t offset = reader->start_offset;
-  for (IOBufferBlock *b = reader->get_current_block(); b != nullptr && bytes < len && count < max_iov; b = b->next.get()) {
+  // A bounded reader may hold more than it lets be read; _consume() takes no more than the limit, so no more is offered.
+  if (reader->size_limit != INT64_MAX && static_cast<uint64_t>(reader->size_limit) < len) {
+    len = static_cast<size_t>(reader->size_limit);
+  }
+
+  // The buffers point into the reader's own blocks. Only the blocks needed for @a len are visited, so the cost does not
+  // grow with how much is buffered.
+  IOBufferBlock *const head   = reader->get_current_block();
+  int                  count  = 0;
+  int64_t              offset = reader->start_offset;
+  for (IOBufferBlock *b = head; b != nullptr && bytes < len && count < max_iov; b = b->next.get()) {
     int64_t const avail = b->read_avail() - offset;
     if (avail > 0) {
       size_t const take  = std::min(len - bytes, static_cast<size_t>(avail));
@@ -131,6 +137,9 @@ QUICStreamVCAdapter::_peek(iovec *iov, int max_iov, size_t len, size_t &bytes)
       bytes             += take;
     }
     offset = 0;
+  }
+  if (count > 0) {
+    this->_peek_blocks = head;
   }
   return count;
 }
@@ -188,7 +197,10 @@ QUICStreamVCAdapter::unread_len()
   if (this->_write_vio.op == VIO::WRITE) {
     SCOPED_MUTEX_LOCK(lock, this->_write_vio.mutex, this_ethread());
     IOBufferReader *reader = this->_write_vio.get_reader();
-    return reader == nullptr ? 0 : reader->block_read_avail();
+    if (reader == nullptr) {
+      return 0;
+    }
+    return std::max<int64_t>(std::min(reader->block_read_avail(), reader->size_limit), 0);
   } else {
     return 0;
   }

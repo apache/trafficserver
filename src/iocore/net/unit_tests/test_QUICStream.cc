@@ -670,6 +670,19 @@ TEST_CASE("QUICStreamIO::writev_stream reports the bytes taken before a write fa
   CHECK_FALSE(stream.has_data_to_send());
 }
 
+TEST_CASE("QUICStreamIO::writev_stream sends only the FIN when it has no buffers")
+{
+  CapturingStreamIO       io;
+  QUICStreamIO::ErrorCode error_code = 0;
+
+  CHECK(io.writev_stream(0, nullptr, 0, false, error_code) == 0);
+  CHECK(io.write_calls == 0);
+
+  CHECK(io.writev_stream(0, nullptr, 0, true, error_code) == 0);
+  CHECK(io.write_calls == 1);
+  CHECK(io.fins_accepted == 1);
+}
+
 TEST_CASE("QUICStream::send_data goes on in the same event after a write that used all its buffers")
 {
   QUICStream         stream(nullptr, 0);
@@ -725,6 +738,97 @@ TEST_CASE("QUICStreamVCAdapter sends the buffered response from the reader's pos
   CHECK_FALSE(s.stream.has_data_to_send());
 }
 
+TEST_CASE("QUICStreamVCAdapter sends no more than a bounded reader lets it read")
+{
+  VCAdapterStream         s;
+  CapturingGatherStreamIO io;
+  std::string const       body = make_body(3000);
+
+  // The reader may read 1,000 of the 3,000 buffered bytes. They span fewer blocks than one write carries, so a write
+  // that ignored the limit would offer more.
+  s.buffer->write(body.data(), body.size());
+  s.reader->size_limit = 1000;
+  VIO *vio             = s.adapter.do_io_write(nullptr, 1000, s.reader);
+
+  CHECK(s.stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 1000);
+  CHECK(io.data == body.substr(0, 1000));
+  CHECK(io.fins_accepted == 1);
+  CHECK(vio->ndone == 1000);
+  CHECK_FALSE(s.stream.has_data_to_send());
+}
+
+TEST_CASE("QUICStreamVCAdapter holds the block a write points into until the write is consumed")
+{
+  VCAdapterStream s;
+
+  s.buffer->write("0123456789", 10);
+  s.adapter.do_io_write(nullptr, 10, s.reader);
+  IOBufferBlock *block = s.reader->get_current_block();
+  int const      refs  = block->refcount();
+
+  iovec  iov[1];
+  size_t bytes = 0;
+  REQUIRE(s.adapter.peek(iov, 1, 10, bytes) == 1);
+  CHECK(bytes == 10);
+  CHECK(block->refcount() == refs + 1);
+
+  s.adapter.consume(0);
+  CHECK(block->refcount() == refs);
+}
+
+TEST_CASE("QUICStreamVCAdapter keeps the block a write points into after the application frees its buffer")
+{
+  VCAdapterStream s;
+
+  s.buffer->write("0123456789", 10);
+  s.adapter.do_io_write(nullptr, 10, s.reader);
+  Ptr<IOBufferBlock> const probe(s.reader->get_current_block());
+  iovec                    iov[1];
+  size_t                   bytes = 0;
+  REQUIRE(s.adapter.peek(iov, 1, 10, bytes) == 1);
+
+  // The application closes its side and frees its buffer before the backend has used the write.
+  s.adapter.do_io_close();
+  free_MIOBuffer(s.buffer);
+  s.buffer = new_MIOBuffer(BUFFER_SIZE_INDEX_128);
+  s.reader = s.buffer->alloc_reader();
+
+  // Only the probe and the adapter still hold the block, so the adapter's hold is what keeps it for the backend.
+  CHECK(probe->refcount() == 2);
+}
+
+TEST_CASE("QUICStreamVCAdapter lets go of the held block when the next peek offers nothing")
+{
+  VCAdapterStream s;
+
+  s.buffer->write("0123456789", 10);
+  s.adapter.do_io_write(nullptr, 10, s.reader);
+  IOBufferBlock *block = s.reader->get_current_block();
+  int const      refs  = block->refcount();
+  iovec          iov[1];
+  size_t         bytes = 0;
+
+  REQUIRE(s.adapter.peek(iov, 1, 10, bytes) == 1);
+  REQUIRE(block->refcount() == refs + 1);
+
+  s.reader->size_limit = 0;
+  CHECK(s.adapter.peek(iov, 1, 10, bytes) == 0);
+  CHECK(block->refcount() == refs);
+}
+
+TEST_CASE("QUICStreamVCAdapter sends the FIN of a stream with no data left through writev_stream")
+{
+  VCAdapterStream         s;
+  CapturingGatherStreamIO io;
+
+  s.adapter.do_io_write(nullptr, 0, s.reader);
+
+  CHECK(s.stream.send_data(io, QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) == 0);
+  CHECK(io.writev_calls == 1);
+  CHECK(io.fins_accepted == 1);
+  CHECK_FALSE(s.stream.has_data_to_send());
+}
+
 TEST_CASE("QUICStream::send_data writes on while the backend regains room during the event")
 {
   constexpr size_t   room   = 10 * 1024;
@@ -773,6 +877,15 @@ TEST_CASE("QUICStreamVCAdapter::reenable asks for a send while data or the FIN i
     VIO *vio = s.adapter.do_io_write(nullptr, 0, s.reader);
     s.adapter.reenable(vio);
     CHECK(s.info.updates == 1);
+  }
+
+  SECTION("not data past a bounded reader's limit")
+  {
+    s.buffer->write("0123456789", 10);
+    s.reader->size_limit = 0;
+    VIO *vio             = s.adapter.do_io_write(nullptr, INT64_MAX, s.reader);
+    s.adapter.reenable(vio);
+    CHECK(s.info.updates == 0);
   }
 }
 

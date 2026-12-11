@@ -34,6 +34,7 @@ QUICStreamAdapter::read(size_t len)
 int
 QUICStreamAdapter::peek(iovec *iov, int max_iov, size_t len, size_t &bytes)
 {
+  this->_peek_blocks = nullptr;
   return this->_peek(iov, max_iov, len, bytes);
 }
 

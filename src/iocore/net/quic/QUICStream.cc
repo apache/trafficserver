@@ -154,6 +154,11 @@ QUICStream::receive_data(QUICStreamIO &stream_io)
 int64_t
 QUICStreamIO::writev_stream(QUICStreamId stream_id, iovec const *iov, int iovcnt, bool fin, ErrorCode &error_code)
 {
+  if (iovcnt == 0) {
+    static constexpr uint8_t empty_data = 0;
+    return fin ? this->write_stream(stream_id, &empty_data, 0, true, error_code) : 0;
+  }
+
   int64_t total = 0;
   for (int i = 0; i < iovcnt; ++i) {
     bool const    last = i == iovcnt - 1;
@@ -241,13 +246,7 @@ QUICStream::send_data(QUICStreamIO &stream_io, size_t max_bytes_this_event)
     if (!this->prepare_send(stream_io, max_bytes_this_event - written_this_event, plan)) {
       break;
     }
-    int64_t written = 0;
-    if (plan.iovcnt == 0) {
-      static constexpr uint8_t empty_data = 0;
-      written                             = stream_io.write_stream(this->_id, &empty_data, 0, true, error_code);
-    } else {
-      written = stream_io.writev_stream(this->_id, plan.iov, plan.iovcnt, plan.fin, error_code);
-    }
+    int64_t const written = stream_io.writev_stream(this->_id, plan.iov, plan.iovcnt, plan.fin, error_code);
     if (written > 0) {
       written_this_event += static_cast<size_t>(written);
     }

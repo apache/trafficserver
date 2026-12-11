@@ -51,8 +51,9 @@ public:
   virtual int64_t write_stream(QUICStreamId stream_id, uint8_t const *buf, size_t len, bool fin, ErrorCode &error_code) = 0;
 
   /// Writes the @a iovcnt buffers in @a iov to the stream in order, with @a fin after the last byte if all of them are
-  /// taken. Returns the bytes taken, which may be fewer than offered, or a negative value on error. The default hands the buffers
-  /// to write_stream() one at a time; a backend whose stream writes are system calls overrides it to make one call.
+  /// taken; with no buffers, it sends only the FIN. Returns the bytes taken, which may be fewer than offered, or a
+  /// negative value on error. The default hands the buffers to write_stream() one at a time; a backend whose stream
+  /// writes are system calls overrides it to make one call.
   virtual int64_t writev_stream(QUICStreamId stream_id, iovec const *iov, int iovcnt, bool fin, ErrorCode &error_code);
 };
 
@@ -104,9 +105,9 @@ public:
 
   /// Prepares the stream's next write of at most @a max_bytes into @a plan, without making it, so that a backend can
   /// make several streams' writes at once. Returns false if there is nothing the stream can write now. The buffers in
-  /// @a plan point into the application's write buffer, so they stay valid only until complete_send(), and nothing that
-  /// can run the application, which may close the stream and free that buffer, may happen in between. complete_send()
-  /// must come before the stream prepares again.
+  /// @a plan point into the application's write buffer, which the stream's adapter keeps at least until complete_send(). The
+  /// stream itself must stay alive until then, so nothing that can close it may happen in between. complete_send() must
+  /// come before the stream prepares again.
   bool prepare_send(QUICStreamIO &stream_io, size_t max_bytes, SendPlan &plan);
   /// Records the outcome of the write in @a plan: the backend took @a written bytes, or failed if it is negative.
   /// Returns true if the stream has more to write and the backend took all it was offered, so the stream may write more
