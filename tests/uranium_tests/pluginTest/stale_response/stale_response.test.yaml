@@ -36,6 +36,10 @@ urtest:
       proxy.config.log.rolling_enabled: 0
       proxy.config.log.max_secs_per_buffer: 1
   variants:
+    - name: "global-no-args"
+      ats:
+        plugin_config: ["stale_response.so"]
+        remap_config: ["map / http://127.0.0.1:{SERVER_HTTP_PORT}/"]
     - name: "global-no-defaults"
       ats:
         plugin_config: ["stale_response.so --log-all --log-filename stale_responses"]
@@ -74,6 +78,19 @@ urtest:
           traffic_out:
             contains:
               - {expression: "response exceeded memory limit; sending stale data", description: "The plugin must use stale data after exceeding its memory limit"}
+    - name: "remap-no-args"
+      ats:
+        remap_config: ["map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=stale_response.so"]
+    # remap.yaml gives a remap plugin an argument vector with no null pointer at the end.
+    - name: "remap-yaml-no-args"
+      ats:
+        remap_yaml_lines:
+          - "remap:"
+          - "  - type: map"
+          - "    from: {url: '/'}"
+          - "    to: {url: 'http://127.0.0.1:{SERVER_HTTP_PORT}/'}"
+          - "    plugins:"
+          - "      - name: stale_response.so"
     - name: "remap-no-defaults"
       ats:
         remap_config: ["map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=stale_response.so @pparam=--log-all @pparam=--log-filename @pparam=stale_responses"]
