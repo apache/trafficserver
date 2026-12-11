@@ -246,7 +246,7 @@ public:
       Dbg(dbg_ctl, "version = %s; keyid = %s", versionString(), _keyid);
       TSWarning("[%s] missing mandatory configs for version: %s %s", PLUGIN_NAME, versionString(), _conf_fname);
       return false;
-    } else if ((versions::awsv2 == _version || versions::awsv4 == _version) &&
+    } else if ((versions::awsv2 == _version || versions::awsv4 == _version || versions::awsv4a == _version) &&
                (!_secret || !(_secret_len > 0) || !_keyid || !(_keyid_len > 0))) {
       Dbg(dbg_ctl, "version = %s; keyid = %s; secret = %s", versionString(), _keyid, _secret);
       TSWarning("[%s] missing mandatory configs for version: %s %s", PLUGIN_NAME, versionString(), _conf_fname);
@@ -264,11 +264,26 @@ public:
       if (_region_map_modified && !_region_map.empty()) {
         Dbg(dbg_ctl, "region map is not used with AWS auth v2, parameter ignored");
       }
+      if (_v4a_region_set_modified) {
+        Dbg(dbg_ctl, "v4a-region-set is not used with AWS auth v2, parameter ignored");
+      }
       if (nullptr != _token || _token_len > 0) {
         Dbg(dbg_ctl, "session token support with AWS auth v2 is not implemented, parameter ignored");
       }
+    } else if (versions::awsv4 == _version) {
+      if (_v4a_region_set_modified) {
+        Dbg(dbg_ctl, "v4a-region-set is not used with AWS auth v4, parameter ignored");
+      }
+    } else if (versions::awsv4a == _version) {
+      if (_v4a_region_set.empty()) {
+        TSWarning("[%s] empty v4a-region-set for version: %s %s", PLUGIN_NAME, versionString(), _conf_fname);
+        return false;
+      }
+      if (_region_map_modified && !_region_map.empty()) {
+        Dbg(dbg_ctl, "region map is not used with AWS auth v4a, parameter ignored");
+      }
     } else {
-      /* awsv4 == _version || gcpv1 == _version */
+      /* gcpv1 == _version */
       // NOTE: virtual host not used with AWS auth v4, parameter ignored
     }
     return true;
@@ -322,11 +337,20 @@ public:
       _region_map_modified = true;
     }
 
+    if (src->_v4a_region_set_modified) {
+      _v4a_region_set          = src->_v4a_region_set;
+      _v4a_region_set_modified = true;
+    }
+
     _expiration = src->_expiration;
 
     if (src->_conf_fname) {
       TSfree(_conf_fname);
       _conf_fname = TSstrdup(src->_conf_fname);
+    }
+
+    if (versions::awsv4a == _version) {
+      refresh_v4a_key();
     }
   }
 
@@ -389,6 +413,9 @@ public:
     case versions::awsv4:
       return "awsv4";
       break;
+    case versions::awsv4a:
+      return "awsv4a";
+      break;
     case versions::gcpv1:
       return "gcpv1";
       break;
@@ -414,6 +441,18 @@ public:
   v4RegionMap()
   {
     return _region_map;
+  }
+
+  const String &
+  v4aRegionSet() const
+  {
+    return _v4a_region_set;
+  }
+
+  EvpPkeyPtr
+  v4aKey() const
+  {
+    return _v4a_key;
   }
 
   long
@@ -483,6 +522,8 @@ public:
       _version = versions::awsv2;
     } else if (strcmp("awsv4", s) == 0 || strcmp("4", s) == 0) {
       _version = versions::awsv4;
+    } else if (strcmp("awsv4a", s) == 0) {
+      _version = versions::awsv4a;
     } else if (strcmp("gcpv1", s) == 0) {
       _version = versions::gcpv1;
     } else {
@@ -515,6 +556,24 @@ public:
   {
     loadRegionMap(_region_map, s);
     _region_map_modified = true;
+  }
+
+  void
+  set_v4a_region_set(const char *s)
+  {
+    _v4a_region_set          = s;
+    _v4a_region_set_modified = true;
+  }
+
+  bool
+  refresh_v4a_key()
+  {
+    if (_keyid && _keyid_len > 0 && _secret && _secret_len > 0) {
+      _v4a_key = deriveSigV4AKey(_keyid, _keyid_len, _secret, _secret_len);
+    } else {
+      _v4a_key.reset();
+    }
+    return _v4a_key != nullptr;
   }
 
   void
@@ -581,32 +640,35 @@ public:
   }
 
   ts::shared_mutex reload_mutex;
-  enum versions { awsv2 = 0, awsv4 = 1, gcpv1 = 2 };
+  enum versions { awsv2 = 0, awsv4 = 1, gcpv1 = 2, awsv4a = 3 };
 
 private:
-  char     *_secret             = nullptr;
-  size_t    _secret_len         = 0;
-  char     *_keyid              = nullptr;
-  size_t    _keyid_len          = 0;
-  char     *_token              = nullptr;
-  size_t    _token_len          = 0;
-  bool      _virt_host          = false;
-  versions  _version            = versions::awsv2;
-  bool      _version_modified   = false;
-  bool      _virt_host_modified = false;
-  TSCont    _cont               = nullptr;
-  TSCont    _conf_rld           = nullptr;
-  TSAction  _conf_rld_act       = nullptr;
-  StringSet _v4includeHeaders;
-  bool      _v4includeHeaders_modified = false;
-  StringSet _v4excludeHeaders;
-  bool      _v4excludeHeaders_modified = false;
-  StringMap _region_map;
-  bool      _region_map_modified = false;
-  long      _expiration          = 0;
-  char     *_conf_fname          = nullptr;
-  int       _conf_reload_count   = 0;
-  int       _invalid_file_count  = 0;
+  char      *_secret             = nullptr;
+  size_t     _secret_len         = 0;
+  char      *_keyid              = nullptr;
+  size_t     _keyid_len          = 0;
+  char      *_token              = nullptr;
+  size_t     _token_len          = 0;
+  bool       _virt_host          = false;
+  versions   _version            = versions::awsv2;
+  bool       _version_modified   = false;
+  bool       _virt_host_modified = false;
+  TSCont     _cont               = nullptr;
+  TSCont     _conf_rld           = nullptr;
+  TSAction   _conf_rld_act       = nullptr;
+  StringSet  _v4includeHeaders;
+  bool       _v4includeHeaders_modified = false;
+  StringSet  _v4excludeHeaders;
+  bool       _v4excludeHeaders_modified = false;
+  StringMap  _region_map;
+  bool       _region_map_modified     = false;
+  String     _v4a_region_set          = "*";
+  bool       _v4a_region_set_modified = false;
+  EvpPkeyPtr _v4a_key;
+  long       _expiration         = 0;
+  char      *_conf_fname         = nullptr;
+  int        _conf_reload_count  = 0;
+  int        _invalid_file_count = 0;
 };
 
 ConfigCache::~ConfigCache()
@@ -662,6 +724,8 @@ S3Config::parse_config(const std::string &config_fname)
         set_exclude_headers(val_str.c_str());
       } else if (key_str == "v4-region-map") {
         set_region_map(val_str.c_str());
+      } else if (key_str == "v4a-region-set") {
+        set_v4a_region_set(val_str.c_str());
       } else if (key_str == "expiration") {
         set_expiration(val_str.c_str());
       } else {
@@ -798,6 +862,7 @@ public:
 
   TSHttpStatus authorizeAwsV2(S3Config *s3);
   TSHttpStatus authorizeAwsV4(S3Config *s3);
+  TSHttpStatus authorizeAwsV4A(S3Config *s3);
   TSHttpStatus authorizeGcp(S3Config *s3);
   TSHttpStatus authorize(S3Config *s3);
   bool         set_header(const char *header, int header_len, const char *val, int val_len);
@@ -938,6 +1003,9 @@ S3Request::authorize(S3Config *s3)
   case S3Config::versions::awsv4:
     status = authorizeAwsV4(s3);
     break;
+  case S3Config::versions::awsv4a:
+    status = authorizeAwsV4A(s3);
+    break;
   case S3Config::versions::gcpv1:
     status = authorizeGcp(s3);
     break;
@@ -966,6 +1034,52 @@ S3Request::authorizeAwsV4(S3Config *s3)
   size_t      dateTimeLen = 0;
   const char *dateTime    = util.getDateTime(&dateTimeLen);
   if (!set_header(X_AMX_DATE.c_str(), X_AMX_DATE.length(), dateTime, dateTimeLen)) {
+    return TS_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+  }
+
+  /* set X-Amz-Security-Token if we have a token */
+  if (nullptr != s3->token() && '\0' != *(s3->token()) &&
+      !set_header(X_AMZ_SECURITY_TOKEN.data(), X_AMZ_SECURITY_TOKEN.size(), s3->token(), s3->token_len())) {
+    return TS_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+  }
+
+  String auth = util.getAuthorizationHeader();
+  if (auth.empty()) {
+    return TS_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+  }
+
+  if (!set_header(TS_MIME_FIELD_AUTHORIZATION, TS_MIME_LEN_AUTHORIZATION, auth.c_str(), auth.length())) {
+    return TS_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+  }
+
+  return TS_HTTP_STATUS_OK;
+}
+
+TSHttpStatus
+S3Request::authorizeAwsV4A(S3Config *s3)
+{
+  stripUnauthorizedAmzHeaders(s3->v4includeHeaders());
+
+  TsApi  api(_bufp, _hdr_loc, _url_loc);
+  time_t now = time(nullptr);
+
+  AwsAuthV4A util(api, &now, /* signPayload */ false, s3->keyid(), s3->keyid_len(), s3->v4aKey(), "s3", 2, s3->v4includeHeaders(),
+                  s3->v4excludeHeaders());
+  String     payloadHash = util.getPayloadHash();
+  if (!set_header(X_AMZ_CONTENT_SHA256.c_str(), X_AMZ_CONTENT_SHA256.length(), payloadHash.c_str(), payloadHash.length())) {
+    return TS_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+  }
+
+  /* set x-amz-date header */
+  size_t      dateTimeLen = 0;
+  const char *dateTime    = util.getDateTime(&dateTimeLen);
+  if (!set_header(X_AMX_DATE.c_str(), X_AMX_DATE.length(), dateTime, dateTimeLen)) {
+    return TS_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+  }
+
+  /* set x-amz-region-set header before signing so it is included in CanonicalHeaders and SignedHeaders */
+  const String &regionSet = s3->v4aRegionSet();
+  if (!set_header(X_AMZ_REGION_SET.c_str(), X_AMZ_REGION_SET.length(), regionSet.c_str(), regionSet.length())) {
     return TS_HTTP_STATUS_INTERNAL_SERVER_ERROR;
   }
 
@@ -1279,6 +1393,7 @@ TSRemapNewInstance(int argc, char *argv[], void **ih, char * /* errbuf ATS_UNUSE
     {const_cast<char *>("v4-include-headers"), required_argument, nullptr, 'i' },
     {const_cast<char *>("v4-exclude-headers"), required_argument, nullptr, 'e' },
     {const_cast<char *>("v4-region-map"),      required_argument, nullptr, 'm' },
+    {const_cast<char *>("v4a-region-set"),     required_argument, nullptr, 'r' },
     {const_cast<char *>("session_token"),      required_argument, nullptr, 't' },
     {nullptr,                                  no_argument,       nullptr, '\0'},
   };
@@ -1327,6 +1442,9 @@ TSRemapNewInstance(int argc, char *argv[], void **ih, char * /* errbuf ATS_UNUSE
     case 'm':
       s3->set_region_map(optarg);
       break;
+    case 'r':
+      s3->set_v4a_region_set(optarg);
+      break;
     }
 
     if (opt == -1) {
@@ -1343,6 +1461,12 @@ TSRemapNewInstance(int argc, char *argv[], void **ih, char * /* errbuf ATS_UNUSE
   // Make sure the configuration is valid
   if (!s3->valid()) {
     TSError("[%s] invalid configuration %s. Check mandatory fields.", PLUGIN_NAME, config_fname.c_str());
+    *ih = nullptr;
+    return TS_ERROR;
+  }
+
+  if (S3Config::versions::awsv4a == s3->version() && !s3->v4aKey() && !s3->refresh_v4a_key()) {
+    TSError("[%s] failed to derive AWS SigV4A signing key for %s", PLUGIN_NAME, config_fname.c_str());
     *ih = nullptr;
     return TS_ERROR;
   }

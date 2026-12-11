@@ -1326,3 +1326,125 @@ TEST_CASE("S3AuthV4UtilParams: include missing content type", "[AWS][auth][utili
 
   ValidateBenchCanonicalRequest(api, /*signePayload */ false, &now, bench, include, exclude);
 }
+
+namespace
+{
+
+std::vector<uint8_t>
+hexDecode(const String &hex)
+{
+  std::vector<uint8_t> out;
+  if (hex.size() % 2 != 0) {
+    return out;
+  }
+  out.reserve(hex.size() / 2);
+  for (size_t i = 0; i < hex.size(); i += 2) {
+    char byteStr[3] = {hex[i], hex[i + 1], '\0'};
+    out.push_back(static_cast<uint8_t>(std::strtoul(byteStr, nullptr, 16)));
+  }
+  return out;
+}
+
+bool
+verifyEcdsaSha256(EVP_PKEY *pkey, const String &msg, const String &hexDerSig)
+{
+  std::vector<uint8_t> sig = hexDecode(hexDerSig);
+  if (sig.empty()) {
+    return false;
+  }
+
+  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> mdCtx(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+  return mdCtx && 1 == EVP_DigestVerifyInit(mdCtx.get(), nullptr, EVP_sha256(), nullptr, pkey) &&
+         1 == EVP_DigestVerifyUpdate(mdCtx.get(), msg.data(), msg.size()) &&
+         1 == EVP_DigestVerifyFinal(mdCtx.get(), sig.data(), sig.size());
+}
+
+} // namespace
+
+/* Official test vector from awslabs/aws-c-auth tests/key_derivation_tests.c */
+TEST_CASE("SigV4A: key derivation matches aws-c-auth test vector", "[AWS][auth][sigv4a]")
+{
+  const char *ak = "AKISORANDOMAASORANDOM";
+  const char *sk = "q+jcrXGc+0zWN6uzclKVhvMmUsIfRPa4rlRandom";
+
+  uint8_t privBytes[32] = {};
+  REQUIRE(deriveSigV4APrivateKeyBytes(ak, strlen(ak), sk, strlen(sk), privBytes));
+  CHECK(base16Encode(reinterpret_cast<const char *>(privBytes), sizeof(privBytes)) ==
+        "7fd3bd010c0d9c292141c2b77bfbde1042c92e6836fff749d1269ec890fca1bd");
+
+  EvpPkeyPtr pkey = deriveSigV4AKey(ak, strlen(ak), sk, strlen(sk));
+  REQUIRE(pkey != nullptr);
+
+  /* Verify invalid inputs fail cleanly */
+  CHECK_FALSE(deriveSigV4APrivateKeyBytes(nullptr, 0, sk, strlen(sk), privBytes));
+  CHECK_FALSE(deriveSigV4APrivateKeyBytes(ak, strlen(ak), "", 0, privBytes));
+  CHECK(deriveSigV4AKey("", 0, sk, strlen(sk)) == nullptr);
+}
+
+/* Official test vector from awslabs/aws-c-auth tests/aws-signing-test-suite/v4a/get-vanilla */
+TEST_CASE("SigV4A: StringToSign and signature verification match aws-c-auth get-vanilla", "[AWS][auth][sigv4a]")
+{
+  const char *ak = "AKIDEXAMPLE";
+  const char *sk = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
+
+  String canonicalReqHash = "cf59db423e841c8b7e3444158185aa261b724a5c27cbe762676f3eed19f4dc02";
+  String stringToSign =
+    getStringToSignV4A("20150830T123600Z", 16, "service", 7, canonicalReqHash.c_str(), canonicalReqHash.length());
+
+  CHECK(stringToSign == "AWS4-ECDSA-P256-SHA256\n"
+                        "20150830T123600Z\n"
+                        "20150830/service/aws4_request\n"
+                        "cf59db423e841c8b7e3444158185aa261b724a5c27cbe762676f3eed19f4dc02");
+
+  EvpPkeyPtr pkey = deriveSigV4AKey(ak, strlen(ak), sk, strlen(sk));
+  REQUIRE(pkey != nullptr);
+
+  /* Signature from aws-c-auth/tests/aws-signing-test-suite/v4a/get-vanilla/header-signed-request.txt */
+  const String awsCAuthSig =
+    "3046022100fddaaf816a31e30d04973875b13bc27b98da10907a3a1872fd5819a221334abc022100de2ee81d83b54f31efc82834de07e6cd4d5c6f25bfa08"
+    "e0f29a15bb0977c343e";
+  CHECK(verifyEcdsaSha256(pkey.get(), stringToSign, awsCAuthSig));
+
+  /* Our own signature must also verify under the same key */
+  String ownSig = signSigV4A(pkey.get(), stringToSign.c_str(), stringToSign.length());
+  REQUIRE_FALSE(ownSig.empty());
+  CHECK(verifyEcdsaSha256(pkey.get(), stringToSign, ownSig));
+}
+
+TEST_CASE("AwsAuthV4A: S3 Multi-Region Access Point Authorization header", "[AWS][auth][sigv4a]")
+{
+  time_t now = 1369353600; /* 2013-05-24 00:00:00 GMT */
+
+  EvpPkeyPtr pkey = deriveSigV4AKey(awsAccessKeyId, strlen(awsAccessKeyId), awsSecretAccessKey, strlen(awsSecretAccessKey));
+  REQUIRE(pkey != nullptr);
+
+  MockTsInterface api;
+  api._method.assign("GET");
+  api._host.assign("mfzwi23gnjvgw.mrap.accesspoint.s3-global.amazonaws.com");
+  api._path.assign("test.txt");
+  api._query.assign("");
+  api._headers.insert(std::make_pair("Host", "mfzwi23gnjvgw.mrap.accesspoint.s3-global.amazonaws.com"));
+  api._headers.insert(std::make_pair("x-amz-content-sha256", "UNSIGNED-PAYLOAD"));
+  api._headers.insert(std::make_pair("x-amz-date", "20130524T000000Z"));
+  api._headers.insert(std::make_pair("x-amz-region-set", "*"));
+
+  AwsAuthV4A util(api, &now, /* signPayload */ false, awsAccessKeyId, strlen(awsAccessKeyId), pkey, awsService, strlen(awsService),
+                  defaultIncludeHeaders, defaultExcludeHeaders);
+
+  CHECK(util.getPayloadHash() == "UNSIGNED-PAYLOAD");
+
+  String       auth   = util.getAuthorizationHeader();
+  const String prefix = "AWS4-ECDSA-P256-SHA256 "
+                        "Credential=AKIAIOSFODNN7EXAMPLE/20130524/s3/aws4_request, "
+                        "SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-region-set, "
+                        "Signature=";
+  REQUIRE(auth.rfind(prefix, 0) == 0);
+
+  String hexSig = auth.substr(prefix.size());
+  String signedHeaders;
+  String canonicalReq = getCanonicalRequestSha256Hash(api, false, defaultIncludeHeaders, defaultExcludeHeaders, signedHeaders);
+  String stringToSign =
+    getStringToSignV4A("20130524T000000Z", 16, awsService, strlen(awsService), canonicalReq.c_str(), canonicalReq.length());
+
+  CHECK(verifyEcdsaSha256(pkey.get(), stringToSign, hexSig));
+}
