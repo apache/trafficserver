@@ -159,17 +159,19 @@ public:
    */
   bool releaseSession(PoolableSession *ss);
 
-  /** Ask the thread that owns this pool to close its sessions in the shared pool.
+  /** Ask the thread that owns this pool to purge its sessions in this pool and in the shared pool.
 
       This can be called from any thread.
    */
   void requestPurge();
 
-  /** Remove the sessions whose connections belong to @a thread.
+  /** Find the sessions that a purge can close and whose connections belong to @a thread.
 
-      The caller must hold the pool lock and is responsible for closing the sessions.
+      The sessions stay in the pool and are appended to @a sessions. A multiplexing session is not
+      one of them: it does not count toward proxy.config.http.server_max_connections, so its close
+      makes no room. The caller must hold the pool lock.
    */
-  void removeSessionsOf(EThread *thread, std::vector<PoolableSession *> &sessions);
+  void purgeableSessionsOf(EThread *thread, std::vector<PoolableSession *> &sessions);
 
   /// Close sessions whose connections belong to the current thread.
   static void closeSessions(std::vector<PoolableSession *> const &sessions);
@@ -204,15 +206,22 @@ public:
   ~HttpSessionManager() {}
   HSMresult_t acquire_session(HttpSM *sm, sockaddr const *addr, const char *hostname, ProxyTransaction *ua_txn);
   HSMresult_t release_session(PoolableSession *to_release);
-  /** Close the keep-alive sessions in the shared pool.
+  /** Close keep-alive sessions in the shared pool and in the per thread pools to make room for one
+      new connection under @a limit.
 
-      Each thread closes its own sessions. The current thread's are closed before this returns if
-      the shared pool lock is free, the others when their thread next runs.
+      Only the number of sessions over the limit are closed, and each thread closes the sessions
+      that were in a pool for the longest time first. Each thread closes its own sessions. The
+      current thread's are closed before this returns, except those in the shared pool if its lock
+      is busy. The other threads close theirs when they next run, if more are needed.
+
+      @param limit The value of proxy.config.http.server_max_connections.
    */
-  void purge_keepalives();
-  /** Close the shared pool sessions whose connections belong to the current thread.
+  void purge_keepalives(int64_t limit);
+  /** Close pooled sessions whose connections belong to the current thread, while the purge that
+      purge_keepalives() started needs more.
 
-      @return @c false if the shared pool was locked by another thread and nothing was done.
+      @return @c false if the purge needs more and the shared pool was locked by another thread, so
+              the caller must try again.
    */
   bool purge_thread_keepalives();
   void init();
@@ -235,6 +244,19 @@ private:
   HSMresult_t                    _acquire_session(sockaddr const *ip, CryptoHash const &hostname_hash, HttpSM *sm,
                                                   TSServerSessionSharingMatchMask match_style, TSServerSessionSharingPoolType pool_type);
   TSServerSessionSharingPoolType m_pool_type = TS_SERVER_SESSION_SHARING_POOL_THREAD;
+
+  /** Take a part of the purge budget for the current thread.
+
+      @param available The number of sessions that the current thread can close.
+      @return The number of sessions that the current thread must close.
+   */
+  int64_t claim_purge(int64_t available);
+
+  /// The limit that the last purge_keepalives() call had.
+  std::atomic<int64_t> m_purge_limit{0};
+  /// The number of sessions that the threads still have to close for the last purge_keepalives()
+  /// call. The threads share it, so together they close no more sessions than the purge needs.
+  std::atomic<int64_t> m_purge_budget{0};
 };
 
 extern HttpSessionManager httpSessionManager;

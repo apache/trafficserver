@@ -2485,10 +2485,21 @@ Origin Server Connect Attempts
    Limits the number of socket connections across all origin servers to the
    value specified. To disable, set to zero (``0``).
 
-   This value is used in determining when and if to prune active origin
+   This value is used in determining when and if to prune idle origin
    sessions. Without this value set, connections to origins can consume all the
    way up to :ts:cv:`proxy.config.net.connections_throttle` connections, which
    in turn can starve incoming requests from available connections.
+
+   When a request needs a new origin connection and the limit is reached, |TS|
+   closes idle keep-alive connections in the session pools. This applies to
+   each pool type of :ts:cv:`proxy.config.http.server_session_sharing.pool`.
+   |TS| closes only the number of connections over the limit, and it closes
+   the connections that were idle for the longest time first. If no idle
+   connection is available, the request fails.
+
+   The limit counts HTTP/1 connections to origins. HTTP/2 connections to
+   origins do not count toward the limit, and |TS| does not close them to make
+   room.
 
 .. ts:cv:: CONFIG proxy.config.http.per_server.connection.max INT 0
    :reloadable:
