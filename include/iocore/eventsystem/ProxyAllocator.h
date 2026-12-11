@@ -46,7 +46,28 @@ struct ProxyAllocator {
   int   allocated = 0;
   void *freelist  = nullptr;
 
-  ProxyAllocator() {}
+  ProxyAllocator() = default;
+  ~ProxyAllocator();
+  ProxyAllocator(ProxyAllocator const &)            = delete;
+  ProxyAllocator &operator=(ProxyAllocator const &) = delete;
+
+  void
+  push(Allocator &allocator, void *item)
+  {
+    *static_cast<void **>(item) = freelist;
+    if (!freelist) {
+      _allocator = &allocator;
+    }
+    freelist = item;
+    ++allocated;
+#if TS_USE_ALLOCATOR_METRICS
+    allocator.increment_for_free();
+#endif
+  }
+
+private:
+  // I/O buffer blocks use separate caches that Thread drains explicitly.
+  Allocator *_allocator = nullptr;
 };
 
 template <class CAlloc, typename... Args>
@@ -97,21 +118,12 @@ void iobuf_thread_cache_drain(ProxyAllocator (&caches)[IOBUF_THREAD_CACHE_CLASSE
 
 #endif
 
-#if TS_USE_ALLOCATOR_METRICS
-#define UPDATE_FREE_METRICS(_a) _a.increment_for_free()
-#else
-#define UPDATE_FREE_METRICS(_a)
-#endif
-
 #define THREAD_FREE(_p, _a, _tin)                                                                  \
   do {                                                                                             \
     ::_a.destroy_if_enabled(_p);                                                                   \
     Thread *_t = (_tin);                                                                           \
     if (_t && !cmd_disable_pfreelist) {                                                            \
-      *(char **)_p    = (char *)_t->_a.freelist;                                                   \
-      _t->_a.freelist = _p;                                                                        \
-      _t->_a.allocated++;                                                                          \
-      UPDATE_FREE_METRICS(::_a);                                                                   \
+      _t->_a.push(::_a.raw(), _p);                                                                 \
       if (thread_freelist_high_watermark > 0 && _t->_a.allocated > thread_freelist_high_watermark) \
         thread_freeup(::_a.raw(), _t->_a);                                                         \
     } else {                                                                                       \
