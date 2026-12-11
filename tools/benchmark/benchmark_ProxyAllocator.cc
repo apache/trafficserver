@@ -51,21 +51,22 @@ struct BItem {
 
 } // namespace
 
-// THREAD_ALLOC/FREE requires allocators be global variables and are named after one of the defined ProxyAllocator members
+// THREAD_ALLOC/FREE selects a Thread freelist by the global allocator's name.
 ClassAllocator<BItem, false> ioAllocator("io");
 
-#define OLD_THREAD_FREE(_p, _a, _t)                                                                \
-  do {                                                                                             \
-    ::_a.destroy_if_enabled(_p);                                                                   \
-    if (!cmd_disable_pfreelist) {                                                                  \
-      *(char **)_p    = (char *)_t->_a.freelist;                                                   \
-      _t->_a.freelist = _p;                                                                        \
-      _t->_a.allocated++;                                                                          \
-      if (thread_freelist_high_watermark > 0 && _t->_a.allocated > thread_freelist_high_watermark) \
-        thread_freeup(::_a.raw(), _t->_a);                                                         \
-    } else {                                                                                       \
-      ::_a.raw().free_void(_p);                                                                    \
-    }                                                                                              \
+#define OLD_THREAD_FREE(_p, _a, _t)                                                               \
+  do {                                                                                            \
+    ::_a.destroy_if_enabled(_p);                                                                  \
+    if (!cmd_disable_pfreelist) {                                                                 \
+      auto &cache    = thread_freelist(_t->_a, ::_a.raw());                                       \
+      *(char **)_p   = (char *)cache.freelist;                                                    \
+      cache.freelist = _p;                                                                        \
+      cache.allocated++;                                                                          \
+      if (thread_freelist_high_watermark > 0 && cache.allocated > thread_freelist_high_watermark) \
+        cache.trim(thread_freelist_low_watermark);                                                \
+    } else {                                                                                      \
+      ::_a.raw().free_void(_p);                                                                   \
+    }                                                                                             \
   } while (0)
 
 TEST_CASE("ProxyAllocator", "[iocore]")
@@ -89,7 +90,7 @@ TEST_CASE("ProxyAllocator", "[iocore]")
     for (auto item : items) {
       OLD_THREAD_FREE(item, ioAllocator, this_thread());
     }
-    return bench_thread->ioAllocator.allocated;
+    return bench_thread->ioAllocator ? bench_thread->ioAllocator->allocated : 0;
   };
 
   BENCHMARK("thread_free new")
@@ -104,6 +105,6 @@ TEST_CASE("ProxyAllocator", "[iocore]")
     for (auto item : items) {
       THREAD_FREE(item, ioAllocator, this_thread());
     }
-    return bench_thread->ioAllocator.allocated;
+    return bench_thread->ioAllocator ? bench_thread->ioAllocator->allocated : 0;
   };
 }
