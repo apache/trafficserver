@@ -59,6 +59,10 @@ dependencies = [
 
     # To test stats_over_http prometheus exporter.
     "prometheus_client",
+
+    # To generate the geo databases for the header_rewrite GEO tests.
+    "mmdb-writer",
+    "netaddr",
 ]
 
 [project.optional-dependencies]
