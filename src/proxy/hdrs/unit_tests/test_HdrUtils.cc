@@ -25,6 +25,8 @@
 #include <climits>
 #include <initializer_list>
 #include <new>
+#include <string_view>
+#include <iterator>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -673,6 +675,159 @@ TEST_CASE("Cache-Control Valid Cooking", "[proxy][hdrutils]")
   }
   if (test_case.expected_mask & MIME_COOKED_MASK_CC_MIN_FRESH) {
     REQUIRE(mime.get_cooked_cc_min_fresh() == test_case.expected_min_fresh);
+  }
+
+  heap->destroy();
+}
+
+TEST_CASE("Targeted Cache-Control Cooking", "[proxy][hdrutils]")
+{
+  struct TargetedCCTestCase {
+    const char *description;
+    const char *header_text;
+    uint32_t    expected_mask;
+    int32_t     expected_max_age;
+  };
+
+  // The targeted headers in priority order, as in proxy.config.http.cache.targeted_cache_control_headers.
+  static const std::string_view targeted_headers[] = {"ATS-Cache-Control", "CDN-Cache-Control"};
+
+  // Use 0 for the max-age when the expected mask does not include max-age.
+  // clang-format off
+  static const std::vector<TargetedCCTestCase> targeted_cc_test_cases = {
+    {"targeted max-age takes the place of Cache-Control",
+     "CDN-Cache-Control: max-age=600\r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     600},
+
+    {"the first targeted header in the list wins",
+     "CDN-Cache-Control: max-age=600\r\nATS-Cache-Control: max-age=60\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     60},
+
+    {"parameters are ignored",
+     "CDN-Cache-Control: max-age=600;foo=bar\r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     600},
+
+    {"a large max-age is clamped",
+     "CDN-Cache-Control: max-age=99999999999\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     INT_MAX},
+
+    {"private with field names is a String",
+     "CDN-Cache-Control: private=\"set-cookie\", max-age=60\r\n\r\n",
+     MIME_COOKED_MASK_CC_PRIVATE | MIME_COOKED_MASK_CC_MAX_AGE,
+     60},
+
+    {"Boolean true is the same as a directive with no value",
+     "CDN-Cache-Control: no-store=?1\r\nCache-Control: max-age=60\r\n\r\n",
+     MIME_COOKED_MASK_CC_NO_STORE,
+     0},
+
+    {"an unknown directive is ignored",
+     "CDN-Cache-Control: stale-while-revalidate=60, max-age=600\r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     600},
+
+    {"two field lines are one Dictionary",
+     "CDN-Cache-Control: max-age=600\r\nCDN-Cache-Control: no-transform\r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE | MIME_COOKED_MASK_CC_NO_TRANSFORM,
+     600},
+
+    {"a field that does not parse falls back to Cache-Control",
+     "CDN-Cache-Control: max-age=10000, &&&&&\r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_NO_STORE,
+     0},
+
+    {"a request directive is ignored",
+     "CDN-Cache-Control: no-store, max-stale, min-fresh=?1, only-if-cached=5\r\nCache-Control: public, max-age=3600\r\n\r\n",
+     MIME_COOKED_MASK_CC_NO_STORE,
+     0},
+
+    {"a byte sequence that is not base64 falls back to Cache-Control",
+     "CDN-Cache-Control: max-age=60, ext=:a:\r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_NO_STORE,
+     0},
+
+    {"an uppercase directive does not parse",
+     "CDN-Cache-Control: MAX-AGE=600\r\nCache-Control: max-age=60\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     60},
+
+    {"a String max-age counts as 0",
+     "CDN-Cache-Control: max-age=\"10000\"\r\nCache-Control: max-age=60\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     0},
+
+    {"a Decimal max-age counts as 0",
+     "CDN-Cache-Control: max-age=1.5\r\nCache-Control: max-age=60\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     0},
+
+    {"a negative max-age counts as 0",
+     "CDN-Cache-Control: max-age=-1\r\nCache-Control: max-age=60\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     0},
+
+    {"a restriction applies when a different directive has the wrong type",
+     "CDN-Cache-Control: no-store, max-age=\"60\"\r\nCache-Control: public, max-age=3600\r\n\r\n",
+     MIME_COOKED_MASK_CC_NO_STORE | MIME_COOKED_MASK_CC_MAX_AGE,
+     0},
+
+    {"a restriction with a value of the wrong type applies",
+     "CDN-Cache-Control: private=5\r\nCache-Control: public, max-age=3600\r\n\r\n",
+     MIME_COOKED_MASK_CC_PRIVATE,
+     0},
+
+    {"public with a value of the wrong type is ignored",
+     "CDN-Cache-Control: public=5, max-age=60\r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     60},
+
+    {"Boolean false does not set the directive",
+     "CDN-Cache-Control: no-store=?0, max-age=60\r\nCache-Control: max-age=600\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     60},
+
+    {"an empty field falls back to Cache-Control",
+     "CDN-Cache-Control: \r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_NO_STORE,
+     0},
+
+    {"an invalid targeted header falls back to the next one",
+     "ATS-Cache-Control: max-age=60, &&&&&\r\nCDN-Cache-Control: max-age=600\r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     600},
+
+    {"Cache-Control is used when there is no targeted header",
+     "Cache-Control: max-age=60\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     60},
+  };
+  // clang-format on
+
+  auto test_case = GENERATE(from_range(targeted_cc_test_cases));
+
+  CAPTURE(test_case.description, test_case.header_text);
+
+  HdrHeap    *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
+  MIMEParser  parser;
+  char const *real_s = test_case.header_text;
+  char const *real_e = test_case.header_text + strlen(test_case.header_text);
+  MIMEHdr     mime;
+
+  mime.create(heap);
+  mime_parser_init(&parser);
+
+  auto result = mime_parser_parse(&parser, heap, mime.m_mime, &real_s, real_e, false, true, false);
+  REQUIRE(ParseResult::DONE == result);
+
+  mime.m_mime->recompute_cooked_stuff(nullptr, targeted_headers, std::size(targeted_headers));
+
+  REQUIRE(mime.get_cooked_cc_mask() == test_case.expected_mask);
+  if (test_case.expected_mask & MIME_COOKED_MASK_CC_MAX_AGE) {
+    REQUIRE(mime.get_cooked_cc_max_age() == test_case.expected_max_age);
   }
 
   heap->destroy();

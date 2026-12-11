@@ -282,12 +282,23 @@ different origins::
 Behavior
 ~~~~~~~~
 
-- When a targeted header is found (first match in the priority list), its
+- When a valid targeted header is found (first match in the priority list), its
   directives replace the standard ``Cache-Control`` directives for all caching
   decisions.
 
-- If no targeted headers are present or they are all empty, Traffic Server falls
-  back to the standard ``Cache-Control`` header.
+- Traffic Server parses targeted headers as Structured Field Dictionaries
+  (`RFC 9651 <https://www.rfc-editor.org/rfc/rfc9651>`_), as RFC 9213
+  specifies. Traffic Server ignores a targeted header that is empty or that does
+  not parse. It then examines the next targeted header in the priority list.
+
+- A directive value of the wrong type, such as ``max-age="60"``, does not make
+  the targeted header invalid. Traffic Server does not use that value, and the
+  other directives of the header apply. A ``max-age`` or ``s-maxage`` of the
+  wrong type counts as 0, so the response is stale. A restriction such as
+  ``no-store`` applies, and ``public`` is ignored.
+
+- If no targeted header is present and valid, Traffic Server falls back to the
+  standard ``Cache-Control`` header.
 
 - Targeted headers are passed through to downstream caches, allowing CDN chains
   to use the same directives.

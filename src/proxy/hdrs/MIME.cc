@@ -40,6 +40,7 @@
 #include "proxy/hdrs/HdrToken.h"
 #include "proxy/hdrs/HdrUtils.h"
 #include "proxy/hdrs/HttpCompat.h"
+#include "proxy/hdrs/StructuredFields.h"
 
 using swoc::TextView;
 
@@ -3910,6 +3911,72 @@ skip_cc_argument(const char *c, const char *e)
   }
   return c;
 }
+
+/** Cook a targeted cache control field, such as CDN-Cache-Control (RFC 9213).
+ *
+ * A targeted field is a Structured Field Dictionary (RFC 9213, Section 2.1). The cache must ignore
+ * the field if it is empty or if it does not parse. A directive value of the wrong type, such as
+ * max-age="60", does not make the field invalid: the cache does not use that value, and the other
+ * directives of the field apply. A wrong type cannot make the response more cacheable:
+ *   - max-age and s-maxage count as 0, so the response is stale (RFC 9111, Section 4.2.1).
+ *   - A directive that restricts the cache, such as no-store, applies.
+ *   - public is ignored.
+ *
+ * @param[in] field The first line of the field.
+ * @param[out] cc The cooked directives. Changed only if the function returns @c true.
+ * @return @c true if the field is valid and @a cc contains its directives.
+ */
+bool
+cook_targeted_cache_control(const MIMEField *field, MIMECookedCacheControl &cc)
+{
+  std::string value;
+  for (const MIMEField *line = field; line != nullptr; line = line->m_next_dup) {
+    if (line != field) {
+      value.append(", ");
+    }
+    value.append(line->value_get());
+  }
+
+  auto members = structured_fields::parse_dictionary(value);
+  if (!members || members->empty()) {
+    return false;
+  }
+
+  for (auto const &member : *members) {
+    const char *token_wks;
+    if (hdrtoken_tokenize(member.key.data(), member.key.size(), &token_wks) < 0 ||
+        hdrtoken_wks_to_token_type(token_wks) != HdrTokenType::CACHE_CONTROL) {
+      // An unknown directive, such as an extension, is ignored.
+      continue;
+    }
+    uint32_t mask = hdrtoken_wks_to_prefix(token_wks)->wks_type_specific.u.cache_control.cc_mask;
+
+    // RFC 9213 defines targeted fields with response directives only, so a
+    // request directive is ignored, like an unknown directive.
+    if (mask & (MIME_COOKED_MASK_CC_MAX_STALE | MIME_COOKED_MASK_CC_MIN_FRESH | MIME_COOKED_MASK_CC_ONLY_IF_CACHED)) {
+      continue;
+    }
+
+    if (mask & (MIME_COOKED_MASK_CC_MAX_AGE | MIME_COOKED_MASK_CC_S_MAXAGE)) {
+      bool const is_valid = member.type == structured_fields::Type::Integer && member.integer >= 0;
+      auto const secs     = is_valid ? static_cast<int32_t>(std::min<int64_t>(member.integer, INT_MAX)) : 0;
+      if (token_wks == MIME_VALUE_MAX_AGE.c_str()) {
+        cc.m_secs_max_age = secs;
+      } else {
+        cc.m_secs_s_maxage = secs;
+      }
+    } else if (member.type == structured_fields::Type::Boolean) {
+      if (!member.boolean) {
+        continue;
+      }
+    } else if (mask & MIME_COOKED_MASK_CC_PUBLIC) {
+      continue;
+    }
+    cc.m_mask |= mask;
+  }
+
+  return true;
+}
 } // namespace
 
 void
@@ -3935,16 +4002,16 @@ MIMEHdrImpl::recompute_cooked_stuff(MIMEField *changing_field_or_null, const std
     ink_assert(targeted_headers != nullptr || targeted_headers_count == 0);
     field = nullptr;
 
-    // Check for targeted cache control headers first (in priority order).
-    for (size_t i = 0; i < targeted_headers_count; ++i) {
-      field = mime_hdr_field_find(this, targeted_headers[i]);
-      if (field) {
-        break;
+    // Use the first valid targeted cache control header, in priority order.
+    bool cooked_targeted = false;
+    for (size_t i = 0; i < targeted_headers_count && !cooked_targeted; ++i) {
+      if (MIMEField *targeted = mime_hdr_field_find(this, targeted_headers[i]); targeted != nullptr) {
+        cooked_targeted = cook_targeted_cache_control(targeted, m_cooked_stuff.m_cache_control);
       }
     }
 
-    // If no targeted header was found, fall back to standard Cache-Control.
-    if (!field) {
+    // If no targeted header is valid, fall back to standard Cache-Control.
+    if (!cooked_targeted) {
       field = mime_hdr_field_find(this, static_cast<std::string_view>(MIME_FIELD_CACHE_CONTROL));
     }
 

@@ -3345,14 +3345,16 @@ Cache Control
    - ``ATS-Cache-Control,CDN-Cache-Control`` - Check ATS-Cache-Control first, then
      CDN-Cache-Control, then fall back to Cache-Control
 
-   When a targeted header is found, its directives are used rather than those in the
+   When a valid targeted header is found, its directives are used rather than those in the
    standard ``Cache-Control`` header for caching decisions. The targeted headers are
    passed through to downstream caches.
 
-   .. note::
-
-      This implementation uses the existing Cache-Control parser rather than the
-      strict RFC 8941 Structured Fields parser specified in RFC 9213.
+   Targeted headers are parsed as Structured Field Dictionaries (RFC 9651), as
+   RFC 9213 specifies. A targeted header that is empty or that does not parse
+   is ignored, and the next header in the list is examined. A directive value
+   of the wrong type cannot make a response more cacheable: ``max-age`` and
+   ``s-maxage`` then count as 0, a restriction such as ``no-store`` applies,
+   and ``public`` is ignored.
 
 .. ts:cv:: CONFIG proxy.config.http.cache.max_stale_age INT 604800
    :reloadable:
