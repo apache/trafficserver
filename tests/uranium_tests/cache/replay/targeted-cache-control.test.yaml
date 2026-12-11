@@ -308,7 +308,8 @@ sessions:
       status: 200
 
   #############################################################################
-  # Test 8: a CDN-Cache-Control max-age of the wrong type is ignored.
+  # Test 8: a CDN-Cache-Control restriction applies when a different directive
+  # has a value of the wrong type.
   #############################################################################
   - client-request:
       method: GET
@@ -326,8 +327,8 @@ sessions:
         fields:
         - [Content-Type, text/plain]
         - [Content-Length, "14"]
-        - [Cache-Control, "no-store"]
-        - [CDN-Cache-Control, 'max-age="30"'] # Must be ignored.
+        - [Cache-Control, "max-age=3600"]
+        - [CDN-Cache-Control, 'no-store, max-age="30"'] # no-store must apply.
         - [Connection, close]
 
     proxy-response:
@@ -530,7 +531,7 @@ sessions:
     proxy-response:
       status: 404
 
-  # Verify that the invalid CDN-Cache-Control of test 8 fell back to Cache-Control: no-store.
+  # Verify that the no-store of test 8 applied, and that Cache-Control: max-age=3600 did not.
   - client-request:
       method: GET
       url: /default/test8

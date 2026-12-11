@@ -3309,9 +3309,11 @@ Cache Control
    passed through to downstream caches.
 
    Targeted headers are parsed as Structured Field Dictionaries (RFC 9651), as
-   RFC 9213 specifies. A targeted header that is empty, that does not parse, or
-   that has a directive value of the wrong type is ignored, and the next header
-   in the list is examined.
+   RFC 9213 specifies. A targeted header that is empty or that does not parse
+   is ignored, and the next header in the list is examined. A directive value
+   of the wrong type cannot make a response more cacheable: ``max-age`` and
+   ``s-maxage`` then count as 0, a restriction such as ``no-store`` applies,
+   and ``public`` is ignored.
 
 .. ts:cv:: CONFIG proxy.config.http.cache.max_stale_age INT 604800
    :reloadable:

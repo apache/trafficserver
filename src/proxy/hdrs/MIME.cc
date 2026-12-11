@@ -3908,9 +3908,12 @@ skip_cc_argument(const char *c, const char *e)
 /** Cook a targeted cache control field, such as CDN-Cache-Control (RFC 9213).
  *
  * A targeted field is a Structured Field Dictionary (RFC 9213, Section 2.1). The cache must ignore
- * the field if it is empty or if it does not parse. The cache also must not use a directive value
- * of the wrong type, such as max-age="60". Because the field takes the place of Cache-Control, the
- * cache ignores the full field in that case too, and does not use the other directives alone.
+ * the field if it is empty or if it does not parse. A directive value of the wrong type, such as
+ * max-age="60", does not make the field invalid: the cache does not use that value, and the other
+ * directives of the field apply. A wrong type cannot make the response more cacheable:
+ *   - max-age and s-maxage count as 0, so the response is stale (RFC 9111, Section 4.2.1).
+ *   - A directive that restricts the cache, such as no-store, applies.
+ *   - public is ignored.
  *
  * @param[in] field The first line of the field.
  * @param[out] cc The cooked directives. Changed only if the function returns @c true.
@@ -3932,7 +3935,6 @@ cook_targeted_cache_control(const MIMEField *field, MIMECookedCacheControl &cc)
     return false;
   }
 
-  MIMECookedCacheControl cooked = cc;
   for (auto const &member : *members) {
     const char *token_wks;
     if (hdrtoken_tokenize(member.key.data(), member.key.size(), &token_wks) < 0 ||
@@ -3949,27 +3951,23 @@ cook_targeted_cache_control(const MIMEField *field, MIMECookedCacheControl &cc)
     }
 
     if (mask & (MIME_COOKED_MASK_CC_MAX_AGE | MIME_COOKED_MASK_CC_S_MAXAGE)) {
-      if (member.type != structured_fields::Type::Integer || member.integer < 0) {
-        return false;
-      }
-      auto secs = static_cast<int32_t>(std::min<int64_t>(member.integer, INT_MAX));
+      bool const is_valid = member.type == structured_fields::Type::Integer && member.integer >= 0;
+      auto const secs     = is_valid ? static_cast<int32_t>(std::min<int64_t>(member.integer, INT_MAX)) : 0;
       if (token_wks == MIME_VALUE_MAX_AGE.c_str()) {
-        cooked.m_secs_max_age = secs;
+        cc.m_secs_max_age = secs;
       } else {
-        cooked.m_secs_s_maxage = secs;
+        cc.m_secs_s_maxage = secs;
       }
-    } else if (mask & (MIME_COOKED_MASK_CC_NO_CACHE | MIME_COOKED_MASK_CC_PRIVATE)) {
-      // These directives can have a list of field names, which is a String.
-      if (member.type != structured_fields::Type::String && !(member.type == structured_fields::Type::Boolean && member.boolean)) {
-        return false;
+    } else if (member.type == structured_fields::Type::Boolean) {
+      if (!member.boolean) {
+        continue;
       }
-    } else if (member.type != structured_fields::Type::Boolean || !member.boolean) {
-      return false;
+    } else if (mask & MIME_COOKED_MASK_CC_PUBLIC) {
+      continue;
     }
-    cooked.m_mask |= mask;
+    cc.m_mask |= mask;
   }
 
-  cc = cooked;
   return true;
 }
 } // namespace

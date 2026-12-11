@@ -755,23 +755,38 @@ TEST_CASE("Targeted Cache-Control Cooking", "[proxy][hdrutils]")
      MIME_COOKED_MASK_CC_MAX_AGE,
      60},
 
-    {"a String max-age falls back to Cache-Control",
-     "CDN-Cache-Control: max-age=\"10000\"\r\nCache-Control: no-store\r\n\r\n",
-     MIME_COOKED_MASK_CC_NO_STORE,
+    {"a String max-age counts as 0",
+     "CDN-Cache-Control: max-age=\"10000\"\r\nCache-Control: max-age=60\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
      0},
 
-    {"a Decimal max-age falls back to Cache-Control",
-     "CDN-Cache-Control: max-age=1.5\r\nCache-Control: no-store\r\n\r\n",
-     MIME_COOKED_MASK_CC_NO_STORE,
+    {"a Decimal max-age counts as 0",
+     "CDN-Cache-Control: max-age=1.5\r\nCache-Control: max-age=60\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
      0},
 
-    {"a negative max-age falls back to Cache-Control",
-     "CDN-Cache-Control: max-age=-1\r\nCache-Control: no-store\r\n\r\n",
-     MIME_COOKED_MASK_CC_NO_STORE,
+    {"a negative max-age counts as 0",
+     "CDN-Cache-Control: max-age=-1\r\nCache-Control: max-age=60\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
      0},
 
-    {"Boolean false falls back to Cache-Control",
-     "CDN-Cache-Control: no-store=?0\r\nCache-Control: max-age=60\r\n\r\n",
+    {"a restriction applies when a different directive has the wrong type",
+     "CDN-Cache-Control: no-store, max-age=\"60\"\r\nCache-Control: public, max-age=3600\r\n\r\n",
+     MIME_COOKED_MASK_CC_NO_STORE | MIME_COOKED_MASK_CC_MAX_AGE,
+     0},
+
+    {"a restriction with a value of the wrong type applies",
+     "CDN-Cache-Control: private=5\r\nCache-Control: public, max-age=3600\r\n\r\n",
+     MIME_COOKED_MASK_CC_PRIVATE,
+     0},
+
+    {"public with a value of the wrong type is ignored",
+     "CDN-Cache-Control: public=5, max-age=60\r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     60},
+
+    {"Boolean false does not set the directive",
+     "CDN-Cache-Control: no-store=?0, max-age=60\r\nCache-Control: max-age=600\r\n\r\n",
      MIME_COOKED_MASK_CC_MAX_AGE,
      60},
 
@@ -781,7 +796,7 @@ TEST_CASE("Targeted Cache-Control Cooking", "[proxy][hdrutils]")
      0},
 
     {"an invalid targeted header falls back to the next one",
-     "ATS-Cache-Control: max-age=\"60\"\r\nCDN-Cache-Control: max-age=600\r\nCache-Control: no-store\r\n\r\n",
+     "ATS-Cache-Control: max-age=60, &&&&&\r\nCDN-Cache-Control: max-age=600\r\nCache-Control: no-store\r\n\r\n",
      MIME_COOKED_MASK_CC_MAX_AGE,
      600},
 
