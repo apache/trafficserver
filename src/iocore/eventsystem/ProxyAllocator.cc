@@ -27,6 +27,18 @@ int        thread_freelist_high_watermark = 512;
 int        thread_freelist_low_watermark  = 32;
 extern int cmd_disable_pfreelist;
 
+ProxyAllocator::~ProxyAllocator()
+{
+  if (_allocator && freelist) {
+    void *tail = freelist;
+    while (void *next = *static_cast<void **>(tail)) {
+      tail = next;
+    }
+    // push() has already accounted for these frees.
+    _allocator->free_void_bulk(freelist, tail, allocated);
+  }
+}
+
 void *
 thread_alloc(Allocator &a, ProxyAllocator &l)
 {
