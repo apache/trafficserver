@@ -31,10 +31,12 @@
 #pragma once
 
 #include <new>
+#include <optional>
 #include <utility>
 
 #include "tscore/ink_platform.h"
 #include "tscore/Allocator.h"
+#include "tscore/ink_assert.h"
 
 class EThread;
 
@@ -42,54 +44,88 @@ extern int thread_freelist_high_watermark;
 extern int thread_freelist_low_watermark;
 extern int cmd_disable_pfreelist;
 
-struct ProxyAllocator {
+class ProxyAllocator
+{
+public:
   int   allocated = 0;
   void *freelist  = nullptr;
 
-  ProxyAllocator() = default;
+  // The backing allocator must outlive this freelist.
+  explicit ProxyAllocator(Allocator &allocator) : _allocator(allocator) {}
   ~ProxyAllocator();
   ProxyAllocator(ProxyAllocator const &)            = delete;
   ProxyAllocator &operator=(ProxyAllocator const &) = delete;
+  ProxyAllocator(ProxyAllocator &&)                 = delete;
+  ProxyAllocator &operator=(ProxyAllocator &&)      = delete;
 
   void
-  push(Allocator &allocator, void *item)
+  push(void *item)
   {
     *static_cast<void **>(item) = freelist;
-    if (!freelist) {
-      _allocator = &allocator;
-    }
-    freelist = item;
+    freelist                    = item;
     ++allocated;
 #if TS_USE_ALLOCATOR_METRICS
-    allocator.increment_for_free();
+    _allocator.increment_for_free();
 #endif
   }
 
+  void *
+  pop(Allocator &allocator)
+  {
+    ink_release_assert(&allocator == &_allocator);
+    void *item = freelist;
+    freelist   = *static_cast<void **>(item);
+    --allocated;
+#if TS_USE_ALLOCATOR_METRICS
+    _allocator.increment_for_alloc();
+#endif
+    return item;
+  }
+
+  Allocator &
+  allocator() const
+  {
+    return _allocator;
+  }
+
+  void trim(int keep);
+
 private:
-  // I/O buffer blocks use separate caches that Thread drains explicitly.
-  Allocator *_allocator = nullptr;
+  Allocator &_allocator;
 };
+
+// A thread constructs each freelist on its first cached free. The allocator
+// definitions stay in their owning modules, including optional plugins.
+using ThreadFreelist = std::optional<ProxyAllocator>;
+
+inline ProxyAllocator &
+thread_freelist(ThreadFreelist &slot, Allocator &allocator)
+{
+  if (!slot) {
+    return slot.emplace(allocator);
+  }
+  ink_release_assert(&slot->allocator() == &allocator);
+  return *slot;
+}
 
 template <class CAlloc, typename... Args>
 typename CAlloc::Value_type *
-thread_alloc(CAlloc &a, ProxyAllocator &l, Args &&...args)
+thread_alloc(CAlloc &a, ThreadFreelist &l, Args &&...args)
 {
-  if (!cmd_disable_pfreelist && l.freelist) {
-    void *v    = l.freelist;
-    l.freelist = *reinterpret_cast<void **>(l.freelist);
-    --(l.allocated);
-#if TS_USE_ALLOCATOR_METRICS
-    a.increment_for_alloc();
-#endif
+  if (!cmd_disable_pfreelist && l && l->freelist) {
+    void *v = l->pop(a.raw());
     ::new (v) typename CAlloc::Value_type(std::forward<Args>(args)...);
     return static_cast<typename CAlloc::Value_type *>(v);
   }
   return a.alloc(std::forward<Args>(args)...);
 }
 
-void *thread_alloc(Allocator &a, ProxyAllocator &l);
+void *thread_alloc(Allocator &a, ThreadFreelist &l);
 
-void thread_freeup(Allocator &a, ProxyAllocator &l);
+struct IOBufferThreadCache {
+  int   allocated = 0;
+  void *freelist  = nullptr;
+};
 
 // IOBuffer data size indices (4K through 32K) that get a per-thread cache in front of
 // ioBufAllocator. These carry most per-transaction buffer traffic; larger blocks mostly hold
@@ -99,7 +135,7 @@ constexpr int IOBUF_THREAD_CACHE_LAST_INDEX  = 8;
 constexpr int IOBUF_THREAD_CACHE_CLASSES     = IOBUF_THREAD_CACHE_LAST_INDEX - IOBUF_THREAD_CACHE_FIRST_INDEX + 1;
 
 /** Return every block in @a caches to the global ioBufAllocator freelists. */
-void iobuf_thread_cache_drain(ProxyAllocator (&caches)[IOBUF_THREAD_CACHE_CLASSES]);
+void iobuf_thread_cache_drain(IOBufferThreadCache (&caches)[IOBUF_THREAD_CACHE_CLASSES]);
 
 #if 1
 
@@ -118,15 +154,16 @@ void iobuf_thread_cache_drain(ProxyAllocator (&caches)[IOBUF_THREAD_CACHE_CLASSE
 
 #endif
 
-#define THREAD_FREE(_p, _a, _tin)                                                                  \
-  do {                                                                                             \
-    ::_a.destroy_if_enabled(_p);                                                                   \
-    Thread *_t = (_tin);                                                                           \
-    if (_t && !cmd_disable_pfreelist) {                                                            \
-      _t->_a.push(::_a.raw(), _p);                                                                 \
-      if (thread_freelist_high_watermark > 0 && _t->_a.allocated > thread_freelist_high_watermark) \
-        thread_freeup(::_a.raw(), _t->_a);                                                         \
-    } else {                                                                                       \
-      ::_a.raw().free_void(_p);                                                                    \
-    }                                                                                              \
+#define THREAD_FREE(_p, _a, _tin)                                                                 \
+  do {                                                                                            \
+    ::_a.destroy_if_enabled(_p);                                                                  \
+    Thread *_t = (_tin);                                                                          \
+    if (_t && !cmd_disable_pfreelist) {                                                           \
+      auto &cache = thread_freelist(_t->_a, ::_a.raw());                                          \
+      cache.push(_p);                                                                             \
+      if (thread_freelist_high_watermark > 0 && cache.allocated > thread_freelist_high_watermark) \
+        cache.trim(thread_freelist_low_watermark);                                                \
+    } else {                                                                                      \
+      ::_a.raw().free_void(_p);                                                                   \
+    }                                                                                             \
   } while (0)
