@@ -60,6 +60,14 @@ namespace detail
     }
   };
 
+  struct X509StackDeleter {
+    void
+    operator()(STACK_OF(X509) * chain)
+    {
+      sk_X509_pop_free(chain, X509_free);
+    }
+  };
+
 #ifdef OPENSSL_IS_AT_LEAST_OPENSSL3
   struct PKEYCTXDeleter {
     void
@@ -81,9 +89,10 @@ namespace detail
 } // namespace detail
 } // namespace ssl
 
-using scoped_X509 = std::unique_ptr<X509, ssl::detail::X509Deleter>;     ///< Owns an X509 certificate.
-using scoped_BIO  = std::unique_ptr<BIO, ssl::detail::BIODeleter>;       ///< Owns a BIO.
-using scoped_PKEY = std::unique_ptr<EVP_PKEY, ssl::detail::PKEYDeleter>; ///< Owns a public or private key.
+using scoped_X509       = std::unique_ptr<X509, ssl::detail::X509Deleter>;                ///< Owns an X509 certificate.
+using scoped_BIO        = std::unique_ptr<BIO, ssl::detail::BIODeleter>;                  ///< Owns a BIO.
+using scoped_PKEY       = std::unique_ptr<EVP_PKEY, ssl::detail::PKEYDeleter>;            ///< Owns a public or private key.
+using scoped_X509_STACK = std::unique_ptr<STACK_OF(X509), ssl::detail::X509StackDeleter>; ///< Owns a stack of X509 certificates.
 #ifdef OPENSSL_IS_AT_LEAST_OPENSSL3
 using scoped_PKEY_CTX    = std::unique_ptr<EVP_PKEY_CTX, ssl::detail::PKEYCTXDeleter>;        ///< Owns a key algorithm context.
 using scoped_Decoder_CTX = std::unique_ptr<OSSL_DECODER_CTX, ssl::detail::DecoderCTXDeleter>; ///< Owns a decoder context.
