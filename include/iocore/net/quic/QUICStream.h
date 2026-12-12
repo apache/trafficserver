@@ -31,6 +31,7 @@
 #include "iocore/net/quic/QUICConnection.h"
 #include "iocore/net/quic/QUICDebugNames.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <sys/uio.h>
@@ -85,6 +86,20 @@ public:
     bool   fin      = false;
     bool   fin_only = false; ///< The write carries only the FIN, which comes after all the stream's data was sent.
   };
+
+  /// The most the next UDP aggregate of a connection's write pass may carry after the pass has sent @a sent bytes: what
+  /// an aggregate holds (@a aggregate_capacity) or what is left of MAX_CONNECTION_SEND_BYTES_PER_EVENT, whichever is
+  /// less, so that a pass stays within that budget. It is 0 when not even one datagram of @a max_udp_payload_size fits,
+  /// which ends the pass.
+  static constexpr size_t
+  next_aggregate_limit(size_t aggregate_capacity, size_t max_udp_payload_size, size_t sent)
+  {
+    if (sent >= MAX_CONNECTION_SEND_BYTES_PER_EVENT) {
+      return 0;
+    }
+    size_t const limit = std::min(aggregate_capacity, MAX_CONNECTION_SEND_BYTES_PER_EVENT - sent);
+    return limit < max_udp_payload_size ? 0 : limit;
+  }
 
   QUICStream() {}
   QUICStream(QUICConnectionInfoProvider *cinfo, QUICStreamId sid);
