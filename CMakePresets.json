@@ -427,7 +427,7 @@
     {
       "name": "branch-freebsd",
       "displayName": "CI branch freebsd",
-      "description": "Defaults for branch freebsd builds; -fno-standalone-debug undoes clang's FreeBSD default of full debug info in every object, about 2 GB less disk",
+      "description": "Defaults for branch freebsd builds; -fno-standalone-debug undoes clang's FreeBSD default of full C++ type definitions in every object, about 2 GiB less disk",
       "inherits": ["branch"],
       "generator": "Unix Makefiles",
       "cacheVariables": {
