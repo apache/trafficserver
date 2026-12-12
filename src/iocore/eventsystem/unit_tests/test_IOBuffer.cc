@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define TEST_THREADS 1
@@ -572,6 +573,25 @@ TEST_CASE("IOBuffer per-thread block cache", "[iocore][iobuffer]")
 
   iobuf_thread_cache_drain(t->ioBufCache);
   init_iobuf_thread_cache(CACHE_BYTES);
+}
+
+TEST_CASE("new_MIOBuffer works on a thread that the event system doesn't know", "[iocore]")
+{
+  bool has_no_current_thread = false;
+  bool can_write             = false;
+
+  // A plain std::thread has no Thread, so this_thread() is null there.
+  std::thread plain_thread([&] {
+    has_no_current_thread = this_thread() == nullptr;
+    MIOBuffer *buffer     = new_MIOBuffer(BUFFER_SIZE_INDEX_4K);
+
+    can_write = buffer->write_avail() > 0;
+    free_MIOBuffer(buffer);
+  });
+
+  plain_thread.join();
+  CHECK(has_no_current_thread);
+  CHECK(can_write);
 }
 
 struct EventProcessorListener : Catch::EventListenerBase {
