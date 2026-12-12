@@ -38,6 +38,12 @@ CLIENT_OPTIONS = {
 }
 
 
+# The error for an update whose key algorithm differs from the one the configuration has for the name.
+KEY_ALGORITHM_CHANGED = (
+    r"has a \S+ key, but the line's certificate for the name has a \S+ key, and an update has to keep the key algorithm"
+)
+
+
 def openssl(*arguments: str | Path) -> str:
     """Run openssl and return its standard output, failing the test with its standard error if it fails.
 
@@ -222,18 +228,19 @@ def update_certificate(ats: ATS, replacement: Path) -> None:
     wait_for_file_lines(ats.diags_log, re.escape(f"successfully initialized stapling for {replacement}"), 1)
 
 
-def update_certificate_refused(ats: ATS, replacement: Path) -> None:
+def update_certificate_refused(ats: ATS, replacement: Path, reason: str = KEY_ALGORITHM_CHANGED) -> None:
     """Ask cert_update to replace the line's certificate with @a replacement, and wait for Traffic Server to refuse it.
 
     :param ats: The running Traffic Server.
     :param replacement: File holding the new certificate followed by its key.
+    :param reason: Regular expression for the part of the error that says why the update was refused.
     """
 
-    ats.allow_errors(r"the name is served by one certificate with a \S+ key, and an update has to keep the key algorithm")
+    ats.allow_errors(reason)
     result = ats.traffic_ctl("plugin", "msg", "cert_update.server", str(replacement))
     assert result.returncode == 0, result.output
     wait_for_file_lines(ats.traffic_out, f"Failed to update server cert with {re.escape(str(replacement))}", 1)
-    wait_for_file_lines(ats.diags_log, r"an update has to keep the key algorithm", 1)
+    wait_for_file_lines(ats.diags_log, reason, 1)
 
 
 def stapled_serial(ats: ATS, version: str, client: str) -> tuple[str, str | None]:
@@ -564,6 +571,68 @@ def test_tls_cert_update_refuses_ml_dsa_algorithm_change_of_one_certificate_name
     update_certificate_refused(ats, replacement)
     certificate = received_certificate(ats, "tls1_3", name)
     assert certificate.strip() in served.read_text(), (
+        f"after the refused update, the name was not served its certificate: {certificate}"
+    )
+    assert certificate.strip() not in replacement.read_text(), "the refused certificate was served"
+
+
+@pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
+def test_tls_cert_update_refuses_after_rotation_changed_the_algorithm(ats_factory: ATSFactory, version: str) -> None:
+    """A name that a secret rotation dropped keeps the certificate it was served, and an update of it is refused if its
+    algorithm differs from that certificate's, although it matches the algorithm the configuration now has at the name's
+    position.
+
+    The rotation replaces the RSA certificate and its key of an RSA+EC line with an EC certificate that lacks the name. The
+    name keeps its earlier RSA context, and an EC replacement for it must not take that context's place.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param version: s_client protocol option, without the leading dash.
+    """
+
+    directory = ats_factory.run_directory
+    rsa = issue(directory, "line-rsa", ("rsa:2048",), 0x6B1, ("server.example.com", "only-rsa.example.com"))
+    ec = issue(directory, "line-ec", ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), 0x6E1)
+    # The certificate and the key are both replaced, so the line's first certificate becomes an EC one without the name.
+    rotated = issue(directory, "rotated-ec", ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), 0x6E3)
+    replacement = replacement_file(
+        issue(directory, "new-ec", ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), 0x6E2, ("only-rsa.example.com",))
+    )
+    ats = start_ats(
+        ats_factory,
+        [rsa, ec],
+        [ocsp_response(rsa, directory / "rsa.der"), ocsp_response(ec, directory / "ec.der")],
+        secret_loader=True,
+    )
+
+    # The rotation rebuilds the line's contexts with its prefetched responses, which must match the rotated certificate.
+    ocsp_response(rotated, ats.ssl_directory / "rsa.der")
+    # The plugin reloads the secrets that changed in one scan before it updates any of them, so the new certificate and the new
+    # key are loaded together as long as one scan sees both files, which replacing them back to back makes very likely. A secret
+    # is reloaded when its modification time, in whole seconds, is later than when it was loaded, and each file is replaced in
+    # one step so that it is reloaded once.
+    for staged_source, target in (
+        (rotated, ats.ssl_directory / rsa.name),
+        (rotated.with_suffix(".key"), ats.ssl_directory / rsa.with_suffix(".key").name),
+    ):
+        staged = target.with_name(f"staged-{target.name}")
+        staged.write_text(staged_source.read_text())
+        modified = target.stat().st_mtime + 60
+        os.utime(staged, (modified, modified))
+        os.replace(staged, target)
+    for secret in (rsa.name, rsa.with_suffix(".key").name):
+        wait_for_file_lines(ats.traffic_out, rf"updated cert for secret .*/{re.escape(secret)}$", 1)
+
+    certificate = received_certificate(ats, version, "only-rsa.example.com")
+    assert certificate.strip() in rsa.read_text(), (
+        f"after the rotation, the name was not served its earlier certificate: {certificate}"
+    )
+
+    # The configured certificate at the name's position is EC now, as the replacement is, so only the algorithm of the earlier
+    # certificate that the name is still served can be the reason.
+    update_certificate_refused(ats, replacement, r"is served with a \S+ key and the update has a \S+ key")
+
+    certificate = received_certificate(ats, version, "only-rsa.example.com")
+    assert certificate.strip() in rsa.read_text(), (
         f"after the refused update, the name was not served its certificate: {certificate}"
     )
     assert certificate.strip() not in replacement.read_text(), "the refused certificate was served"

@@ -2478,6 +2478,15 @@ key_algorithm_name(ASN1_OBJECT const *algorithm)
 }
 } // namespace
 
+std::string
+SSLContextLeafKeyAlgorithm(SSL_CTX *ctx)
+{
+  KeyAlgorithm const algorithm = leaf_key_algorithm(ctx);
+  char               name[80];
+
+  return algorithm != nullptr && OBJ_obj2txt(name, sizeof(name), algorithm.get(), 0) > 0 ? name : std::string{};
+}
+
 SSL_CTX *
 SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigParams *sslMultiCertSettings, const char *cert_path,
                        const char *key_path, std::optional<size_t> cert_index)
@@ -2515,7 +2524,8 @@ SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigPa
     ctx.reset(loaderctx.ctx);
 
     if (ctx && cert_path) {
-      // An update of a name served by one certificate has to keep that certificate's key algorithm.
+      // An update of a name served by one certificate has to keep the key algorithm of the line's certificate at the name's
+      // position.
       bool const   must_keep_algorithm = cert_index.has_value();
       KeyAlgorithm replaced_algorithm{nullptr, &ASN1_OBJECT_free};
 
@@ -2532,10 +2542,9 @@ SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigPa
         ctx = nullptr;
       } else if (auto const new_algorithm = leaf_key_algorithm(ctx.get());
                  must_keep_algorithm && (new_algorithm == nullptr || OBJ_cmp(new_algorithm.get(), replaced_algorithm.get()) != 0)) {
-        SSLError(
-          "SSLCreateServerContext(): the certificate in %s has a %s key, but the name is served by one certificate with a %s "
-          "key, and an update has to keep the key algorithm",
-          cert_path, key_algorithm_name(new_algorithm.get()).c_str(), key_algorithm_name(replaced_algorithm.get()).c_str());
+        SSLError("SSLCreateServerContext(): the certificate in %s has a %s key, but the line's certificate for the name has a %s "
+                 "key, and an update has to keep the key algorithm",
+                 cert_path, key_algorithm_name(new_algorithm.get()).c_str(), key_algorithm_name(replaced_algorithm.get()).c_str());
         ctx = nullptr;
       } else if (!key_path || key_path[0] == '\0') {
         key_path = cert_path;

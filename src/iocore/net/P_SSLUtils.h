@@ -81,6 +81,15 @@ SSL_CTX *SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCer
                                 const char *cert_path = nullptr, const char *key_path = nullptr,
                                 std::optional<size_t> cert_index = std::nullopt);
 
+/** Returns the name of the public key algorithm of a context's current leaf certificate.
+
+    Equal names mean the same algorithm. An EC key's curve and an RSA key's size are not part of it.
+
+    @param[in] ctx The context.
+    @return The name, or an empty string if the context has no leaf or its algorithm cannot be read.
+ */
+std::string SSLContextLeafKeyAlgorithm(SSL_CTX *ctx);
+
 // Release SSL_CTX and the associated data. This works for both
 // client and server contexts and gracefully accepts nullptr.
 // Used by TS API (TSSslContextDestroy)
