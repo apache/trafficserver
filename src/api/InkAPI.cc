@@ -9927,7 +9927,10 @@ TSLogAddrMarshal(char *buf, sockaddr *addr)
   } else if (ats_is_unix(addr)) {
     if (buf) {
       data._un._family = AF_UNIX;
-      strncpy(data._un._path, ats_unix_cast(addr)->sun_path, TS_UNIX_SIZE);
+      // Keep the field a terminated string, as UnAddr::_path is. A kernel sockaddr_un may fill sun_path with no terminator,
+      // and this field is the same size as sun_path, so such a path loses its last byte.
+      strncpy(data._un._path, ats_unix_cast(addr)->sun_path, TS_UNIX_SIZE - 1);
+      data._un._path[TS_UNIX_SIZE - 1] = '\0';
     }
     len = sizeof(data._un);
   } else {
@@ -9958,7 +9961,9 @@ TSLogAddrUnmarshal(char **buf, char *dest, int len)
   } else if (AF_UNIX == raw->_family) {
     LogFieldUn *un = static_cast<LogFieldUn *>(raw);
     ats_unix_set(&endpoint, un->_path, TS_UNIX_SIZE);
-    read_len = sizeof(*un);
+    // The stored field may lack a terminator; keep sun_path terminated.
+    endpoint.sun.sun_path[TS_UNIX_SIZE - 1] = '\0';
+    read_len                                = sizeof(*un);
   } else {
     ats_ip_invalidate(&endpoint);
   }
@@ -9968,7 +9973,11 @@ TSLogAddrUnmarshal(char **buf, char *dest, int len)
     dest[1] = '\0';
     return {-1, 1};
   } else if (ats_ip_ntop(&endpoint, dest, len)) {
-    return {read_len, static_cast<int>(::strlen(dest))};
+    // ats_ip_ntop does not terminate a unix path that fills dest, so count only within dest; a full dest is an overrun.
+    int n = static_cast<int>(::strnlen(dest, len));
+    if (n < len) {
+      return {read_len, n};
+    }
   }
 
   return {-1, -1};

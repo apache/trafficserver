@@ -467,7 +467,10 @@ LogAccess::marshal_ip(char *dest, sockaddr const *ip)
   } else if (ats_is_unix(ip)) {
     if (dest) {
       data._un._family = AF_UNIX;
-      strncpy(data._un._path, ats_unix_cast(ip)->sun_path, TS_UNIX_SIZE);
+      // Keep the field a terminated string, as UnAddr::_path is. A kernel sockaddr_un may fill sun_path with no terminator,
+      // and this field is the same size as sun_path, so such a path loses its last byte.
+      strncpy(data._un._path, ats_unix_cast(ip)->sun_path, TS_UNIX_SIZE - 1);
+      data._un._path[TS_UNIX_SIZE - 1] = '\0';
     }
     len = sizeof(data._un);
   } else {
@@ -1163,7 +1166,9 @@ LogAccess::unmarshal_ip(char **buf, IpEndpoint *dest)
   } else if (AF_UNIX == raw->_family) {
     LogFieldUn *un = static_cast<LogFieldUn *>(raw);
     ats_unix_set(dest, un->_path, TS_UNIX_SIZE);
-    len = sizeof(*un);
+    // The stored field may lack a terminator; keep sun_path terminated.
+    dest->sun.sun_path[TS_UNIX_SIZE - 1] = '\0';
+    len                                  = sizeof(*un);
   } else {
     ats_ip_invalidate(dest);
   }
@@ -1192,7 +1197,11 @@ LogAccess::unmarshal_ip_to_str(char **buf, char *dest, int len)
       Dbg(dbg_ctl_log_unmarshal_data, "Invalid IP address");
       return 1;
     } else if (ats_ip_ntop(&ip, dest, len)) {
-      return static_cast<int>(::strlen(dest));
+      // ats_ip_ntop does not terminate a unix path that fills dest, so count only within dest; a full dest is an overrun.
+      int n = static_cast<int>(::strnlen(dest, len));
+      if (n < len) {
+        return n;
+      }
     }
   }
   DBG_UNMARSHAL_DEST_OVERRUN

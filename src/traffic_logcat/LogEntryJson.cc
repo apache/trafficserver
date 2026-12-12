@@ -33,6 +33,7 @@
 #include "tscore/ink_inet.h"
 #include "tscore/ink_align.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
@@ -255,8 +256,9 @@ log_entry_to_json(LogEntryHeader *entry, LogBufferHeader *header, char *buf, int
       if (read_from + INK_ALIGN_DEFAULT(len) > read_end) {
         return -1;
       }
-      char ip_str[INET6_ADDRSTRLEN + 1] = {0};
-      int  n                            = LogAccess::unmarshal_ip_to_str(&read_from, ip_str, sizeof(ip_str) - 1);
+      // Room for a unix socket path as well as an IPv6 address.
+      char ip_str[std::max<size_t>(INET6_ADDRSTRLEN, TS_UNIX_SIZE) + 1] = {0};
+      int  n = LogAccess::unmarshal_ip_to_str(&read_from, ip_str, sizeof(ip_str) - 1);
       if (n < 0) {
         return -1;
       }
