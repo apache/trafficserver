@@ -177,31 +177,31 @@ public:
     calling OS thread's own @c Thread.
   */
   /// @{
-  ProxyAllocator eventAllocator;
-  ProxyAllocator netVCAllocator;
-  ProxyAllocator sslNetVCAllocator;
-  ProxyAllocator quicNetVCAllocator;
-  ProxyAllocator http1ClientSessionAllocator;
-  ProxyAllocator http2ClientSessionAllocator;
-  ProxyAllocator http2ServerSessionAllocator;
-  ProxyAllocator http2StreamAllocator;
-  ProxyAllocator httpSMAllocator;
-  ProxyAllocator quicClientSessionAllocator;
-  ProxyAllocator httpServerSessionAllocator;
-  ProxyAllocator hdrHeapAllocator;
-  ProxyAllocator strHeapAllocator;
-  ProxyAllocator cacheVConnectionAllocator;
-  ProxyAllocator cacheEvacuateDocVConnectionAllocator;
-  ProxyAllocator openDirEntryAllocator;
-  ProxyAllocator ramCacheCLFUSEntryAllocator;
-  ProxyAllocator ramCacheLRUEntryAllocator;
-  ProxyAllocator ramCacheS3FIFOEntryAllocator;
-  ProxyAllocator evacuationBlockAllocator;
-  ProxyAllocator ioDataAllocator;
-  ProxyAllocator ioAllocator;
-  ProxyAllocator ioBlockAllocator;
-  ProxyAllocator ioBufCache[IOBUF_THREAD_CACHE_CLASSES];
-  ProxyAllocator preWarmSMAllocator;
+  ProxyAllocator      eventAllocator;
+  ProxyAllocator      netVCAllocator;
+  ProxyAllocator      sslNetVCAllocator;
+  ProxyAllocator      quicNetVCAllocator;
+  ProxyAllocator      http1ClientSessionAllocator;
+  ProxyAllocator      http2ClientSessionAllocator;
+  ProxyAllocator      http2ServerSessionAllocator;
+  ProxyAllocator      http2StreamAllocator;
+  ProxyAllocator      httpSMAllocator;
+  ProxyAllocator      quicClientSessionAllocator;
+  ProxyAllocator      httpServerSessionAllocator;
+  ProxyAllocator      hdrHeapAllocator;
+  ProxyAllocator      strHeapAllocator;
+  ProxyAllocator      cacheVConnectionAllocator;
+  ProxyAllocator      cacheEvacuateDocVConnectionAllocator;
+  ProxyAllocator      openDirEntryAllocator;
+  ProxyAllocator      ramCacheCLFUSEntryAllocator;
+  ProxyAllocator      ramCacheLRUEntryAllocator;
+  ProxyAllocator      ramCacheS3FIFOEntryAllocator;
+  ProxyAllocator      evacuationBlockAllocator;
+  ProxyAllocator      ioDataAllocator;
+  ProxyAllocator      ioAllocator;
+  ProxyAllocator      ioBlockAllocator;
+  IOBufferThreadCache ioBufCache[IOBUF_THREAD_CACHE_CLASSES];
+  ProxyAllocator      preWarmSMAllocator;
   // From InkAPI (plugins wrappers)
   ProxyAllocator apiHookAllocator;
   ProxyAllocator INKContAllocator;

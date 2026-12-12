@@ -512,8 +512,8 @@ TEST_CASE("IOBuffer per-thread block cache", "[iocore][iobuffer]")
   SECTION("cached sizes trim to the low watermark on overflow")
   {
     for (int64_t idx = IOBUF_THREAD_CACHE_FIRST_INDEX; idx <= IOBUF_THREAD_CACHE_LAST_INDEX; ++idx) {
-      ProxyAllocator &l    = t->ioBufCache[idx - IOBUF_THREAD_CACHE_FIRST_INDEX];
-      int64_t const   high = expected_high(idx);
+      IOBufferThreadCache &l    = t->ioBufCache[idx - IOBUF_THREAD_CACHE_FIRST_INDEX];
+      int64_t const        high = expected_high(idx);
 #if TS_USE_ALLOCATOR_METRICS
       auto *inuse = inuse_metric(idx);
       REQUIRE(inuse != nullptr);

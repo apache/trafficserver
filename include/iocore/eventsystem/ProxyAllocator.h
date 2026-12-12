@@ -35,6 +35,7 @@
 
 #include "tscore/ink_platform.h"
 #include "tscore/Allocator.h"
+#include "tscore/ink_assert.h"
 
 class EThread;
 
@@ -42,11 +43,49 @@ extern int thread_freelist_high_watermark;
 extern int thread_freelist_low_watermark;
 extern int cmd_disable_pfreelist;
 
-struct ProxyAllocator {
+class ProxyAllocator
+{
+public:
   int   allocated = 0;
   void *freelist  = nullptr;
 
-  ProxyAllocator() {}
+  ProxyAllocator() = default;
+  ~ProxyAllocator();
+  ProxyAllocator(ProxyAllocator const &)            = delete;
+  ProxyAllocator &operator=(ProxyAllocator const &) = delete;
+  ProxyAllocator(ProxyAllocator &&)                 = delete;
+  ProxyAllocator &operator=(ProxyAllocator &&)      = delete;
+
+  void
+  push(Allocator &allocator, void *item)
+  {
+    ink_assert(_allocator == nullptr || _allocator == &allocator);
+    _allocator                  = &allocator;
+    *static_cast<void **>(item) = freelist;
+    freelist                    = item;
+    ++allocated;
+#if TS_USE_ALLOCATOR_METRICS
+    allocator.increment_for_free();
+#endif
+  }
+
+  void *
+  pop()
+  {
+    void *item = freelist;
+    freelist   = *static_cast<void **>(item);
+    --allocated;
+#if TS_USE_ALLOCATOR_METRICS
+    _allocator->increment_for_alloc();
+#endif
+    return item;
+  }
+
+  void trim(int keep);
+
+private:
+  // The backing allocator must outlive this freelist.
+  Allocator *_allocator = nullptr;
 };
 
 template <class CAlloc, typename... Args>
@@ -54,12 +93,7 @@ typename CAlloc::Value_type *
 thread_alloc(CAlloc &a, ProxyAllocator &l, Args &&...args)
 {
   if (!cmd_disable_pfreelist && l.freelist) {
-    void *v    = l.freelist;
-    l.freelist = *reinterpret_cast<void **>(l.freelist);
-    --(l.allocated);
-#if TS_USE_ALLOCATOR_METRICS
-    a.increment_for_alloc();
-#endif
+    void *v = l.pop();
     ::new (v) typename CAlloc::Value_type(std::forward<Args>(args)...);
     return static_cast<typename CAlloc::Value_type *>(v);
   }
@@ -68,7 +102,12 @@ thread_alloc(CAlloc &a, ProxyAllocator &l, Args &&...args)
 
 void *thread_alloc(Allocator &a, ProxyAllocator &l);
 
-void thread_freeup(Allocator &a, ProxyAllocator &l);
+// Raw IOBuffer blocks use a separate cache because their backing allocator
+// is selected by size class in IOBuffer.cc, so no allocator reference is stored here.
+struct IOBufferThreadCache {
+  int   allocated = 0;
+  void *freelist  = nullptr;
+};
 
 // IOBuffer data size indices (4K through 32K) that get a per-thread cache in front of
 // ioBufAllocator. These carry most per-transaction buffer traffic; larger blocks mostly hold
@@ -78,7 +117,7 @@ constexpr int IOBUF_THREAD_CACHE_LAST_INDEX  = 8;
 constexpr int IOBUF_THREAD_CACHE_CLASSES     = IOBUF_THREAD_CACHE_LAST_INDEX - IOBUF_THREAD_CACHE_FIRST_INDEX + 1;
 
 /** Return every block in @a caches to the global ioBufAllocator freelists. */
-void iobuf_thread_cache_drain(ProxyAllocator (&caches)[IOBUF_THREAD_CACHE_CLASSES]);
+void iobuf_thread_cache_drain(IOBufferThreadCache (&caches)[IOBUF_THREAD_CACHE_CLASSES]);
 
 #if 1
 
@@ -97,24 +136,16 @@ void iobuf_thread_cache_drain(ProxyAllocator (&caches)[IOBUF_THREAD_CACHE_CLASSE
 
 #endif
 
-#if TS_USE_ALLOCATOR_METRICS
-#define UPDATE_FREE_METRICS(_a) _a.increment_for_free()
-#else
-#define UPDATE_FREE_METRICS(_a)
-#endif
-
-#define THREAD_FREE(_p, _a, _tin)                                                                  \
-  do {                                                                                             \
-    ::_a.destroy_if_enabled(_p);                                                                   \
-    Thread *_t = (_tin);                                                                           \
-    if (_t && !cmd_disable_pfreelist) {                                                            \
-      *(char **)_p    = (char *)_t->_a.freelist;                                                   \
-      _t->_a.freelist = _p;                                                                        \
-      _t->_a.allocated++;                                                                          \
-      UPDATE_FREE_METRICS(::_a);                                                                   \
-      if (thread_freelist_high_watermark > 0 && _t->_a.allocated > thread_freelist_high_watermark) \
-        thread_freeup(::_a.raw(), _t->_a);                                                         \
-    } else {                                                                                       \
-      ::_a.raw().free_void(_p);                                                                    \
-    }                                                                                              \
+#define THREAD_FREE(_p, _a, _tin)                                                                 \
+  do {                                                                                            \
+    ::_a.destroy_if_enabled(_p);                                                                  \
+    Thread *_t = (_tin);                                                                          \
+    if (_t && !cmd_disable_pfreelist) {                                                           \
+      auto &cache = _t->_a;                                                                       \
+      cache.push(::_a.raw(), _p);                                                                 \
+      if (thread_freelist_high_watermark > 0 && cache.allocated > thread_freelist_high_watermark) \
+        cache.trim(thread_freelist_low_watermark);                                                \
+    } else {                                                                                      \
+      ::_a.raw().free_void(_p);                                                                   \
+    }                                                                                             \
   } while (0)
