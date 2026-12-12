@@ -38,6 +38,8 @@ public:
   Http3ErrorUPtr handle_frame(std::shared_ptr<const Http3Frame> frame, Http3StreamType s_type = Http3StreamType::UNKNOWN) override;
 
   // Http3StreamDataVIOAdaptor
+  /// Delivers the buffered body to the sink VIO, once the stream's FIN is read, and ends that VIO there. Calling it
+  /// again ends a read armed on the sink since, which gets no more body bytes.
   void finalize();
   bool has_data() const;
 
