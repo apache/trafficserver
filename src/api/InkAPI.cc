@@ -6645,6 +6645,25 @@ TSTransformOutputVConnGet(TSVConn connp)
   return data;
 }
 
+// Only one intercept takes effect on a transaction. The continuation of an earlier intercept gets
+// TS_EVENT_NET_ACCEPT_FAILED, except when it is also the continuation of this intercept: then that event would
+// arrive while the continuation serves the response, so the earlier core stays. Only the core that this call
+// replaces is examined: a continuation that an earlier call replaced must not come back in a later call.
+static void
+set_plugin_tunnel(HttpSM *http_sm, TSCont contp, TSHttpTxn txnp, HttpPluginTunnel_t type)
+{
+  auto *acceptor = reinterpret_cast<INKContInternal *>(contp);
+
+  http_sm->plugin_tunnel_type = type;
+  if (http_sm->plugin_tunnel != nullptr) {
+    if (http_sm->plugin_tunnel->acceptor() == acceptor) {
+      return;
+    }
+    http_sm->plugin_tunnel->kill_no_connect();
+  }
+  http_sm->plugin_tunnel = PluginVCCore::alloc(acceptor, TSPluginVCIOBufferIndexGet(txnp), TSPluginVCIOBufferWaterMarkGet(txnp));
+}
+
 void
 TSHttpTxnServerIntercept(TSCont contp, TSHttpTxn txnp)
 {
@@ -6653,11 +6672,7 @@ TSHttpTxnServerIntercept(TSCont contp, TSHttpTxn txnp)
   sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
   sdk_assert(sdk_sanity_check_continuation(contp) == TS_SUCCESS);
 
-  TSIOBufferSizeIndex buffer_index      = TSPluginVCIOBufferIndexGet(txnp);
-  TSIOBufferWaterMark buffer_water_mark = TSPluginVCIOBufferWaterMarkGet(txnp);
-
-  http_sm->plugin_tunnel_type = HttpPluginTunnel_t::AS_SERVER;
-  http_sm->plugin_tunnel      = PluginVCCore::alloc(reinterpret_cast<INKContInternal *>(contp), buffer_index, buffer_water_mark);
+  set_plugin_tunnel(http_sm, contp, txnp, HttpPluginTunnel_t::AS_SERVER);
 }
 
 void
@@ -6668,11 +6683,7 @@ TSHttpTxnIntercept(TSCont contp, TSHttpTxn txnp)
   sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
   sdk_assert(sdk_sanity_check_continuation(contp) == TS_SUCCESS);
 
-  TSIOBufferSizeIndex buffer_index      = TSPluginVCIOBufferIndexGet(txnp);
-  TSIOBufferWaterMark buffer_water_mark = TSPluginVCIOBufferWaterMarkGet(txnp);
-
-  http_sm->plugin_tunnel_type = HttpPluginTunnel_t::AS_INTERCEPT;
-  http_sm->plugin_tunnel      = PluginVCCore::alloc(reinterpret_cast<INKContInternal *>(contp), buffer_index, buffer_water_mark);
+  set_plugin_tunnel(http_sm, contp, txnp, HttpPluginTunnel_t::AS_INTERCEPT);
 }
 
 TSIOBufferSizeIndex
