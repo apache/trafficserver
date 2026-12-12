@@ -81,9 +81,6 @@ QUICStream::is_fin_sent() const
 bool
 QUICStream::has_data_to_send()
 {
-  if (this->_pending_send_block) {
-    return true;
-  }
   if (this->_adapter == nullptr) {
     return false;
   }
@@ -161,81 +158,107 @@ QUICStream::receive_data(QUICStreamIO &stream_io)
 }
 
 int64_t
-QUICStream::send_data(QUICStreamIO &stream_io, size_t max_bytes_this_event)
+QUICStreamIO::writev_stream(QUICStreamId stream_id, iovec const *iov, int iovcnt, bool fin, ErrorCode &error_code)
 {
-  bool                       fin = false;
-  ssize_t                    len = 0;
-  [[maybe_unused]] ErrorCode error_code{0};
-  size_t                     written_this_event = 0;
-  // _write_vio.nbytes is set once when the VIO is armed and doesn't change over the
-  // course of this call, so query it once instead of re-locking the adapter's mutex
-  // for the same value on every loop iteration below.
+  if (iovcnt == 0) {
+    static constexpr uint8_t empty_data = 0;
+    return fin ? this->write_stream(stream_id, &empty_data, 0, true, error_code) : 0;
+  }
+
+  int64_t total = 0;
+  for (int i = 0; i < iovcnt; ++i) {
+    bool const    last = i == iovcnt - 1;
+    int64_t const written =
+      this->write_stream(stream_id, static_cast<uint8_t const *>(iov[i].iov_base), iov[i].iov_len, fin && last, error_code);
+    if (written < 0) {
+      return total > 0 ? total : written;
+    }
+    total += written;
+    if (static_cast<size_t>(written) < iov[i].iov_len) {
+      break;
+    }
+  }
+  return total;
+}
+
+bool
+QUICStream::prepare_send(QUICStreamIO &stream_io, size_t max_bytes, SendPlan &plan)
+{
+  int64_t const len = stream_io.stream_write_capacity(this->_id);
+  if (len <= 0) {
+    return false;
+  }
+
   const uint64_t total_len = this->_adapter->total_len();
 
-  while (written_this_event < max_bytes_this_event) {
-    len = stream_io.stream_write_capacity(this->_id);
-    if (len <= 0) {
-      return written_this_event;
-    }
-
-    if (!this->_pending_send_block) {
-      size_t read_len           = std::min(static_cast<size_t>(len), max_bytes_this_event - written_this_event);
-      this->_pending_send_block = this->_adapter->read(read_len);
-      if (!this->_pending_send_block) {
-        if (!this->_sent_fin && this->_adapter->is_eos() && total_len == this->_sent_bytes) {
-          static constexpr uint8_t empty_data  = 0;
-          ssize_t                  written_len = stream_io.write_stream(this->_id, &empty_data, 0, true, error_code);
-          if (written_len >= 0) {
-            this->_sent_fin = true;
-            return written_this_event + static_cast<size_t>(written_len);
-          }
-        }
-        this->_adapter->encourge_write();
-        return written_this_event;
-      }
-      this->_pending_send_fin = total_len == this->_sent_bytes + this->_pending_send_block->size();
-    }
-
-    Ptr<IOBufferBlock> block = this->_pending_send_block;
-    // A pending block may have been carried over from a previous event, sized under
-    // that event's (possibly larger) budget and write capacity; other streams may have
-    // used the room since. Cap what we submit here to what's left of this event's
-    // budget and to the capacity just read, and only claim fin if the whole remaining
-    // block is included in this submission.
-    size_t remaining_budget = max_bytes_this_event - written_this_event;
-    size_t to_write         = std::min({static_cast<size_t>(block->size()), remaining_budget, static_cast<size_t>(len)});
-    fin                     = this->_pending_send_fin && to_write == static_cast<size_t>(block->size());
-    if (block->size() == 0 && !fin) {
-      this->_pending_send_block = nullptr;
-      this->_pending_send_fin   = false;
-      this->_adapter->encourge_write();
-      continue;
-    }
-
-    if (to_write > 0 || fin) {
-      ssize_t written_len =
-        stream_io.write_stream(this->_id, reinterpret_cast<uint8_t *>(block->start()), to_write, fin, error_code);
-      if (written_len >= 0) {
-        this->_adapter->consume(written_len);
-        this->_sent_bytes  += written_len;
-        written_this_event += static_cast<size_t>(written_len);
-        block->consume(written_len);
-        if (block->size() == 0) {
-          this->_pending_send_block = nullptr;
-          this->_pending_send_fin   = false;
-          this->_sent_fin           = fin;
-        } else {
-          return written_this_event;
-        }
-        if (!this->has_data_to_send()) {
-          this->_adapter->encourge_write();
-          return written_this_event;
-        }
-        continue;
-      }
+  // The write points straight into the adapter's buffer, so a response's frames, which the HTTP/3 layer builds in
+  // separate blocks, go to the backend in one writev_stream() call without being copied here. It is capped to this
+  // event's budget and the stream's room.
+  plan.iovcnt   = this->_adapter->peek(plan.iov, MAX_SEND_BUFFERS, std::min(max_bytes, static_cast<size_t>(len)), plan.len);
+  plan.fin_only = false;
+  if (plan.len == 0) {
+    if (!this->_sent_fin && this->_adapter->is_eos() && total_len == this->_sent_bytes) {
+      plan.fin      = true;
+      plan.fin_only = true;
+      return true;
     }
     this->_adapter->encourge_write();
-    return written_this_event;
+    return false;
+  }
+  // The FIN goes with the write that carries the last of the stream's data.
+  plan.fin = total_len == this->_sent_bytes + plan.len;
+  return true;
+}
+
+bool
+QUICStream::complete_send(SendPlan const &plan, int64_t written)
+{
+  if (written < 0) {
+    this->_adapter->encourge_write();
+    return false;
+  }
+  if (plan.fin_only) {
+    this->_sent_fin = true;
+    return false;
+  }
+
+  this->_adapter->consume(written);
+  this->_sent_bytes += written;
+  if (static_cast<size_t>(written) < plan.len) {
+    // The backend took less than offered, so it has no room for more now.
+    return false;
+  }
+  if (plan.fin) {
+    this->_sent_fin = true;
+  }
+  if (!this->has_data_to_send()) {
+    this->_adapter->encourge_write();
+    return false;
+  }
+  // With more waiting, the stream goes on: the backend may have regained room while it took this write (OpenSSL's QUIC
+  // processes acknowledgements on every write), and prepare_send() asks again. Stopping at the room it had before would
+  // leave the rest of the event's budget unused, and the next pass would wait for the next packet or timer.
+  return true;
+}
+
+int64_t
+QUICStream::send_data(QUICStreamIO &stream_io, size_t max_bytes_this_event)
+{
+  [[maybe_unused]] ErrorCode error_code{0};
+  size_t                     written_this_event = 0;
+  SendPlan                   plan;
+
+  while (written_this_event < max_bytes_this_event) {
+    if (!this->prepare_send(stream_io, max_bytes_this_event - written_this_event, plan)) {
+      break;
+    }
+    int64_t const written = stream_io.writev_stream(this->_id, plan.iov, plan.iovcnt, plan.fin, error_code);
+    if (written > 0) {
+      written_this_event += static_cast<size_t>(written);
+    }
+    if (!this->complete_send(plan, written)) {
+      break;
+    }
   }
 
   return written_this_event;

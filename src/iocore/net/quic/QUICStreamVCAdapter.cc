@@ -110,6 +110,46 @@ QUICStreamVCAdapter::_read(size_t len)
   return block;
 }
 
+int
+QUICStreamVCAdapter::_peek(iovec *iov, int max_iov, size_t len, size_t &bytes)
+{
+  bytes = 0;
+  if (this->_write_vio.op != VIO::WRITE) {
+    return 0;
+  }
+
+  SCOPED_MUTEX_LOCK(lock, this->_write_vio.mutex, this_ethread());
+
+  IOBufferReader *reader = this->_write_vio.get_reader();
+  if (reader == nullptr || reader->block_read_avail() <= 0) {
+    return 0;
+  }
+
+  // A bounded reader may hold more than it lets be read; _consume() takes no more than the limit, so no more is offered.
+  if (reader->size_limit != INT64_MAX && static_cast<uint64_t>(reader->size_limit) < len) {
+    len = static_cast<size_t>(reader->size_limit);
+  }
+
+  // The buffers point into the reader's own blocks. Only the blocks needed for @a len are visited, so the cost does not
+  // grow with how much is buffered.
+  IOBufferBlock *const head   = reader->get_current_block();
+  int                  count  = 0;
+  int64_t              offset = reader->start_offset;
+  for (IOBufferBlock *b = head; b != nullptr && bytes < len && count < max_iov; b = b->next.get()) {
+    int64_t const avail = b->read_avail() - offset;
+    if (avail > 0) {
+      size_t const take  = std::min(len - bytes, static_cast<size_t>(avail));
+      iov[count++]       = {b->start() + offset, take};
+      bytes             += take;
+    }
+    offset = 0;
+  }
+  if (count > 0) {
+    this->_peek_blocks = head;
+  }
+  return count;
+}
+
 void
 QUICStreamVCAdapter::_consume(size_t len)
 {
@@ -124,7 +164,15 @@ QUICStreamVCAdapter::_consume(size_t len)
     return;
   }
 
-  const size_t consume_len = std::min(len, static_cast<size_t>(std::max<int64_t>(reader->read_avail(), 0)));
+  // A write covers at most the bytes _peek() handed out, so checking that this much is available is enough;
+  // read_avail() would walk every block the reader holds, on every write.
+  int64_t consume_len = static_cast<int64_t>(len);
+  if (reader->size_limit != INT64_MAX) {
+    consume_len = std::min(consume_len, reader->size_limit);
+  }
+  if (consume_len > 0 && !reader->is_read_avail_more_than(consume_len - 1)) {
+    consume_len = std::max<int64_t>(reader->read_avail(), 0);
+  }
   if (consume_len > 0) {
     reader->consume(consume_len);
     this->_write_vio.ndone += consume_len;
@@ -155,7 +203,10 @@ QUICStreamVCAdapter::unread_len()
   if (this->_write_vio.op == VIO::WRITE) {
     SCOPED_MUTEX_LOCK(lock, this->_write_vio.mutex, this_ethread());
     IOBufferReader *reader = this->_write_vio.get_reader();
-    return reader == nullptr ? 0 : reader->block_read_avail();
+    if (reader == nullptr) {
+      return 0;
+    }
+    return std::max<int64_t>(std::min(reader->block_read_avail(), reader->size_limit), 0);
   } else {
     return 0;
   }
@@ -366,8 +417,10 @@ QUICStreamVCAdapter::reenable(VIO *vio)
     return;
   }
 
-  const bool has_buffered_data = vio->get_reader() != nullptr && vio->get_reader()->read_avail() > 0;
-  const bool needs_fin         = vio->nbytes != INT64_MAX && vio->ntodo() == 0;
+  // Whether any data is waiting, without read_avail() counting every buffered byte on each reenable.
+  IOBufferReader *reader            = vio->get_reader();
+  const bool      has_buffered_data = reader != nullptr && reader->size_limit > 0 && reader->is_read_avail_more_than(0);
+  const bool      needs_fin         = vio->nbytes != INT64_MAX && vio->ntodo() == 0;
   if (has_buffered_data || needs_fin) {
     this->stream().on_write();
   }
