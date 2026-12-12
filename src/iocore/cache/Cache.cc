@@ -367,15 +367,16 @@ Cache::open_read(Continuation *cont, const CacheKey *key, CacheFragType type, st
   ProxyMutex   *mutex = cont->mutex.get();
   OpenDirEntry *od    = nullptr;
   CacheVC      *c     = nullptr;
+  // Counted before the try-lock to keep gauge updates out from under the stripe mutex; see the HTTP Cache::open_read.
+  ts::Metrics::Gauge::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].active);
+  ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].active);
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked() || (od = stripe->open_read(key)) || stripe->directory.probe(key, stripe, &result, &last_collision)) {
       c = new_CacheVC(cont);
       SET_CONTINUATION_HANDLER(c, &CacheVC::openReadStartHead);
-      c->vio.op  = VIO::READ;
-      c->op_type = static_cast<int>(CacheOpType::Read);
-      ts::Metrics::Gauge::increment(cache_rsb.status[c->op_type].active);
-      ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.status[c->op_type].active);
+      c->vio.op    = VIO::READ;
+      c->op_type   = static_cast<int>(CacheOpType::Read);
       c->first_key = c->key = c->earliest_key = *key;
       c->stripe                               = stripe;
       c->frag_type                            = type;
@@ -403,6 +404,8 @@ Cache::open_read(Continuation *cont, const CacheKey *key, CacheFragType type, st
     }
   }
 Lmiss:
+  ts::Metrics::Gauge::decrement(cache_rsb.status[static_cast<int>(CacheOpType::Read)].active);
+  ts::Metrics::Gauge::decrement(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].active);
   ts::Metrics::Counter::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
   ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
   cont->handleEvent(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<void *>(-ECACHE_NO_DOC));
@@ -571,16 +574,18 @@ Cache::open_read(Continuation *cont, const CacheKey *key, CacheHTTPHdr *request,
   CacheVC      *c          = nullptr;
   bool          handed_off = false;
 
+  // Counted before the try-lock so the gauges are not updated under the stripe mutex. Every path that creates a CacheVC
+  // hands it the count, and free_CacheVC releases it. Lmiss creates none, so it undoes it.
+  ts::Metrics::Gauge::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].active);
+  ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].active);
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked() || (od = stripe->open_read(key)) || stripe->directory.probe(key, stripe, &result, &last_collision)) {
       c            = new_CacheVC(cont);
       c->first_key = c->key = c->earliest_key = *key;
       c->stripe                               = stripe;
       c->vio.op                               = VIO::READ;
       c->op_type                              = static_cast<int>(CacheOpType::Read);
-      ts::Metrics::Gauge::increment(cache_rsb.status[c->op_type].active);
-      ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.status[c->op_type].active);
       c->request.copy_shallow(request);
       c->frag_type = CACHE_FRAG_TYPE_HTTP;
       c->params    = params;
@@ -614,6 +619,8 @@ Cache::open_read(Continuation *cont, const CacheKey *key, CacheHTTPHdr *request,
     }
   }
 Lmiss:
+  ts::Metrics::Gauge::decrement(cache_rsb.status[static_cast<int>(CacheOpType::Read)].active);
+  ts::Metrics::Gauge::decrement(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].active);
   ts::Metrics::Counter::increment(cache_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
   ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.status[static_cast<int>(CacheOpType::Read)].failure);
   cont->handleEvent(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<void *>(-ECACHE_NO_DOC));
@@ -713,7 +720,7 @@ Cache::open_write(Continuation *cont, const CacheKey *key, CacheHTTPInfo *old_in
   c->pin_in_cache = static_cast<uint32_t>(pin_in_cache);
 
   {
-    CACHE_TRY_LOCK(lock, c->stripe->mutex, cont->mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, c->stripe, cont->mutex->thread_holding);
     if (lock.is_locked()) {
       if ((err = c->stripe->open_write(c, if_writers, cache_config_http_max_alts > 1 ? cache_config_http_max_alts : 0)) > 0) {
         goto Lfailure;

@@ -762,6 +762,7 @@ StripeSM::aggWriteDone(int event, Event *e)
 
   // ensure we have the waiting_dir_sync lock if we intend to call it later
   // retaking the current mutex recursively is a NOOP
+  // Not STRIPE_TRY_LOCK: while a dir sync waits, the mutex taken is the sync's, not this stripe's.
   CACHE_TRY_LOCK(lock, dir_sync_waiting ? waiting_dir_sync->mutex : mutex, mutex->thread_holding);
   if (!lock.is_locked()) {
     eventProcessor.schedule_in(this, HRTIME_MSECONDS(cache_config_mutex_retry_delay));
@@ -1456,7 +1457,7 @@ int
 StripeSM::open_write_lock(CacheVC *cont, int allow_if_writers, int max_writers)
 {
   EThread *t = cont->mutex->thread_holding;
-  CACHE_TRY_LOCK(lock, mutex, t);
+  STRIPE_TRY_LOCK(lock, this, t);
   if (!lock.is_locked()) {
     return -1;
   }

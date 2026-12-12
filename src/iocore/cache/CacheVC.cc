@@ -370,7 +370,7 @@ CacheVC::handleReadDone(int event, Event * /* e ATS_UNUSED */)
     goto Ldone;
   }
   {
-    MUTEX_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       VC_SCHED_LOCK_RETRY();
     }
@@ -599,7 +599,7 @@ CacheVC::removeEvent(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
   cancel_trigger();
   set_io_not_in_progress();
   {
-    MUTEX_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       VC_SCHED_LOCK_RETRY();
     }
@@ -738,7 +738,7 @@ CacheVC::scanObject(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
     return free_CacheVC(this);
   }
 
-  CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+  STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
   if (!lock.is_locked()) {
     Dbg(dbg_ctl_cache_scan_truss, "delay %p:scanObject", this);
     mutex->thread_holding->schedule_in_local(this, HRTIME_MSECONDS(cache_config_mutex_retry_delay));
@@ -990,7 +990,7 @@ CacheVC::scanOpenWrite(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
   }
   int ret = 0;
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       Dbg(dbg_ctl_cache_scan, "stripe->mutex %p:scanOpenWrite", this);
       VC_SCHED_LOCK_RETRY();
@@ -1065,7 +1065,7 @@ CacheVC::scanUpdateDone(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
   Dbg(dbg_ctl_cache_scan_truss, "inside %p:scanUpdateDone", this);
   cancel_trigger();
   // get volume lock
-  CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+  STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
   if (lock.is_locked()) {
     // insert a directory entry for the previous fragment
     stripe->directory.overwrite(&first_key, stripe, &dir, &od->first_dir, false);
