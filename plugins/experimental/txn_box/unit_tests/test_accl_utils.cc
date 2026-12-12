@@ -21,6 +21,7 @@
 */
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <iostream>
 #include <forward_list>
 #include <chrono>
@@ -182,6 +183,41 @@ TEST_CASE("Basic Prefix Match Test on a mix case strings", "")
       REQUIRE(std::find(std::begin(expected), std::end(expected), pair.first) != std::end(expected));
     }
   }
+}
+
+namespace
+{
+/// One buffer, so every key below is a view whose end is followed by more live bytes. A comparison
+/// that walks past the end of a stored key reads those bytes instead of stopping.
+constexpr std::string_view HAYSTACK{"cacheable"};
+
+constexpr bool REPORTED     = true;  ///< The search reports the stored key.
+constexpr bool NOT_REPORTED = false; ///< The search does not report the stored key.
+
+struct PrefixBoundsCase {
+  char const      *description; ///< What the case exercises.
+  std::string_view stored_key;  ///< The only key held by the tree.
+  std::string_view query;       ///< The prefix being searched for.
+  bool             is_reported; ///< Whether @c stored_key is expected in the result.
+};
+} // namespace
+
+TEST_CASE("Prefix search stays within a stored key", "[insert][prefix_match][bounds]")
+{
+  auto const test = GENERATE(values<PrefixBoundsCase>({
+    {"query longer than the stored key",    HAYSTACK.substr(0, 1), HAYSTACK.substr(0, 2), NOT_REPORTED},
+    {"query is a prefix of the stored key", HAYSTACK,              HAYSTACK.substr(0, 2), REPORTED    },
+    {"query equal to the stored key",       HAYSTACK,              HAYSTACK,              REPORTED    },
+  }));
+  CAPTURE(test.description, test.stored_key, test.query);
+
+  StringTree<std::string_view, std::string_view> trie;
+  REQUIRE(trie.insert(test.stored_key, "value"));
+
+  auto const matches      = trie.prefix_match(test.query);
+  bool const was_reported = !matches.empty();
+
+  CHECK(was_reported == test.is_reported);
 }
 
 TEST_CASE("Basic Suffix Match Test", "")
