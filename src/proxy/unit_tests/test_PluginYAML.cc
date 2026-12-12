@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "proxy/Plugin.h"
+#include "swoc/Errata.h"
 #include "tscore/Diags.h"
 
 namespace
@@ -73,14 +74,18 @@ private:
   std::filesystem::path _path;
 };
 
+/// A temporary path unique to this process and @a tag.
+std::filesystem::path
+temp_path(const std::string &tag)
+{
+  return std::filesystem::temp_directory_path() / ("test_plugin_yaml." + std::to_string(getpid()) + "." + tag + ".yaml");
+}
+
 /// A unique temporary path that is removed, whatever it became, on scope exit.
 class TempPath
 {
 public:
-  explicit TempPath(const std::string &tag)
-  {
-    _path = std::filesystem::temp_directory_path() / ("test_plugin_yaml." + std::to_string(getpid()) + "." + tag + ".yaml");
-  }
+  explicit TempPath(const std::string &tag) : _path(temp_path(tag)) {}
 
   ~TempPath()
   {
@@ -413,6 +418,67 @@ TEST_CASE("parse_plugin_yaml - repeated plugins key is a config error", "[plugin
   CHECK(std::string(result.errata.front().text()) == "'plugins' key repeated at line " + std::to_string(line));
 }
 
+TEST_CASE("parse_plugin_yaml - repeated key in a plugin entry is a config error", "[plugin_yaml]")
+{
+  // A lookup returns only the first value, so a second value would be dropped
+  // unseen: a later "enabled: false" would not disable the plugin.
+  auto [content, key, line] = GENERATE(table<std::string, std::string, int>({
+    {"plugins:\n  - path: good.so\n  - path: a.so\n    path: b.so\n",                        "path",       4},
+    {"plugins:\n  - path: good.so\n  - path: a.so\n    enabled: true\n    enabled: false\n", "enabled",    5},
+    {"plugins:\n  - path: good.so\n  - path: a.so\n    load_order: 1\n    load_order: 2\n",  "load_order", 5},
+    {"plugins:\n  - path: good.so\n  - path: a.so\n    params: [-a]\n    params: [-b]\n",    "params",     5},
+    {"plugins:\n  - path: good.so\n  - path: a.so\n    config: one\n    \"config\": two\n",  "config",     5},
+  }));
+
+  CAPTURE(content);
+  TempYAML yaml(content);
+
+  auto result = parse_plugin_yaml(yaml.path());
+
+  REQUIRE_FALSE(result.ok());
+  CHECK(std::string(result.errata.front().text()) == "plugin entry #2: '" + key + "' key repeated at line " + std::to_string(line));
+}
+
+TEST_CASE("parse_plugin_yaml - inline config with no text is a config error", "[plugin_yaml]")
+{
+  // No inline file is written for an empty config, so the plugin would get its
+  // first param where it expects the file.
+  auto [content, expected] = GENERATE(table<std::string, std::string>({
+    {"plugins:\n  - path: good.so\n  - path: a.so\n    config:\n    params: [-v]\n",   "plugin entry #2: 'config' has no value"},
+    {"plugins:\n  - path: good.so\n  - path: a.so\n    config: ~\n",                   "plugin entry #2: 'config' has no value"},
+    {"plugins:\n  - path: good.so\n  - path: a.so\n    config: \"\"\n",                "plugin entry #2: 'config' is empty"    },
+    {"plugins:\n  - path: good.so\n  - path: a.so\n    config: |\n    params: [-v]\n", "plugin entry #2: 'config' is empty"    },
+  }));
+
+  CAPTURE(content);
+  TempYAML yaml(content);
+
+  auto result = parse_plugin_yaml(yaml.path());
+
+  REQUIRE_FALSE(result.ok());
+  CHECK(std::string(result.errata.front().text()) == expected);
+}
+
+TEST_CASE("parse_plugin_yaml - an error fails whatever the default severity is", "[plugin_yaml]")
+{
+  // ok() compares the errata's severity with FAILURE_SEVERITY, and a note with
+  // no severity of its own takes DEFAULT_SEVERITY, which the process sets.
+  struct RestoreSeverity {
+    swoc::Errata::Severity saved = swoc::Errata::DEFAULT_SEVERITY;
+    ~RestoreSeverity() { swoc::Errata::DEFAULT_SEVERITY = saved; }
+  } restore;
+  REQUIRE(swoc::Errata::FAILURE_SEVERITY > swoc::Errata::Severity{0});
+  swoc::Errata::DEFAULT_SEVERITY = swoc::Errata::Severity{0};
+
+  auto content = GENERATE(as<std::string>{}, "plugins: 1\n", "plugins:\n  - path: a.so\n    enabled: maybe\n");
+  CAPTURE(content);
+  TempYAML yaml(content);
+
+  auto result = parse_plugin_yaml(yaml.path());
+
+  CHECK_FALSE(result.ok());
+}
+
 TEST_CASE("parse_plugin_yaml - document is not a map", "[plugin_yaml]")
 {
   // plugin.config lines pasted into plugin.yaml parse as one plain scalar, and
@@ -692,13 +758,27 @@ TEST_CASE("parse_plugin_yaml - nonexistent file", "[plugin_yaml]")
   CHECK(std::string(result.errata.front().text()).find("failed to open: No such file or directory") != std::string::npos);
 }
 
+TEST_CASE("parse_plugin_yaml - a file this user cannot read is a config error", "[plugin_yaml]")
+{
+  TempYAML yaml("plugins:\n  - path: foo.so\n");
+  REQUIRE(chmod(yaml.path(), 0) == 0);
+  if (access(yaml.path(), R_OK) == 0) {
+    SKIP("this user can read a file with mode 0");
+  }
+
+  auto result = parse_plugin_yaml(yaml.path());
+
+  REQUIRE_FALSE(result.ok());
+  CHECK(std::string(result.errata.front().text()) == std::string("failed to open: ") + strerror(EACCES));
+}
+
 namespace
 {
 /// A temporary config directory for the inline config tests.
 class TempConfigDir
 {
 public:
-  explicit TempConfigDir(const std::string &tag) : _path(TempPath(tag).path()) { std::filesystem::create_directory(_path); }
+  explicit TempConfigDir(const std::string &tag) : _path(temp_path(tag)) { std::filesystem::create_directory(_path); }
 
   ~TempConfigDir()
   {
@@ -748,7 +828,7 @@ check_files_in(const std::string &dir)
 // verify_config does not take the server's process lock, so a traffic_server
 // can start, and sweep the config directory, while a check's plugin has yet
 // to open its inline file. Run in one process, this also fails if the check
-// used fcntl() locks, which never conflict within a process.
+// used fcntl() locks, which do not stop a cleanup in the same process.
 TEST_CASE("inline config - startup cleanup keeps a running check's file", "[plugin_yaml]")
 {
   TempConfigDir     dir("inline_running_check");

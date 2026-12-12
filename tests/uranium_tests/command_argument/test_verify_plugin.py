@@ -193,3 +193,57 @@ def test_verify_config_inline_config_relative_path(ats_factory: ATSFactory) -> N
     # header_rewrite logs an error, rather than failing to load, for a body file it cannot read.
     assert "[header_rewrite]" not in result.output + diags, result.output + diags
     assert sorted(p.name for p in _ats.config_directory.glob(".*_inline_*")) == [".header_rewrite_inline_1.conf"]
+
+
+def test_verify_config_unloadable_plugin_with_inline_config(ats_factory: ATSFactory) -> None:
+    """verify_config reports a plugin that cannot load, and removes the inline config file it wrote for it.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    """
+
+    _ats = configure_ats(ats_factory)
+    _ats.allow_errors(r"plugin\.yaml failed to load")
+    _ats.allow_errors(r"unable to find TSPluginInit function in ")
+    _ats.start()
+    plugin = _ats.run_directory / "plugin" / "missing_ts_plugin_init.so"
+    # Written after start, which this plugin.yaml would stop.
+    (_ats.config_directory / "plugin.yaml").write_text(f"plugins:\n  - path: {plugin}\n    config: |\n      unused\n")
+    result = _ats.run("traffic_server", "-C", "verify_config")
+
+    # Under ASAN, LeakSanitizer replaces the exit status, so check the status the command prints.
+    assert "ERROR: Failed to load plugins, exitStatus 4" in result.stderr, result.output
+    diags = _ats.diags_log.read_text(errors="replace")
+    assert re.search(r"ERROR: unable to find TSPluginInit function in \S*missing_ts_plugin_init\.so", diags), diags
+    assert re.search(r"ERROR: plugin\.yaml failed to load", diags), diags
+    assert "EMERGENCY" not in result.output + diags, result.output + diags
+    assert list(_ats.config_directory.glob(".*.check.*")) == []
+
+
+def test_verify_config_fatal_in_plugin_init_removes_inline_config(ats_factory: ATSFactory) -> None:
+    """A plugin's Fatal() during verify_config still removes the check's inline config file.
+
+    Fatal() ends the process with _exit(), which skips the code that removes
+    the file when loading is done.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    """
+
+    _ats = ats_factory.create("ts")
+    _ats.copy_custom_plugin("{AtsTestPluginsDir}/fatal_plugin_init.so")
+    _ats.start()
+    plugin = _ats.run_directory / "plugin" / "fatal_plugin_init.so"
+    # Written after start, which this plugin.yaml would stop.
+    (_ats.config_directory / "plugin.yaml").write_text(f"plugins:\n  - path: {plugin}\n    config: |\n      unused\n")
+    # The check logs to a file of its own, so the FATAL line it is expected to
+    # log does not fail the running server's diags.log check.
+    check_log = _ats.diags_log.with_name("verify_config_diags.log")
+    result = _ats.run_shell(f"PROXY_CONFIG_DIAGS_LOGFILE_FILENAME={check_log.name} exec traffic_server -C verify_config")
+
+    output = result.output + (check_log.read_text(errors="replace") if check_log.exists() else "")
+    # The plugin saw its inline file, so the check wrote one before the Fatal().
+    match = re.search(r"\[fatal_plugin_init\] argument (\S*/\.fatal_plugin_init_inline_1\.check\.\S+\.conf) exists", output)
+    assert match, output
+    assert re.search(r"FATAL: \[fatal_plugin_init\] stopping in TSPluginInit", output), output
+    assert result.returncode == 70, output
+    assert not Path(match.group(1)).exists(), output
+    assert list(_ats.config_directory.glob(".*.check.*")) == []

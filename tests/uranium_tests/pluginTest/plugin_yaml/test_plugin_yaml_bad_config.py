@@ -19,7 +19,7 @@ import pytest
 
 from tools.uranium.services import ATSFactory
 
-# Each document is a plugin.yaml that cannot be loaded as written.
+# Each value is the text of a plugin.yaml that cannot be loaded as written.
 BAD_PLUGIN_YAML = {
     "syntax_error": "plugins:\n  - path: [unclosed\n",
     "missing_path": "plugins:\n  - enabled: true\n",
@@ -37,6 +37,10 @@ BAD_PLUGIN_YAML = {
     "stray_token_after_document": "plugins:\n  - path: xdebug.so\n--- ,\n",
     # A lookup returns the first value, so the second list would never load.
     "repeated_plugins_key": "plugins: []\nplugins:\n  - path: xdebug.so\n",
+    # The same for a key in one entry, so the plugin would load though the last value disables it.
+    "repeated_enabled_key": "plugins:\n  - path: xdebug.so\n    enabled: true\n    enabled: false\n",
+    # No inline file is written for an empty config, so xdebug.so would start without one.
+    "config_empty": "plugins:\n  - path: xdebug.so\n    config: \"\"\n",
 }
 
 
@@ -45,7 +49,7 @@ def test_plugin_yaml_bad_config_stops_startup(ats_factory: ATSFactory, content: 
     """A plugin.yaml that cannot be loaded stops startup instead of running without its plugins.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
-    :param content: The plugin.yaml document under test.
+    :param content: The plugin.yaml text under test.
     """
 
     ats = ats_factory.create("ts", enable_cache=False)
@@ -100,7 +104,7 @@ def test_plugin_yaml_unwritable_inline_config_stops_startup(ats_factory: ATSFact
     ats.start()
 
 
-# Each document names no plugins, so it loads none, the same as plugins: [].
+# Each value is the text of a plugin.yaml that names no plugins, so it loads none, the same as plugins: [].
 EMPTY_PLUGIN_YAML = {
     "empty_file": "",
     "comment_only": "# no plugins yet\n",
@@ -114,7 +118,7 @@ def test_plugin_yaml_naming_no_plugins_starts(ats_factory: ATSFactory, content: 
     """A plugin.yaml that names no plugins does not stop startup.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
-    :param content: The plugin.yaml document under test.
+    :param content: The plugin.yaml text under test.
     """
 
     ats = ats_factory.create("ts", enable_cache=False)

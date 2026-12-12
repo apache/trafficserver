@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <algorithm>
 #include <filesystem>
+#include <initializer_list>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -43,6 +44,7 @@
 #include "tscore/ink_cap.h"
 #include "tscore/Filenames.h"
 #include "tscore/Diags.h"
+#include "tsutil/ts_errata.h"
 #include <yaml-cpp/yaml.h>
 #include <yaml-cpp/eventhandler.h>
 
@@ -475,20 +477,20 @@ public:
     _root_seen  = false;
   }
   // A document always reports its root node before it ends, and a root alias
-  // fails as an undefined anchor before it is reported, so neither event can
-  // be a document's root.
+  // fails as an undefined anchor before it is reported, so neither the end of
+  // a document nor an alias can be a document's root.
   void
   OnDocumentEnd() override
+  {
+  }
+  void
+  OnAlias(const YAML::Mark &, YAML::anchor_t) override
   {
   }
   void
   OnNull(const YAML::Mark &, YAML::anchor_t) override
   {
     root(true);
-  }
-  void
-  OnAlias(const YAML::Mark &, YAML::anchor_t) override
-  {
   }
   void
   OnScalar(const YAML::Mark &, const std::string &, YAML::anchor_t, const std::string &) override
@@ -542,6 +544,25 @@ yaml_document_emptiness(const std::string &text)
   while (parser.HandleNextDocument(events)) {}
   return events.empty;
 }
+
+/// The first of @a keys that @a map repeats, and the line of the repeat.
+/// yaml-cpp accepts a repeated mapping key and a lookup returns the first
+/// value, so a later value would be dropped unseen.
+std::optional<std::pair<std::string, int>>
+repeated_key(const YAML::Node &map, std::initializer_list<std::string_view> keys)
+{
+  std::vector<std::string> seen;
+  for (const auto &kv : map) {
+    if (!kv.first.IsScalar() || std::ranges::find(keys, kv.first.Scalar()) == keys.end()) {
+      continue;
+    }
+    if (std::ranges::find(seen, kv.first.Scalar()) != seen.end()) {
+      return std::make_pair(kv.first.Scalar(), kv.first.Mark().line + 1);
+    }
+    seen.push_back(kv.first.Scalar());
+  }
+  return std::nullopt;
+}
 } // namespace
 
 config::ConfigResult<PluginYAMLEntries>
@@ -559,17 +580,17 @@ parse_plugin_yaml(const char *yaml_path)
     // open() follows a symbolic link, so one whose target is missing fails as
     // if there were no file at all. Say so, since the link itself is there.
     if (struct stat st; err == ENOENT && lstat(yaml_path, &st) == 0 && S_ISLNK(st.st_mode)) {
-      result.errata.note("failed to open: {} (the target of the symbolic link is missing)", strerror(err));
+      result.errata.note(ERRATA_ERROR, "failed to open: {} (the target of the symbolic link is missing)", strerror(err));
     } else {
-      result.errata.note("failed to open: {}", strerror(err));
+      result.errata.note(ERRATA_ERROR, "failed to open: {}", strerror(err));
     }
     return result;
   }
   if (struct stat st; fstat(fd, &st) != 0) {
-    result.errata.note("failed to stat: {}", strerror(errno));
+    result.errata.note(ERRATA_ERROR, "failed to stat: {}", strerror(errno));
     return result;
   } else if (!S_ISREG(st.st_mode)) {
-    result.errata.note("not a regular file");
+    result.errata.note(ERRATA_ERROR, "not a regular file");
     return result;
   }
 
@@ -584,7 +605,7 @@ parse_plugin_yaml(const char *yaml_path)
     } else if (n == 0) {
       break;
     } else if (errno != EINTR) {
-      result.errata.note("failed to read: {}", strerror(errno));
+      result.errata.note(ERRATA_ERROR, "failed to read: {}", strerror(errno));
       return result;
     }
   }
@@ -598,29 +619,22 @@ parse_plugin_yaml(const char *yaml_path)
     auto empty = yaml_document_emptiness(text);
     for (size_t i = 1; i < empty.size(); ++i) {
       if (!empty[i]) {
-        result.errata.note("YAML document #{} is not empty, documents after the first must be empty", i + 1);
+        result.errata.note(ERRATA_ERROR, "YAML document #{} is not empty, documents after the first must be empty", i + 1);
         return result;
       }
     }
     root = YAML::Load(text);
   } catch (const YAML::Exception &e) {
-    result.errata.note("failed to parse: {}", e.what());
+    result.errata.note(ERRATA_ERROR, "failed to parse: {}", e.what());
     return result;
   }
 
-  // yaml-cpp accepts a repeated mapping key and a lookup returns the first
-  // value, so "plugins: []" followed by a second plugins list would load none
-  // of the plugins that list names.
+  // "plugins: []" followed by a second plugins list would load none of the
+  // plugins that list names.
   if (root.IsMap()) {
-    bool seen = false;
-    for (const auto &kv : root) {
-      if (kv.first.IsScalar() && kv.first.Scalar() == "plugins") {
-        if (seen) {
-          result.errata.note("'plugins' key repeated at line {}", kv.first.Mark().line + 1);
-          return result;
-        }
-        seen = true;
-      }
+    if (auto repeat = repeated_key(root, {"plugins"}); repeat) {
+      result.errata.note(ERRATA_ERROR, "'plugins' key repeated at line {}", repeat->second);
+      return result;
     }
   }
 
@@ -632,7 +646,7 @@ parse_plugin_yaml(const char *yaml_path)
 
   // Subscripting a scalar document throws, so check for a map first.
   if (!root.IsMap() || !root["plugins"] || !root["plugins"].IsSequence()) {
-    result.errata.note("missing or invalid 'plugins' sequence");
+    result.errata.note(ERRATA_ERROR, "missing or invalid 'plugins' sequence");
     return result;
   }
 
@@ -649,10 +663,17 @@ parse_plugin_yaml(const char *yaml_path)
 
     // A wrong node type or value (a scalar entry, "enabled: maybe") makes yaml-cpp throw.
     try {
+      if (node.IsMap()) {
+        if (auto repeat = repeated_key(node, {"path", "enabled", "load_order", "params", "config"}); repeat) {
+          result.errata.note(ERRATA_ERROR, "plugin entry #{}: '{}' key repeated at line {}", seq_idx + 1, repeat->first,
+                             repeat->second);
+          return result;
+        }
+      }
       // as<std::string>() reads a null value as the text "null", so "path:" with
       // nothing after it is as missing as no path key at all.
       if (auto n = node["path"]; !n || n.IsNull()) {
-        result.errata.note("plugin entry #{} missing required 'path' field", seq_idx + 1);
+        result.errata.note(ERRATA_ERROR, "plugin entry #{} missing required 'path' field", seq_idx + 1);
         return result;
       }
       entry.path = node["path"].as<std::string>();
@@ -665,7 +686,7 @@ parse_plugin_yaml(const char *yaml_path)
         // A negative value reads as unset, so the plugin would load after every
         // ordered plugin instead of before them.
         if (entry.load_order < 0) {
-          result.errata.note("plugin entry #{}: 'load_order' must not be negative", seq_idx + 1);
+          result.errata.note(ERRATA_ERROR, "plugin entry #{}: 'load_order' must not be negative", seq_idx + 1);
           return result;
         }
       }
@@ -673,7 +694,7 @@ parse_plugin_yaml(const char *yaml_path)
       // other value that is not a list would drop the plugin's arguments unseen.
       if (auto n = node["params"]; n && !n.IsNull()) {
         if (!n.IsSequence()) {
-          result.errata.note("plugin entry #{}: 'params' must be a list", seq_idx + 1);
+          result.errata.note(ERRATA_ERROR, "plugin entry #{}: 'params' must be a list", seq_idx + 1);
           return result;
         }
         int item = 0;
@@ -681,22 +702,32 @@ parse_plugin_yaml(const char *yaml_path)
           ++item;
           // A null item would reach the plugin as the argument "null".
           if (p.IsNull()) {
-            result.errata.note("plugin entry #{}: 'params' item #{} is empty", seq_idx + 1, item);
+            result.errata.note(ERRATA_ERROR, "plugin entry #{}: 'params' item #{} is empty", seq_idx + 1, item);
             return result;
           }
           entry.params.emplace_back(p.as<std::string>());
         }
       }
+      // No inline file is written for an empty config, so the plugin would get
+      // its first param where it expects the file.
       if (auto n = node["config"]; n) {
-        if (n.IsScalar()) {
+        if (n.IsNull()) {
+          result.errata.note(ERRATA_ERROR, "plugin entry #{}: 'config' has no value", seq_idx + 1);
+          return result;
+        } else if (n.IsScalar()) {
           entry.config_literal = n.as<std::string>();
+          if (entry.config_literal.empty()) {
+            result.errata.note(ERRATA_ERROR, "plugin entry #{}: 'config' is empty", seq_idx + 1);
+            return result;
+          }
         } else {
-          result.errata.note("plugin '{}': 'config' must be a scalar (use literal block '|' for multi-line content)", entry.path);
+          result.errata.note(ERRATA_ERROR, "plugin '{}': 'config' must be a scalar (use literal block '|' for multi-line content)",
+                             entry.path);
           return result;
         }
       }
     } catch (const YAML::Exception &e) {
-      result.errata.note("plugin entry #{}: {}", seq_idx + 1, e.what());
+      result.errata.note(ERRATA_ERROR, "plugin entry #{}: {}", seq_idx + 1, e.what());
       return result;
     }
 
@@ -741,15 +772,19 @@ flock_unsupported(int err)
   return err == ENOLCK || err == EOPNOTSUPP || err == EINVAL;
 }
 
-/// True if @a path names the file open on @a fd.
-bool
-names_open_file(int fd, const char *path)
+/// Zero if @a path names the file open on @a fd, ENOENT if it names no file
+/// or another file, or the errno of a failed fstat() or lstat().
+int
+check_names_open_file(int fd, const char *path)
 {
   struct stat held, named;
-  return fstat(fd, &held) == 0 && lstat(path, &named) == 0 && held.st_dev == named.st_dev && held.st_ino == named.st_ino;
+  if (fstat(fd, &held) != 0 || lstat(path, &named) != 0) {
+    return errno;
+  }
+  return held.st_dev == named.st_dev && held.st_ino == named.st_ino ? 0 : ENOENT;
 }
 
-std::mutex                             s_live_checks_mutex; ///< Guards s_live_checks and each one's _check_files.
+std::mutex                             s_live_checks_mutex; ///< Guards s_live_checks and each listed one's _check_files.
 std::vector<const InlineConfigFiles *> s_live_checks;       ///< The config checks that exist in this process.
 DiagsCleanupFunc                       s_prior_diags_cleanup = nullptr;
 std::once_flag                         s_diags_cleanup_installed;
@@ -806,17 +841,19 @@ InlineConfigFiles::InlineConfigFiles(std::string config_dir, bool is_check)
 
 InlineConfigFiles::~InlineConfigFiles()
 {
-  if (_is_check) {
-    std::lock_guard lock{s_live_checks_mutex};
-    std::erase(s_live_checks, this);
-  }
   // Unlink before the lock is released: while this check holds it, startup
   // cleanup leaves the file alone, so the name is still this check's file. Each
-  // file's descriptor, and with it the lock, closes after this loop.
+  // file's descriptor, and with it the lock, closes after this destructor. The
+  // check stays listed until its files are gone, so a Fatal() from a plugin
+  // thread meanwhile still removes the rest.
   for (const auto &file : _check_files) {
     if (unlink(file.path.c_str()) != 0 && errno != ENOENT) {
       Warning("%s: failed to remove the inline config file %s: %s", ts::filename::PLUGIN_YAML, file.path.c_str(), strerror(errno));
     }
+  }
+  if (_is_check) {
+    std::lock_guard lock{s_live_checks_mutex};
+    std::erase(s_live_checks, this);
   }
 }
 
@@ -851,8 +888,8 @@ InlineConfigFiles::write(const PluginYAMLEntry &entry, int index)
       path.append(".check.XXXXXX").append(suffix);
       ats_scoped_fd candidate{mkostemps(path.data(), suffix.size(), O_CLOEXEC)};
       if (!candidate.isValid()) {
-        result.errata.note("failed to create the inline config file {}.check.XXXXXX{} for {}: {}", base, suffix, entry.path,
-                           strerror(errno));
+        result.errata.note(ERRATA_ERROR, "failed to create the inline config file {}.check.XXXXXX{} for {}: {}", base, suffix,
+                           entry.path, strerror(errno));
         return result;
       }
       // mkostemps() creates the file with mode 0600 under the umask: startup's
@@ -867,15 +904,21 @@ InlineConfigFiles::write(const PluginYAMLEntry &entry, int index)
       if (rc != 0) {
         int err = errno;
         unlink(path.c_str());
-        result.errata.note("failed to lock the inline config file {} for {}: {}", path, entry.path, strerror(err));
+        result.errata.note(ERRATA_ERROR, "failed to lock the inline config file {} for {}: {}", path, entry.path, strerror(err));
         return result;
       }
-      if (names_open_file(candidate.get(), path.c_str())) {
+      if (int err = check_names_open_file(candidate.get(), path.c_str()); err == 0) {
         fd = candidate.release();
+      } else if (err != ENOENT) {
+        // The name may still be this check's file, so remove it.
+        unlink(path.c_str());
+        result.errata.note(ERRATA_ERROR, "failed to check the inline config file {} for {}: {}", path, entry.path, strerror(err));
+        return result;
       }
     }
     if (!fd.isValid()) {
-      result.errata.note("failed to create the inline config file {}.check.XXXXXX{} for {}: another process removed each of the {} "
+      result.errata.note(ERRATA_ERROR,
+                         "failed to create the inline config file {}.check.XXXXXX{} for {}: another process removed each of the {} "
                          "files made for it",
                          base, suffix, entry.path, attempts);
       return result;
@@ -885,7 +928,7 @@ InlineConfigFiles::write(const PluginYAMLEntry &entry, int index)
     path.append(suffix);
     fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (!fd.isValid()) {
-      result.errata.note("failed to create the inline config file {} for {}: {}", path, entry.path, strerror(errno));
+      result.errata.note(ERRATA_ERROR, "failed to create the inline config file {} for {}: {}", path, entry.path, strerror(errno));
       return result;
     }
   }
@@ -903,11 +946,17 @@ InlineConfigFiles::write(const PluginYAMLEntry &entry, int index)
   int  err = errno;
 
   if (n < 0) {
-    result.errata.note("failed to write the inline config file {} for {}: {}", path, entry.path, strerror(err));
+    result.errata.note(ERRATA_ERROR, "failed to write the inline config file {} for {}: {}", path, entry.path, strerror(err));
     return result;
   } else if (static_cast<size_t>(n) != entry.config_literal.size()) {
-    result.errata.note("failed to write the inline config file {} for {}: wrote {} of {} bytes", path, entry.path, n,
+    result.errata.note(ERRATA_ERROR, "failed to write the inline config file {} for {}: wrote {} of {} bytes", path, entry.path, n,
                        entry.config_literal.size());
+    return result;
+  }
+  // A file system such as NFS can report a failed write only at close(). A
+  // check keeps its file open, and locked, until it is done.
+  if (!_is_check && close(fd.release()) != 0) {
+    result.errata.note(ERRATA_ERROR, "failed to write the inline config file {} for {}: {}", path, entry.path, strerror(errno));
     return result;
   }
 
@@ -998,7 +1047,11 @@ remove_unlocked_check_file(const std::filesystem::path &path)
     }
   }
   // Only unlink the name if it still leads to the file that was locked.
-  if (names_open_file(fd.get(), path.c_str()) && unlink(path.c_str()) != 0 && errno != ENOENT) {
+  if (int err = check_names_open_file(fd.get(), path.c_str()); err != 0) {
+    if (err != ENOENT) {
+      Warning("%s: left the inline config file %s: %s", ts::filename::PLUGIN_YAML, path.c_str(), strerror(err));
+    }
+  } else if (unlink(path.c_str()) != 0 && errno != ENOENT) {
     Warning("%s: failed to remove the inline config file %s: %s", ts::filename::PLUGIN_YAML, path.c_str(), strerror(errno));
   }
 }

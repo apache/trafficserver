@@ -123,8 +123,11 @@ public:
   /// @a config_dir is where the files go. @a is_check selects the unique,
   /// locked files of a config check, removed when this object is.
   InlineConfigFiles(std::string config_dir, bool is_check);
+  // The list of checks holds this object's address, so it cannot be copied or moved.
   InlineConfigFiles(const InlineConfigFiles &)            = delete;
   InlineConfigFiles &operator=(const InlineConfigFiles &) = delete;
+  InlineConfigFiles(InlineConfigFiles &&)                 = delete;
+  InlineConfigFiles &operator=(InlineConfigFiles &&)      = delete;
   ~InlineConfigFiles();
 
   /// Write @a entry's inline config as file number @a index, the `<n>` in its
@@ -148,8 +151,9 @@ private:
 
 /// Remove the inline config files in @a config_dir that an earlier
 /// traffic_server or an ended config check left behind. A config check's file
-/// that is still locked, or that this process cannot open, stays. Exposed for
-/// unit testing.
+/// that is still locked, or that this process cannot open or lock, stays. A
+/// link to a regular file is removed, whatever its name, and any other entry
+/// that is not a regular file is skipped. Exposed for unit testing.
 void cleanup_inline_configs(const std::string &config_dir);
 
 /** Abstract interface class for plugin based continuations.

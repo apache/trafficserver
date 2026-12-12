@@ -259,16 +259,18 @@ Use the YAML literal block scalar (``|``) to provide the content:
 The text after ``|`` is preserved exactly (including newlines and
 indentation). It is written to a temporary file named after the plugin
 (e.g. ``<config_dir>/.header_rewrite_inline_1.conf``). Temporary files
-from a previous run are removed automatically at startup.
+from a previous run are removed automatically at startup. An inline
+``config`` must not be empty.
+
 ``traffic_server -C verify_config`` writes these files to the configuration
 directory too, so a plugin that resolves a relative path from the directory of
-its configuration file finds the same files as at startup. The check gives each
+its configuration file resolves it the same way as at startup. The check gives each
 file a unique name (e.g. ``<config_dir>/.header_rewrite_inline_1.check.Ab12Cd.conf``),
 so it does not change the files that a running |TS| and its plugins use, and
 removes them once plugin loading is done. A |TS| that starts while a check runs
 leaves the check's files alone, except on a file system without file locks,
 where a starting |TS| can remove them and the check logs a warning. Only the
-user that runs the check can read its files. The check normally removes them
+user that runs the check, and root, can read its files. The check normally removes them
 as well when a plugin stops it with a fatal error. A check that ends any other
 way, such as a crash, leaves them behind. The next startup removes them if it
 runs as the same user as the check or as root, and otherwise leaves them and
@@ -400,12 +402,14 @@ not start. Examples are:
   (an empty one, such as a trailing ``---``, is accepted)
 - a document with no ``plugins`` key, or one that is not a map (such as
   :file:`plugin.config` lines pasted into the file)
-- more than one ``plugins`` key
+- more than one ``plugins`` key, or one entry that gives ``path``,
+  ``enabled``, ``load_order``, ``params`` or ``config`` twice
 - a ``plugins`` or ``params`` value that is not a list
 - an entry with no ``path``, or with a ``path`` that has no value
 - a ``params`` item with no value
 - a negative ``load_order``
 - a value of the wrong type (such as ``enabled: maybe``)
+- an inline ``config`` that is empty or has no value
 - an inline ``config`` whose file cannot be written, for example when
   the user |TS| runs as cannot write to the configuration directory
 
