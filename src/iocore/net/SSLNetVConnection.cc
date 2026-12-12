@@ -1018,6 +1018,8 @@ SSLNetVConnection::clear()
 {
   _ca_cert_file.reset();
   _ca_cert_dir.reset();
+  next_hop_config_generation = 0;
+  next_hop_property          = nullptr;
 
   // SSL_SESSION_free() must only be called for SSL_SESSION objects,
   // for which the reference count was explicitly incremented (e.g.
@@ -1217,8 +1219,10 @@ SSLNetVConnection::_sslStartHandShake(int event, int &err)
       SNIConfig::scoped_config sniParam;
       const char              *sni = this->options.sni_servername;
       auto nps = sniParam->get_property_config(next_hop_property_key(sni != nullptr ? sni : "", this->get_remote_addr(), buff));
-      shared_SSL_CTX sharedCTX = nullptr;
-      SSL_CTX       *clientCTX = nullptr;
+      next_hop_config_generation = sniParam->generation;
+      next_hop_property          = nps;
+      shared_SSL_CTX sharedCTX   = nullptr;
+      SSL_CTX       *clientCTX   = nullptr;
       std::string    caCertPathStorage;
       const char    *caCertPath = resolve_client_ca_cert_path(params, options.ssl_client_ca_cert_path, caCertPathStorage);
 

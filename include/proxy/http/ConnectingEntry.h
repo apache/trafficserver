@@ -52,6 +52,7 @@ public:
 
 public:
   std::string        sni;
+  std::string        next_hop_key; ///< Selects the connection's sni.yaml next-hop TLS settings.
   std::string        cert_name;
   IpEndpoint         ipaddr;
   std::string        hostname;

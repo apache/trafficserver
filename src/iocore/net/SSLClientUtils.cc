@@ -49,6 +49,12 @@ namespace
 DbgCtl dbg_ctl_ssl_verify{"ssl_verify"};
 DbgCtl dbg_ctl_ssl_origin_session_cache{"ssl.origin_session_cache"};
 
+bool is_cert_for_origin(NetVConnection *netvc, X509 *cert, bool enforce_mode);
+bool is_cert_for_reference_identity(X509 *cert, std::string_view identity, sockaddr const *destination, char **matched_name);
+bool is_cert_for_hostname(X509 *cert, std::string_view hostname, char **matched_name);
+bool is_cert_for_ip(X509 *cert, sockaddr const *addr, std::string_view addr_text, char **matched_name);
+std::string_view get_ip_san_bytes(sockaddr const *addr);
+
 #if TS_USE_RPK
 // SSL-level (not SSL_CTX-level, unlike the inbound side) ex_data index holding the trusted
 // next-hop raw public keys for this connection. Outbound cert selection is already per-connection
@@ -265,30 +271,8 @@ verify_callback(int signature_ok, X509_STORE_CTX *ctx)
 
   bool check_name =
     static_cast<uint8_t>(netvc->options.verifyServerProperties) & static_cast<uint8_t>(YamlSNIConfig::Property::NAME_MASK);
-  if (check_name) {
-    char            *matched_name = nullptr;
-    std::string_view sni_name;
-    char             buff[INET6_ADDRSTRLEN];
-    if (netvc->options.sni_servername) {
-      sni_name = netvc->options.sni_servername.get();
-    } else {
-      ats_ip_ntop(netvc->get_effective_remote_addr(), buff, INET6_ADDRSTRLEN);
-      sni_name = buff;
-    }
-    if (validate_hostname(cert, sni_name, false, &matched_name)) {
-      Dbg(dbg_ctl_ssl_verify, "Hostname %.*s verified OK, matched %s", static_cast<int>(sni_name.length()), sni_name.data(),
-          matched_name);
-      ats_free(matched_name);
-    } else { // Name validation failed
-      // Get the server address if we did't already compute it
-      if (netvc->options.sni_servername) {
-        ats_ip_ntop(netvc->get_effective_remote_addr(), buff, INET6_ADDRSTRLEN);
-      }
-      // If we got here the verification failed
-      Warning("SNI (%.*s) not in certificate. Action=%s server=%s(%s)", static_cast<int>(sni_name.length()), sni_name.data(),
-              enforce_mode ? "Terminate" : "Continue", netvc->options.ssl_servername.get(), buff);
-      return !enforce_mode;
-    }
+  if (check_name && !is_cert_for_origin(netvc, cert, enforce_mode)) {
+    return !enforce_mode;
   }
 
   // If the previous configured checks passed, give the hook a try
@@ -314,6 +298,80 @@ verify_callback(int signature_ok, X509_STORE_CTX *ctx)
   // Made it this far.  All is good
   return true;
 }
+
+namespace
+{
+// The server must prove the identity the connection expects: the SNI server name if there is one, otherwise the
+// destination IP address. A mismatch is warned about with the action enforce_mode implies.
+bool
+is_cert_for_origin(NetVConnection *netvc, X509 *cert, bool enforce_mode)
+{
+  sockaddr const *remote = netvc->get_effective_remote_addr();
+  char            buff[INET6_ADDRSTRLEN];
+  ats_ip_ntop(remote, buff, INET6_ADDRSTRLEN);
+  std::string_view expected_name;
+  char            *matched_name = nullptr;
+  bool             verified;
+  if (netvc->options.sni_servername) {
+    expected_name = netvc->options.sni_servername.get();
+    verified      = is_cert_for_hostname(cert, expected_name, &matched_name);
+  } else {
+    expected_name = buff;
+    verified      = is_cert_for_ip(cert, remote, expected_name, &matched_name);
+  }
+  if (verified) {
+    Dbg(dbg_ctl_ssl_verify, "Hostname %.*s verified OK, matched %s", static_cast<int>(expected_name.length()), expected_name.data(),
+        matched_name ? matched_name : "an IP SAN");
+    ats_free(matched_name);
+  } else {
+    Warning("SNI (%.*s) not in certificate. Action=%s server=%s(%s)", static_cast<int>(expected_name.length()),
+            expected_name.data(), enforce_mode ? "Terminate" : "Continue", netvc->options.ssl_servername.get(), buff);
+  }
+  return verified;
+}
+
+// Matches the identity a fresh handshake for a transaction would check: identity, the transaction's verification name
+// for the origin, as a DNS-ID if a connection would send it as SNI, and otherwise destination, the address the
+// transaction would connect to, since a connection given an empty name or an IP literal sends no SNI and the handshake
+// then checks the address.
+bool
+is_cert_for_reference_identity(X509 *cert, std::string_view identity, sockaddr const *destination, char **matched_name)
+{
+  if (!NetVCOptions::get_sendable_sni(identity).empty()) {
+    return is_cert_for_hostname(cert, identity, matched_name);
+  }
+  char destination_text[INET6_ADDRSTRLEN];
+
+  ats_ip_ntop(destination, destination_text, INET6_ADDRSTRLEN);
+  return is_cert_for_ip(cert, destination, destination_text, matched_name);
+}
+
+// Matches hostname against a DNS SAN or the common name.
+bool
+is_cert_for_hostname(X509 *cert, std::string_view hostname, char **matched_name)
+{
+  return validate_hostname(cert, hostname, false, matched_name);
+}
+
+// Matches addr against an IP SAN or, for compatibility, addr_text, the text form of addr, against a DNS SAN or the
+// common name.
+bool
+is_cert_for_ip(X509 *cert, sockaddr const *addr, std::string_view addr_text, char **matched_name)
+{
+  return (ats_is_ip(addr) && has_ip_san(cert, get_ip_san_bytes(addr))) || validate_hostname(cert, addr_text, false, matched_name);
+}
+
+// An IPv4-mapped IPv6 address yields its IPv4 bytes, the form an IPv4 iPAddress subjectAltName holds.
+std::string_view
+get_ip_san_bytes(sockaddr const *addr)
+{
+  std::string_view bytes{reinterpret_cast<char const *>(ats_ip_addr8_cast(addr)), ats_ip_addr_size(addr)};
+  if (addr->sa_family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(&ats_ip6_addr_cast(addr))) {
+    bytes.remove_prefix(12);
+  }
+  return bytes;
+}
+} // end anonymous namespace
 
 #if HAVE_SSL_CREDENTIAL_NEW_RAW_PUBLIC_KEY
 /** Continue a PERMISSIVE handshake past a failure it only warned about, keeping the failure in the verify result.
@@ -467,17 +525,8 @@ ssl_client_custom_verify_callback(SSL *ssl, uint8_t *out_alert)
       alert = SSL_alert_from_verify_result(err);
     }
 
-    if (accepted && check_name) {
-      char *matched_name = nullptr;
-      if (validate_hostname(leaf, sni_name, false, &matched_name)) {
-        Dbg(dbg_ctl_ssl_verify, "Hostname %.*s verified OK, matched %s", static_cast<int>(sni_name.length()), sni_name.data(),
-            matched_name);
-        ats_free(matched_name);
-      } else {
-        Warning("SNI (%.*s) not in certificate. Action=%s server=%s(%s)", static_cast<int>(sni_name.length()), sni_name.data(),
-                enforce_mode ? "Terminate" : "Continue", netvc->options.ssl_servername.get(), buff);
-        accepted = !enforce_mode;
-      }
+    if (accepted && check_name && !is_cert_for_origin(netvc, leaf, enforce_mode)) {
+      accepted = !enforce_mode;
     }
 
     // As on the other paths, the hook always runs and may only add rejection. It runs once for the
@@ -511,14 +560,27 @@ ssl_client_custom_verify_callback(SSL *ssl, uint8_t *out_alert)
 std::string_view
 next_hop_property_key(std::string_view sni, sockaddr const *remote_addr, char (&buffer)[INET6_ADDRSTRLEN])
 {
-  IpEndpoint ip;
-
-  // Matches NetVCOptions::set_sni_servername(), which drops an IP literal rather than send it.
-  if (!sni.empty() && ats_ip_pton(sni, &ip) != 0) {
-    return sni;
+  if (auto const sendable = NetVCOptions::get_sendable_sni(sni); !sendable.empty()) {
+    return sendable;
   }
   ats_ip_ntop(remote_addr, buffer, INET6_ADDRSTRLEN);
   return buffer;
+}
+
+bool
+next_hop_properties_match(NetVConnection *netvc, std::string_view property_key)
+{
+  auto const *ssl_netvc = dynamic_cast<SSLNetVConnection *>(netvc);
+  if (ssl_netvc == nullptr || ssl_netvc->next_hop_config_generation == 0) {
+    return false;
+  }
+
+  SNIConfig::scoped_config sni_config;
+
+  // The connection keeps the settings of the snapshot its handshake read. Entries from different
+  // snapshots cannot be compared, so a connection from before a reload carries no new requests.
+  return sni_config->generation == ssl_netvc->next_hop_config_generation &&
+         sni_config->get_property_config(property_key) == ssl_netvc->next_hop_property;
 }
 
 bool
@@ -600,9 +662,9 @@ origin_rpk_pin_matches([[maybe_unused]] NetVConnection *netvc, [[maybe_unused]] 
 }
 
 bool
-validate_server_certificate_hostname(NetVConnection *netvc, std::string_view hostname)
+validate_server_certificate_hostname(NetVConnection *netvc, std::string_view hostname, sockaddr const *destination)
 {
-  if (netvc == nullptr || hostname.empty() || netvc->options.verifyServerPolicy == YamlSNIConfig::Policy::DISABLED) {
+  if (netvc == nullptr || netvc->options.verifyServerPolicy == YamlSNIConfig::Policy::DISABLED) {
     return true;
   }
 
@@ -628,7 +690,7 @@ validate_server_certificate_hostname(NetVConnection *netvc, std::string_view hos
 #endif
 
   if (cert != nullptr) {
-    verified = validate_hostname(cert, hostname, false, &matched_name);
+    verified = is_cert_for_reference_identity(cert, hostname, destination, &matched_name);
     X509_free(cert);
   }
 

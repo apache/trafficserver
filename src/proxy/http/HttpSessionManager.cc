@@ -48,10 +48,28 @@ namespace
 {
 DbgCtl dbg_ctl_http_ss{"http_ss"};
 
+// The session's handshake took its client certificate and verification settings from its own sni.yaml
+// next-hop entry, so a request selecting a different entry must open its own connection.
+bool
+validate_next_hop(HttpSM *sm, NetVConnection *netvc)
+{
+  if (sm->t_state.scheme != URL_WKSIDX_HTTPS) {
+    return true;
+  }
+
+  char buffer[INET6_ADDRSTRLEN];
+
+  return next_hop_properties_match(netvc, sm->get_outbound_next_hop_key(buffer));
+}
+
 bool
 validate_session_origin_cert(HttpSM *sm, PoolableSession *session)
 {
   NetVConnection *netvc = session->get_netvc();
+  // A multiplexed session is matched to requests for other names, whose SNI check does not vouch for the entry.
+  if (session->is_multiplexing() && !validate_next_hop(sm, netvc)) {
+    return false;
+  }
   if (origin_presented_raw_public_key(netvc)) {
     // Deliberately not gated on multiplexing, the SNI match mask, the scheme, or NAME being in
     // verify_server_properties: only a pin set can vouch for this origin, and the pool key, a name or
@@ -62,7 +80,7 @@ validate_session_origin_cert(HttpSM *sm, PoolableSession *session)
   if (!session->is_multiplexing()) {
     return true;
   }
-  return validate_server_certificate_hostname(netvc, sm->get_outbound_sni_for_cert_verification());
+  return validate_server_certificate_hostname(netvc, sm->get_outbound_sni(), &sm->t_state.current.server->dst_addr.sa);
 }
 
 } // end anonymous namespace
@@ -171,10 +189,11 @@ ServerSessionPool::validate_sni(HttpSM *sm, NetVConnection *netvc)
   if (sm->t_state.scheme == URL_WKSIDX_HTTPS) {
     if (auto snis = netvc->get_service<TLSSNISupport>(); snis) {
       const char      *session_sni  = snis->get_sni_server_name();
-      std::string_view proposed_sni = sm->get_outbound_sni();
+      std::string_view proposed_sni = sm->get_outbound_wire_sni();
       Dbg(dbg_ctl_http_ss, "validate_sni proposed_sni=%.*s, sni=%s", static_cast<int>(proposed_sni.length()), proposed_sni.data(),
           session_sni);
-      retval = sni_matches(proposed_sni, session_sni);
+      // Under verify_with_name_source the wire SNI and the next-hop key come from different names.
+      retval = sni_matches(proposed_sni, session_sni) && validate_next_hop(sm, netvc);
     } else {
       retval = false;
     }
@@ -199,10 +218,8 @@ ServerSessionPool::validate_pinned_origin(HttpSM *sm, NetVConnection *netvc)
   // for each other, and sni.yaml can pin a different set for each.
   char buffer[INET6_ADDRSTRLEN];
 
-  return origin_rpk_pin_matches(netvc,
-                                next_hop_property_key(sm->get_outbound_sni(), &sm->t_state.current.server->dst_addr.sa, buffer),
-                                sm->get_outbound_verify_server_policy(), sm->t_state.txn_conf->ssl_client_ca_rpk_filename,
-                                sm->t_state.txn_conf->ssl_client_ca_cert_path);
+  return origin_rpk_pin_matches(netvc, sm->get_outbound_next_hop_key(buffer), sm->get_outbound_verify_server_policy(),
+                                sm->t_state.txn_conf->ssl_client_ca_rpk_filename, sm->t_state.txn_conf->ssl_client_ca_cert_path);
 }
 
 bool

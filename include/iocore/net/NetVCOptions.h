@@ -223,15 +223,25 @@ struct NetVCOptions {
   self &
   set_sni_servername(const char *name, size_t len)
   {
+    std::string_view const sni = name != nullptr ? get_sendable_sni({name, len}) : std::string_view{};
+
+    sni_servername = sni.empty() ? nullptr : ats_strndup(sni.data(), sni.size());
+    return *this;
+  }
+
+  /** Get the SNI a connection would send for @a name.
+
+      Literal IPv4 and IPv6 addresses are not permitted in "HostName" (RFC 6066 section 3), so a connection given one sends
+      no SNI. Code that predicts what a connection sends, such as session reuse matching, must apply the same rule.
+
+      @return @a name, or empty if @a name is an IP literal.
+  */
+  static std::string_view
+  get_sendable_sni(std::string_view name)
+  {
     IpEndpoint ip;
 
-    // Literal IPv4 and IPv6 addresses are not permitted in "HostName".(rfc6066#section-3)
-    if (name && len && ats_ip_pton(std::string_view(name, len), &ip) != 0) {
-      sni_servername = ats_strndup(name, len);
-    } else {
-      sni_servername = nullptr;
-    }
-    return *this;
+    return ats_ip_pton(name, &ip) == 0 ? std::string_view{} : name;
   }
 
   self &
@@ -259,14 +269,9 @@ struct NetVCOptions {
   self &
   set_sni_hostname(const char *name, size_t len)
   {
-    IpEndpoint ip;
+    std::string_view const sni = name != nullptr ? get_sendable_sni({name, len}) : std::string_view{};
 
-    // Literal IPv4 and IPv6 addresses are not permitted in "HostName".(rfc6066#section-3)
-    if (name && len && ats_ip_pton(std::string_view(name, len), &ip) != 0) {
-      sni_hostname = ats_strndup(name, len);
-    } else {
-      sni_hostname = nullptr;
-    }
+    sni_hostname = sni.empty() ? nullptr : ats_strndup(sni.data(), sni.size());
     return *this;
   }
 

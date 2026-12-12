@@ -220,11 +220,22 @@ public:
   std::string_view get_outbound_cert() const;
   /// @return the transaction's own proxy.config.ssl.client.verify.server.policy, or UNSET if it sets none.
   YamlSNIConfig::Policy get_outbound_verify_server_policy() const;
-  /// Return the name used by outbound TLS certificate name verification. This
-  /// usually matches @c get_outbound_sni() above, but adds fallbacks for reuse
-  /// checks that run after the original NetVCOptions are no longer being
-  /// built for those reuse situations.
-  std::string_view get_outbound_sni_for_cert_verification() const;
+  /// @return the name verify_with_name_source sends as SNI in place of @c get_outbound_sni(), or empty under other policies.
+  std::string_view get_outbound_sni_hostname() const;
+  /** Get the SNI a new origin connection for this transaction sends.
+
+      Session reuse matches on this, while certificate checks use @c get_outbound_sni(), which is what the handshake
+      verifies; the two differ under verify_with_name_source.
+
+      @return the SNI, or empty if the connection sends none.
+  */
+  std::string_view get_outbound_wire_sni() const;
+  /** Get the key that selects the sni.yaml next-hop properties a new origin connection for this transaction uses.
+
+      @param[out] buffer Storage for the destination address text, which the returned key may refer to.
+      @return the key, as next_hop_property_key() derives it for this transaction's SNI and destination.
+  */
+  std::string_view get_outbound_next_hop_key(char (&buffer)[INET6_ADDRSTRLEN]) const;
 
   void init(bool from_early_data = false);
 

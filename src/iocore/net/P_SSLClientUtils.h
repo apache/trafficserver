@@ -44,7 +44,7 @@ SSL_CTX *SSLCreateClientContext(const struct SSLConfigParams *params, const char
                                 const char *cert_path, const char *key_path);
 
 int  verify_callback(int preverify_ok, X509_STORE_CTX *ctx);
-bool validate_server_certificate_hostname(NetVConnection *netvc, std::string_view hostname);
+bool validate_server_certificate_hostname(NetVConnection *netvc, std::string_view hostname, sockaddr const *destination);
 
 /** @return the key that selects an outbound connection's sni.yaml next-hop properties.
 
@@ -59,6 +59,13 @@ bool validate_server_certificate_hostname(NetVConnection *netvc, std::string_vie
     @param buffer Storage for the address text, which the returned key may refer to.
  */
 std::string_view next_hop_property_key(std::string_view sni, sockaddr const *remote_addr, char (&buffer)[INET6_ADDRSTRLEN]);
+
+// Whether an established origin connection runs under the sni.yaml next-hop entry that a new
+// connection with property_key would select. The entry supplies the client certificate and the
+// verification settings, which a reused connection keeps from its own handshake. The connection's
+// entry is the one its handshake selected, so a connection from before an sni.yaml reload never
+// matches; neither does one that never started an outbound TLS handshake.
+bool next_hop_properties_match(NetVConnection *netvc, std::string_view property_key);
 
 /** @return true if the next hop presented an RFC 7250 raw public key on this origin connection.
 
