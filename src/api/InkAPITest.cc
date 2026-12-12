@@ -1451,6 +1451,18 @@ server_handler(TSCont contp, TSEvent event, void *data)
 {
   SDK_NetVConn_Params *params = static_cast<SDK_NetVConn_Params *>(TSContDataGet(contp));
 
+  if (params == nullptr) {
+    // The test is over, but its listener stays open for the rest of the process: the TSNetAccept test
+    // drops its action, and TSPortDescriptorAccept returns none to cancel. So this continuation is never
+    // destroyed. Close any late connection and ignore other events.
+    if (event == TS_EVENT_NET_ACCEPT) {
+      TSVConnClose(static_cast<TSVConn>(data));
+    } else {
+      Dbg(dbg_ctl_SockServer, "server_handler: event %d after the test ended, ignored", event);
+    }
+    return 1;
+  }
+
   if (event == TS_EVENT_NET_ACCEPT) {
     // Kick off a read so that we can receive an EOS event.
     SDK_RPRINT(params->test, params->api, "ServerEvent NET_ACCEPT", TC_PASS, "ok");
@@ -1460,18 +1472,18 @@ server_handler(TSCont contp, TSEvent event, void *data)
   } else if (event == TS_EVENT_VCONN_EOS) {
     // The server end of the test passes if it receives an EOF event. This means that it must have
     // connected to the endpoint. Since this always happens *after* the accept, we know that it is
-    // safe to delete the params.
-    TSContDestroy(contp);
-
+    // safe to delete the params. The continuation stays alive with no data; see above.
     SDK_RPRINT(params->test, params->api, "ServerEvent EOS", TC_PASS, "ok");
     *params->pstatus = REGRESSION_TEST_PASSED;
     delete params;
+    TSContDataSet(contp, nullptr);
   } else if (event == TS_EVENT_VCONN_READ_READY) {
     SDK_RPRINT(params->test, params->api, "ServerEvent READ_READY", TC_PASS, "ok");
   } else {
     SDK_RPRINT(params->test, params->api, "ServerEvent", TC_FAIL, "received unexpected event %d", event);
     *params->pstatus = REGRESSION_TEST_FAILED;
     delete params;
+    TSContDataSet(contp, nullptr);
   }
 
   return 1;
