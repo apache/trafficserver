@@ -79,7 +79,18 @@ def configure_origin(services: ServiceFactory) -> OriginServer:
     """
 
     origin = services.origin("server")
-    for path in ("/current", "/previous", "/unknown", "/grease", "/plain", "/after-failed-reload", "/rotated", "/h3"):
+    for path in (
+        "/current",
+        "/previous",
+        "/unknown",
+        "/grease",
+        "/plain",
+        "/after-failed-reload",
+        "/rotated",
+        "/h3",
+        "/delayed",
+        "/delayed-h3",
+    ):
         origin.add_response(
             {"headers": f"GET {path} HTTP/1.1\r\nHost: {INNER_NAME}\r\n\r\n"},
             {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n", "body": "ok"},
@@ -401,3 +412,43 @@ def test_tls_ech_public_name_certificate(ats_factory: ATSFactory) -> None:
     # The names are checked in file order, so a warning for foo.com would already be in the log.
     diags = wait_for_file_lines(ats.diags_log, r"no certificate covers the ECH public name uncovered\.example", 1)
     assert "no certificate covers the ECH public name foo.com" not in diags, diags
+
+
+def test_tls_ech_delayed_client_hello_hook(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    """A ClientHello hook that holds the handshake does not make ATS count the same ECH ClientHello again.
+
+    The TLS library calls the ClientHello callback again when the held handshake resumes. quiche and
+    OpenSSL's QUIC stack also call it again while the hook is paused, which is where a repeated count
+    would show.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param curl: Transport-aware curl command runner.
+    """
+    if not ats_factory.has_feature("TS_USE_ECH"):
+        pytest.skip("ATS was built without ECH support")
+    if not curl_has_ech():
+        pytest.skip("curl was built without ECH support")
+    if curl.uses_uds:
+        pytest.skip("ECH requires a TLS listener")
+    quic = ats_factory.has_feature("TS_USE_QUIC") and Curl.supports("http3")
+
+    _origin = configure_origin(services)
+    _tunnel_origin = configure_tunnel_origin(services)
+    _ats = configure_ats(ats_factory, _origin=_origin, _tunnel_origin=_tunnel_origin, enable_quic=quic)
+    # A ClientHello hook that reenables the connection two seconds later.
+    _ats.copy_custom_plugin("{AtsTestPluginsDir}/ssl_hook_test.so")
+    _ats.plugin_config.add_line("ssl_hook_test.so -client_hello=1")
+    _origin.start()
+    _tunnel_origin.start()
+    _ats.start()
+
+    current = config_list("ech-current.pem")
+    paths = [("/delayed", False)] + ([("/delayed-h3", True)] if quic else [])
+    for path, http3 in paths:
+        accepted = metric(_ats, "proxy.process.ssl.total_ech_accepted")
+        not_accepted = metric(_ats, "proxy.process.ssl.total_ech_not_accepted")
+        result = request(path, ("hard", f"ecl:{current}"), _ats=_ats, _curl=curl, http3=http3)
+        assert result.returncode == 0, result.output
+        assert metric(_ats, "proxy.process.ssl.total_ech_accepted") == accepted + 1, path
+        assert metric(_ats, "proxy.process.ssl.total_ech_not_accepted") == not_accepted, path

@@ -707,8 +707,13 @@ ssl_client_hello_callback(const SSL_CLIENT_HELLO *client_hello)
   // hooks, and the SNI actions and any certificate context selection have already run.
   if (es == nullptr || !es->resuming_client_hello_hooks()) {
     // Before anything selects a per-name context, while the context the connection started from,
-    // which holds any ECH keys, is still in place.
-    if (!TLSECH::on_client_hello(s, ch)) {
+    // which holds any ECH keys, is still in place. Only before the first ClientHello hook, as quiche
+    // also calls back while a hook is paused, which resuming_client_hello_hooks() does not cover. A
+    // renegotiation ClientHello comes after the ClientHello hooks have finished and is checked on its own.
+    auto const *basic_support    = TLSBasicSupport::getInstance(s);
+    bool const  is_ech_check_due = es == nullptr || !es->calledHooks(TS_EVENT_SSL_CLIENT_HELLO) ||
+                                  (basic_support != nullptr && basic_support->is_tls_handshake_complete());
+    if (is_ech_check_due && !TLSECH::on_client_hello(s, ch)) {
 #if HAVE_SSL_CTX_SET_CLIENT_HELLO_CB
       *al = SSL_AD_ILLEGAL_PARAMETER;
 #elif HAVE_SSL_CTX_SET_SELECT_CERTIFICATE_CB
