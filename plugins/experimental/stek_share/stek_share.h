@@ -127,6 +127,8 @@ public:
   // Raft launcher.
   nuraft::raft_launcher raft_launcher;
 
+  // Set by a reload so a running STEK updater leaves its key loop and starts over; the updater clears it when it does.
+  // start_stek_updater() also clears it before creating the first thread, since a reload can set it while no updater runs.
   std::atomic<bool> config_reloading = false;
 
   // When was STEK last updated.

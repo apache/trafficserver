@@ -50,6 +50,11 @@ static const nuraft::raft_params::return_method_type CALL_TYPE = nuraft::raft_pa
 
 static std::string conf_file_path;
 
+// The shutdown hook, reload, and the part of startup that launches raft and the updater all hold one mutex, so none of
+// them overlaps another. Startup or a reload that runs after the hook sees this and starts nothing: a raft server or
+// updater started then would never be stopped.
+static bool has_shutdown_started = false;
+
 std::shared_ptr<PluginConfig> plugin_config;
 std::shared_mutex             plugin_config_mutex;
 
@@ -59,6 +64,7 @@ std::shared_mutex             plugin_config_old_mutex;
 int          load_config_from_file();
 int          init_raft(nuraft::ptr<nuraft::state_machine> sm_instance, std::shared_ptr<PluginConfig> config);
 static void *stek_updater(void *arg);
+static void  start_stek_updater();
 
 std::shared_ptr<PluginConfig>
 get_scoped_config(bool backup = false)
@@ -92,6 +98,8 @@ static int
 shutdown_handler(TSCont /* contp ATS_UNUSED */, TSEvent event, void * /* edata ATS_UNUSED */)
 {
   if (event == TS_EVENT_LIFECYCLE_SHUTDOWN) {
+    has_shutdown_started = true;
+    Dbg(dbg_ctl, "Shutting down: stopping the STEK updater and Raft.");
     // Stop the updater before tearing raft down: it calls into the raft server
     // and dereferences the state machine, which shutdown() stops and reset() frees.
     plugin_threads.terminate();
@@ -110,6 +118,10 @@ message_handler(TSCont /* contp ATS_UNUSED */, TSEvent event, void *edata)
     if (strcmp(PLUGIN_NAME, msg->tag) == 0) { // Message is for us
       if (msg->data_size) {
         if (strncmp(reinterpret_cast<char *>(const_cast<void *>(msg->data)), "reload", msg->data_size) == 0) {
+          if (has_shutdown_started) {
+            Dbg(dbg_ctl, "Ignoring reload during shutdown.");
+            return TS_EVENT_NONE;
+          }
           // TODO: If in the middle of generating a new STEK, maybe block until new STEK has been generated?
           //       Not a big problem since new STEK is only generated once every few hours.
           Dbg(dbg_ctl, "Reloading configurations...");
@@ -121,12 +133,16 @@ message_handler(TSCont /* contp ATS_UNUSED */, TSEvent event, void *edata)
             if (init_raft(nuraft::cs_new<STEKShareSM>(), config) == 0) {
               backup_config(config);
               Dbg(dbg_ctl, "Server ID: %d, Endpoint: %s", config->server_id, config->endpoint.c_str());
+              start_stek_updater();
+            } else if (auto config_old = get_scoped_config(true); !config_old) {
+              // Only a config that started raft is backed up, so after a failed startup there is none to go back to.
+              TSError("[%s] Raft initialization failed with new config, and no earlier config started Raft.", PLUGIN_NAME);
             } else {
               TSError("[%s] Raft initialization failed with new config, retrying with old config.", PLUGIN_NAME);
-              auto config_old = get_scoped_config(true);
               restore_config(config_old);
-              if (init_raft(nuraft::cs_new<STEKShareSM>(), std::move(config_old)) == 0) {
-                Dbg(dbg_ctl, "Server ID: %d, Endpoint: %s", config->server_id, config->endpoint.c_str());
+              if (init_raft(nuraft::cs_new<STEKShareSM>(), config_old) == 0) {
+                Dbg(dbg_ctl, "Server ID: %d, Endpoint: %s", config_old->server_id, config_old->endpoint.c_str());
+                start_stek_updater();
               } else {
                 TSEmergency("[%s] Raft initialization failed with old config.", PLUGIN_NAME);
               }
@@ -135,7 +151,7 @@ message_handler(TSCont /* contp ATS_UNUSED */, TSEvent event, void *edata)
             TSError("[%s] Config reload failed.", PLUGIN_NAME);
           }
         } else {
-          TSError("[%s] Unexpected msg %*.s", PLUGIN_NAME, static_cast<int>(msg->data_size),
+          TSError("[%s] Unexpected msg %.*s", PLUGIN_NAME, static_cast<int>(msg->data_size),
                   reinterpret_cast<char *>(const_cast<void *>(msg->data)));
         }
       }
@@ -160,16 +176,21 @@ cert_verification(const std::string &sn)
 int
 init_raft(nuraft::ptr<nuraft::state_machine> sm_instance, std::shared_ptr<PluginConfig> config)
 {
+  // Pass the launcher these local pointers and judge success by the server it returns, not by reading back the shared
+  // members that reset() clears. Every caller holds lifecycle_mutex, which keeps the shutdown hook out until this returns.
+  nuraft::ptr<nuraft::state_mgr> smgr_instance =
+    nuraft::cs_new<STEKShareSMGR>(config->server_id, config->endpoint, config->server_list);
+
   // State manager.
   {
     std::unique_lock lock(stek_share_server.smgr_mutex);
-    stek_share_server.smgr_instance = nuraft::cs_new<STEKShareSMGR>(config->server_id, config->endpoint, config->server_list);
+    stek_share_server.smgr_instance = smgr_instance;
   }
 
   // State machine.
   {
     std::unique_lock lock(stek_share_server.sm_mutex);
-    stek_share_server.sm_instance = std::move(sm_instance);
+    stek_share_server.sm_instance = sm_instance;
   }
 
   // ASIO options.
@@ -194,14 +215,15 @@ init_raft(nuraft::ptr<nuraft::state_machine> sm_instance, std::shared_ptr<Plugin
   params.return_method_ = CALL_TYPE;
 
   // Initialize Raft server.
+  nuraft::ptr<nuraft::raft_server> raft_instance;
   {
     std::unique_lock lock(stek_share_server.raft_mutex);
-    stek_share_server.raft_instance = stek_share_server.raft_launcher.init(
-      stek_share_server.sm_instance, stek_share_server.smgr_instance, nullptr, config->port, asio_opts, params);
+    raft_instance =
+      stek_share_server.raft_launcher.init(std::move(sm_instance), smgr_instance, nullptr, config->port, asio_opts, params);
+    stek_share_server.raft_instance = raft_instance;
   }
 
-  std::shared_lock lock(stek_share_server.raft_mutex);
-  if (!stek_share_server.raft_instance) {
+  if (!raft_instance) {
     Dbg(dbg_ctl, "Failed to initialize launcher.");
     return -1;
   }
@@ -546,6 +568,27 @@ stek_updater(void * /* arg ATS_UNUSED */)
   return nullptr;
 }
 
+// Starts the STEK updater unless one was already started. Startup starts it once raft is up. If startup could not start
+// raft, the first reload that does starts it instead, so the node still installs shared keys. Callers hold
+// lifecycle_mutex.
+static void
+start_stek_updater()
+{
+  static bool was_updater_started = false;
+  if (was_updater_started) {
+    return;
+  }
+  // A reload sets this to restart a running updater's loop. None is running yet, so a reload that got here would
+  // otherwise make the new updater install its initial key and then replace it at once.
+  stek_share_server.config_reloading = false;
+  if (TSThread updater = TSThreadCreate(stek_updater, nullptr); updater != nullptr) {
+    plugin_threads.store(updater);
+    was_updater_started = true;
+  } else {
+    TSError("[%s] Failed to create the STEK updater thread.", PLUGIN_NAME);
+  }
+}
+
 void
 TSPluginInit(int argc, const char *argv[])
 {
@@ -555,34 +598,52 @@ TSPluginInit(int argc, const char *argv[])
   info.vendor_name   = (char *)("ats");
   info.support_email = (char *)("ats-devel@yahooinc.com");
 
-  TSLifecycleHookAdd(TS_LIFECYCLE_SHUTDOWN_HOOK, TSContCreate(shutdown_handler, nullptr));
-
   if (TSPluginRegister(&info) != TS_SUCCESS) {
     TSError("[%s] Plugin registration failed.", PLUGIN_NAME);
     return;
   }
 
-  TSLifecycleHookAdd(TS_LIFECYCLE_MSG_HOOK, TSContCreate(message_handler, nullptr));
+  // A plugin listed twice in the plugin config is loaded into the same image and its TSPluginInit() runs again. There is
+  // only one raft launcher, updater and config, so a second run would take the launcher and raft state away from the
+  // running server, leaving shutdown unable to stop it, and would add a second shutdown and message hook under a second
+  // lifecycle mutex. Only the first entry is used, even if it failed to start; if it named a config, a reload of that
+  // config can still start it. The check comes after TSPluginRegister() because the loader treats a plugin that never
+  // registers as fatal. Plugins load one at a time on the main thread, so this flag needs no lock.
+  static bool was_initialized = false;
+  if (was_initialized) {
+    TSError("[%s] Only the first plugin entry (config '%s') is used; ignoring the duplicate entry with config '%s'.", PLUGIN_NAME,
+            conf_file_path.empty() ? "none" : conf_file_path.c_str(), argc < 2 ? "none" : argv[1]);
+    return;
+  }
+  was_initialized = true;
+
+  TSMutex lifecycle_mutex = TSMutexCreate();
+  TSLifecycleHookAdd(TS_LIFECYCLE_SHUTDOWN_HOOK, TSContCreate(shutdown_handler, lifecycle_mutex));
 
   if (argc < 2) {
     TSError("[%s] Must specify config file.", PLUGIN_NAME);
   } else {
     conf_file_path = argv[1];
     if (load_config_from_file() == 0) {
-      auto config = get_scoped_config();
-      if (init_raft(nuraft::cs_new<STEKShareSM>(), config) == 0) {
+      // The event threads are already running, so a SIGTERM can run the shutdown hook while this is still going. Under
+      // the lock the hook sees either nothing started or a server and an updater it can stop.
+      TSMutexLock(lifecycle_mutex);
+      if (has_shutdown_started) {
+        Dbg(dbg_ctl, "Shutdown began during plugin init, not starting Raft.");
+      } else if (auto config = get_scoped_config(); init_raft(nuraft::cs_new<STEKShareSM>(), config) == 0) {
         backup_config(config);
         Dbg(dbg_ctl, "Server ID: %d, Endpoint: %s", config->server_id, config->endpoint.c_str());
-        if (TSThread updater = TSThreadCreate(stek_updater, nullptr); updater != nullptr) {
-          plugin_threads.store(updater);
-        } else {
-          TSError("[%s] Failed to create the STEK updater thread.", PLUGIN_NAME);
-        }
+        start_stek_updater();
       } else {
         TSError("[%s] Raft initialization failed.", PLUGIN_NAME);
       }
+      TSMutexUnlock(lifecycle_mutex);
     } else {
       TSError("[%s] Config load failed.", PLUGIN_NAME);
     }
   }
+
+  // Registered last: a reload that ran before startup takes lifecycle_mutex would start a raft server that the startup
+  // init_raft() then replaces without stopping it.
+  TSLifecycleHookAdd(TS_LIFECYCLE_MSG_HOOK, TSContCreate(message_handler, lifecycle_mutex));
 }
