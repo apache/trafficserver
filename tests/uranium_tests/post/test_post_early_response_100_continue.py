@@ -71,9 +71,16 @@ def test_post_early_response_100_continue(ats_factory: ATSFactory, services: Ser
     if case == "reuse":
         assert "COMPLETE-POST STATUS HTTP/1.1 200 OK" in result.stdout, result.output
     else:
-        assert "EARLY-POST CLIENT-CLOSE True" in result.stdout, result.output
+        if case == "interim":
+            # ATS forwards the 199 as an interim response, so there is no final response
+            # to carry a close.  The origin checks above show that ATS does not reuse the
+            # origin connection for the probe.
+            assert re.search(r"EARLY-POST STATUS HTTP/1\.1 199", result.stdout), result.output
+        else:
+            assert "EARLY-POST CLIENT-CLOSE True" in result.stdout, result.output
         assert "PROBE STATUS HTTP/1.1 200 OK" in result.stdout, result.output
         if case == "plain":
             assert re.search(r"EARLY-POST STATUS HTTP/1\.1 420", result.stdout), result.output
     ats.stop()
-    assert ("Origin is owed request body bytes" in ats.traffic_out.read_text()) == (case != "reuse")
+    # Only a final response that arrives before the body leaves the origin owed.
+    assert ("Origin is owed request body bytes" in ats.traffic_out.read_text()) == (case in ("expect", "plain"))
