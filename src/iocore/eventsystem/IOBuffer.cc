@@ -1091,6 +1091,10 @@ MIOBufferAccessor::reader_for(IOBufferReader *areader)
   if (entry == areader) {
     return;
   }
+  if (areader == nullptr) {
+    clear();
+    return;
+  }
   mbuf  = areader->mbuf;
   entry = areader;
   ink_assert(mbuf);

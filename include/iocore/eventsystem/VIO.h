@@ -106,6 +106,12 @@ public:
   {
     buffer.writer_for(writer);
   }
+  /**
+    Set the reader the operation consumes from, or clear it with nullptr.
+
+    The VIO does not own the reader and is not told when it is freed, so the
+    reader must stay alive for as long as the VIO is used.
+  */
   void
   set_reader(IOBufferReader *reader)
   {
