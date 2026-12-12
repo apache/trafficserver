@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <algorithm>
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -41,6 +42,7 @@
 #include "proxy/http/remap/RemapPluginInfo.h"
 #include "tscore/ink_cap.h"
 #include "tscore/Filenames.h"
+#include "tscore/Diags.h"
 #include <yaml-cpp/yaml.h>
 #include <yaml-cpp/eventhandler.h>
 
@@ -746,15 +748,68 @@ names_open_file(int fd, const char *path)
   struct stat held, named;
   return fstat(fd, &held) == 0 && lstat(path, &named) == 0 && held.st_dev == named.st_dev && held.st_ino == named.st_ino;
 }
+
+std::mutex                             s_live_checks_mutex; ///< Guards s_live_checks and each one's _check_files.
+std::vector<const InlineConfigFiles *> s_live_checks;       ///< The config checks that exist in this process.
+DiagsCleanupFunc                       s_prior_diags_cleanup = nullptr;
+std::once_flag                         s_diags_cleanup_installed;
 } // namespace
 
-InlineConfigFiles::InlineConfigFiles(std::string config_dir, bool is_check)
-  : _config_dir(std::move(config_dir)), _is_check(is_check)
+/// Diags cleanup function, run by Fatal() before it ends the process with
+/// _exit(), which skips the InlineConfigFiles destructor. The process still
+/// holds each file's lock, so each name still leads to this check's file,
+/// except on a file system without locks, where a starting traffic_server may
+/// already have removed it. Diags may run this more than once; a later pass
+/// finds the names gone.
+void
+InlineConfigFiles::remove_live_check_files()
 {
+  // try_lock: a lock held by a thread that no longer runs, as in a process
+  // forked from a multithreaded one, would hang the exit. While the lock is
+  // busy, as when another thread is listing a check's file or is in its own
+  // Fatal(), files can stay; the next startup that runs as the check's user or
+  // as root removes them.
+  if (std::unique_lock lock{s_live_checks_mutex, std::try_to_lock}; lock.owns_lock()) {
+    const pid_t self = getpid();
+    for (const auto *check : s_live_checks) {
+      // A process that a plugin forks inherits this list but did not make the files.
+      if (check->_owner != self) {
+        continue;
+      }
+      for (const auto &file : check->_check_files) {
+        unlink(file.path.c_str());
+      }
+    }
+  }
+  if (s_prior_diags_cleanup != nullptr) {
+    s_prior_diags_cleanup();
+  }
+}
+
+InlineConfigFiles::InlineConfigFiles(std::string config_dir, bool is_check)
+  : _config_dir(std::move(config_dir)), _is_check(is_check), _owner(getpid())
+{
+  if (!_is_check) {
+    return;
+  }
+  // Installed once: a cleanup function set later may already call this one,
+  // and putting this one back in front of it would make each call the other.
+  std::call_once(s_diags_cleanup_installed, [] {
+    if (Diags *d = diags(); d != nullptr) {
+      s_prior_diags_cleanup = d->cleanup_func;
+      d->cleanup_func       = remove_live_check_files;
+    }
+  });
+  std::lock_guard lock{s_live_checks_mutex};
+  s_live_checks.push_back(this);
 }
 
 InlineConfigFiles::~InlineConfigFiles()
 {
+  if (_is_check) {
+    std::lock_guard lock{s_live_checks_mutex};
+    std::erase(s_live_checks, this);
+  }
   // Unlink before the lock is released: while this check holds it, startup
   // cleanup leaves the file alone, so the name is still this check's file. Each
   // file's descriptor, and with it the lock, closes after this loop.
@@ -786,10 +841,10 @@ InlineConfigFiles::write(const PluginYAMLEntry &entry, int index)
   ats_scoped_fd fd;
   if (_is_check) {
     // cleanup_inline_configs() matches the .check. name too, so the next
-    // startup removes the files a plugin's Fatal() leaves behind. A starting
-    // traffic_server can remove the new file before this check locks it; the
-    // name then no longer leads to the locked file, and the check makes
-    // another.
+    // startup removes the files of a check that crashed, when it runs as the
+    // check's user or as root. A starting traffic_server can remove the new
+    // file before this check locks it; the name then no longer leads to the
+    // locked file, and the check makes another.
     constexpr int attempts = 5;
     for (int i = 0; !fd.isValid() && i < attempts; ++i) {
       path = base;
@@ -800,14 +855,8 @@ InlineConfigFiles::write(const PluginYAMLEntry &entry, int index)
                            strerror(errno));
         return result;
       }
-      // Readable by a traffic_server running as another user, which must open
-      // a check's file to take its lock before it removes it.
-      if (fchmod(candidate.get(), 0644) != 0) {
-        int err = errno;
-        unlink(path.c_str());
-        result.errata.note("failed to create the inline config file {} for {}: {}", path, entry.path, strerror(err));
-        return result;
-      }
+      // mkostemps() creates the file with mode 0600 under the umask: startup's
+      // mode for the same text without its group and other bits.
       int rc;
       while ((rc = flock(candidate.get(), LOCK_EX)) != 0 && errno == EINTR) {}
       if (rc != 0 && flock_unsupported(errno)) {
@@ -841,11 +890,17 @@ InlineConfigFiles::write(const PluginYAMLEntry &entry, int index)
     }
   }
 
-  auto n   = ::write(fd.get(), entry.config_literal.data(), entry.config_literal.size());
-  int  err = errno;
+  // A check lists the file before writing it, so a Fatal() from another
+  // plugin thread meanwhile still removes it.
+  int out = fd.get();
   if (_is_check) {
+    std::lock_guard lock{s_live_checks_mutex};
     _check_files.push_back({path, std::move(fd)});
+    out = _check_files.back().fd.get();
   }
+
+  auto n   = ::write(out, entry.config_literal.data(), entry.config_literal.size());
+  int  err = errno;
 
   if (n < 0) {
     result.errata.note("failed to write the inline config file {} for {}: {}", path, entry.path, strerror(err));
@@ -916,9 +971,9 @@ remove_unlocked_check_file(const std::filesystem::path &path)
   if (!fd.isValid()) {
     int err = errno;
     // A check never makes a link, so a link to a regular file with a check's
-    // name is removed; FreeBSD reports one as EMLINK. A file this
-    // traffic_server cannot read may be another user's check that has yet to
-    // set its mode, so it stays.
+    // name is removed; FreeBSD reports one as EMLINK. Only the user that ran a
+    // check can read its file, so a file this traffic_server cannot read may
+    // be another user's running check, and it stays.
     if (err == ELOOP || err == EMLINK) {
       std::error_code ec;
       if (!std::filesystem::remove(path, ec) && ec) {
@@ -926,7 +981,8 @@ remove_unlocked_check_file(const std::filesystem::path &path)
                 ec.message().c_str());
       }
     } else if (err != ENOENT) {
-      Warning("%s: left the inline config file %s: %s", ts::filename::PLUGIN_YAML, path.c_str(), strerror(err));
+      Warning("%s: left the inline config file %s, which may be another user's config check: %s", ts::filename::PLUGIN_YAML,
+              path.c_str(), strerror(err));
     }
     return;
   }

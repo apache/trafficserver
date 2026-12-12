@@ -35,8 +35,10 @@
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 #include "proxy/Plugin.h"
+#include "tscore/Diags.h"
 
 namespace
 {
@@ -729,6 +731,18 @@ read_file(const std::string &path)
   std::ifstream f(path);
   return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
+
+std::vector<std::string>
+check_files_in(const std::string &dir)
+{
+  std::vector<std::string> names;
+  for (const auto &entry : std::filesystem::directory_iterator(dir)) {
+    if (auto name = entry.path().filename().string(); name.find(".check.") != std::string::npos) {
+      names.push_back(name);
+    }
+  }
+  return names;
+}
 } // namespace
 
 // verify_config does not take the server's process lock, so a traffic_server
@@ -748,10 +762,6 @@ TEST_CASE("inline config - startup cleanup keeps a running check's file", "[plug
 
   REQUIRE(std::filesystem::exists(written.value));
   CHECK(read_file(written.value) == "set-header X-Check 1\n");
-  // Readable by a traffic_server running as another user, like startup's.
-  struct stat st;
-  REQUIRE(stat(written.value.c_str(), &st) == 0);
-  CHECK((st.st_mode & 0777) == 0644);
 }
 
 // A starting traffic_server is a separate process: run cleanup in a child so
@@ -789,7 +799,7 @@ TEST_CASE("inline config - startup cleanup removes leftover files", "[plugin_yam
     std::ofstream(path) << "x\n";
     return path;
   };
-  // A check that a plugin ended with Fatal() leaves its file unlocked.
+  // A check that crashed leaves its file unlocked.
   auto ended_check = make(".xdebug_inline_1.check.Ab12Cd.conf");
   auto startup     = make(".xdebug_inline_2.conf");
   auto other       = make("records.yaml");
@@ -817,8 +827,8 @@ TEST_CASE("inline config - startup cleanup removes leftover files", "[plugin_yam
   CHECK(std::filesystem::exists(running.value));
 }
 
-// A file this traffic_server cannot read may be another user's check that has
-// yet to make its file readable.
+// Only the user that ran a check can read its file, so a file this
+// traffic_server cannot read may be another user's running check.
 TEST_CASE("inline config - startup cleanup keeps a check file it cannot read", "[plugin_yaml]")
 {
   TempConfigDir dir("inline_unreadable");
@@ -873,4 +883,124 @@ TEST_CASE("inline config - startup writes and replaces its own file", "[plugin_y
   }
   // Startup's files stay for the running plugins.
   CHECK(read_file(path) == "second\n");
+}
+
+// Startup creates its file with mode 0644 under the process umask, so a
+// restrictive umask keeps inline text from other users. A check's copy of the
+// same text must not be readable by anyone startup's file is hidden from.
+TEST_CASE("inline config - a check's file is no more readable than startup's", "[plugin_yaml]")
+{
+  auto          mask = GENERATE(mode_t{0077}, mode_t{0027}, mode_t{0022});
+  TempConfigDir dir("inline_check_mode");
+
+  mode_t            saved = umask(mask);
+  InlineConfigFiles startup(dir.path(), false);
+  InlineConfigFiles check(dir.path(), true);
+  auto              from_startup = startup.write(inline_entry("secret\n"), 1);
+  auto              from_check   = check.write(inline_entry("secret\n"), 1);
+  umask(saved);
+  REQUIRE(from_startup.ok());
+  REQUIRE(from_check.ok());
+
+  struct stat startup_st, check_st;
+  REQUIRE(stat(from_startup.value.c_str(), &startup_st) == 0);
+  REQUIRE(stat(from_check.value.c_str(), &check_st) == 0);
+  const mode_t startup_mode = startup_st.st_mode & 0777;
+  const mode_t check_mode   = check_st.st_mode & 0777;
+  INFO("umask 0" << std::oct << mask << ", startup 0" << startup_mode << ", check 0" << check_mode);
+  CHECK((check_mode & ~startup_mode) == 0);
+  CHECK((check_mode & 0077) == 0);
+}
+
+// ink_fatal() ends the process with this status.
+constexpr int fatal_exit_status = 70;
+
+// Fatal() ends the process with _exit(), so no destructor runs. A plugin's
+// own thread can call it, not only the thread that wrote the files.
+TEST_CASE("inline config - a plugin's Fatal() removes the check's files", "[plugin_yaml]")
+{
+  TempConfigDir dir("inline_check_fatal");
+  constexpr int write_failed = 3;
+
+  pid_t pid = fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0) {
+    InlineConfigFiles check(dir.path(), true);
+    auto              written = check.write(inline_entry("x\n"), 1);
+    if (!written.ok() || !std::filesystem::exists(written.value)) {
+      _exit(write_failed);
+    }
+    std::thread([] { Fatal("a plugin stopped the config check"); }).join();
+    _exit(write_failed);
+  }
+  int status = 0;
+  REQUIRE(waitpid(pid, &status, 0) == pid);
+  REQUIRE(WIFEXITED(status));
+  REQUIRE(WEXITSTATUS(status) == fatal_exit_status);
+  CHECK(check_files_in(dir.path()).empty());
+}
+
+// A process that a plugin forks inherits a copy of the check's file list but
+// did not make the files, so its Fatal() leaves them to the check.
+TEST_CASE("inline config - Fatal() in a plugin's child keeps the check's files", "[plugin_yaml]")
+{
+  TempConfigDir     dir("inline_check_fatal_child");
+  InlineConfigFiles check(dir.path(), true);
+  auto              written = check.write(inline_entry("x\n"), 1);
+  REQUIRE(written.ok());
+
+  pid_t pid = fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0) {
+    Fatal("a plugin's child process stopped");
+  }
+  int status = 0;
+  REQUIRE(waitpid(pid, &status, 0) == pid);
+  REQUIRE(WIFEXITED(status));
+  REQUIRE(WEXITSTATUS(status) == fatal_exit_status);
+  CHECK(std::filesystem::exists(written.value));
+}
+
+namespace
+{
+DiagsCleanupFunc earlier_cleanup = nullptr;
+
+/// A cleanup function installed after a check's, keeping the check's as its prior one.
+void
+later_cleanup()
+{
+  if (earlier_cleanup != nullptr) {
+    earlier_cleanup();
+  }
+}
+} // namespace
+
+// Diags has one cleanup function. A second check must not put its own back in
+// front of a later one that already calls it, or each would call the other
+// until the stack ran out.
+TEST_CASE("inline config - a second check keeps a later Diags cleanup function", "[plugin_yaml]")
+{
+  TempConfigDir dir("inline_check_cleanup_chain");
+  constexpr int write_failed = 3;
+
+  pid_t pid = fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0) {
+    // Optimized builds can turn the two functions calling each other into a
+    // loop that never ends; the alarm makes that fail the test, not hang it.
+    alarm(30);
+    InlineConfigFiles first(dir.path(), true);
+    earlier_cleanup       = diags()->cleanup_func;
+    diags()->cleanup_func = later_cleanup;
+    InlineConfigFiles second(dir.path(), true);
+    if (!first.write(inline_entry("a\n"), 1).ok() || !second.write(inline_entry("b\n"), 2).ok()) {
+      _exit(write_failed);
+    }
+    Fatal("a plugin stopped the config check");
+  }
+  int status = 0;
+  REQUIRE(waitpid(pid, &status, 0) == pid);
+  REQUIRE(WIFEXITED(status));
+  REQUIRE(WEXITSTATUS(status) == fatal_exit_status);
+  CHECK(check_files_in(dir.path()).empty());
 }

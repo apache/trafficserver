@@ -267,9 +267,12 @@ file a unique name (e.g. ``<config_dir>/.header_rewrite_inline_1.check.Ab12Cd.co
 so it does not change the files that a running |TS| and its plugins use, and
 removes them once plugin loading is done. A |TS| that starts while a check runs
 leaves the check's files alone, except on a file system without file locks,
-where a starting |TS| can remove them and the check logs a warning. A plugin
-that stops the check with a fatal error leaves them behind, and the next
-startup removes them.
+where a starting |TS| can remove them and the check logs a warning. Only the
+user that runs the check can read its files. The check normally removes them
+as well when a plugin stops it with a fatal error. A check that ends any other
+way, such as a crash, leaves them behind. The next startup removes them if it
+runs as the same user as the check or as root, and otherwise leaves them and
+logs a warning.
 
 This works equally well for plugins that read YAML configuration files.
 The block scalar preserves quoting and formatting that some YAML-consuming
