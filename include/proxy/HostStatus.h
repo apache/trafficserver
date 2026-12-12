@@ -36,8 +36,13 @@
 #include "tscore/Layout.h"
 #include "tsutil/Bravo.h"
 
+#include <atomic>
 #include <ctime>
+#include <iterator>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <sstream>
 #include <unordered_map>
 
@@ -46,6 +51,19 @@ static const std::string stat_prefix = "proxy.process.host_status.";
 
 static const constexpr char *HostStatusNames[3] = {"HOST_STATUS_INIT", "HOST_STATUS_DOWN", "HOST_STATUS_UP"};
 static const constexpr char *ReasonStatus[2]    = {"UP", "DOWN"};
+
+/** Printable name for a host status.
+ *
+ * Safe for any value. Values outside the enumeration yield a name that HostStatRec::parse() rejects, so a corrupt
+ * status cannot be restored from the persistent store.
+ */
+inline const char *
+host_status_name(TSHostStatus status)
+{
+  auto const idx = static_cast<unsigned int>(status);
+
+  return idx < std::size(HostStatusNames) ? HostStatusNames[idx] : "HOST_STATUS_INVALID";
+}
 
 struct Reason {
   static constexpr const unsigned int ACTIVE      = 0x1;
@@ -112,7 +130,15 @@ struct HostStatRec {
   unsigned int manual_down_time{0};
 
   HostStatRec();
-  HostStatRec(std::string str);
+
+  /** Parse a host status record as written to the persistent store.
+   *
+   * @param[in] text The serialized record.
+   * @param[out] error Set to the cause when @a text is rejected, otherwise unmodified.
+   * @return The record, or empty if @a text is malformed.
+   */
+  static std::optional<HostStatRec> parse(std::string_view text, std::string &error);
+
   HostStatRec(const HostStatRec &src)
   {
     status                  = src.status;
@@ -133,17 +159,7 @@ struct HostStatRec {
   std::stringstream &
   operator<<(std::stringstream &os)
   {
-    unsigned int r = getReasonState(Reason::ACTIVE);
-    os << HostStatusNames[status];
-    os << ",ACTIVE:" << ReasonStatus[r] << ":" << active_marked_down << ":" << active_down_time;
-    r = getReasonState(Reason::LOCAL);
-    os << ",LOCAL:" << ReasonStatus[r] << ":" << local_marked_down << ":" << local_down_time;
-    r = getReasonState(Reason::MANUAL);
-    os << ",MANUAL:" << ReasonStatus[r] << ":" << manual_marked_down << ":" << manual_down_time;
-    r = getReasonState(Reason::SELF_DETECT);
-    os << ",SELF_DETECT:" << ReasonStatus[r] << ":" << self_detect_marked_down;
-
-    return os;
+    return os << *this;
   }
 
   // serialize a HostStatRec
@@ -151,7 +167,7 @@ struct HostStatRec {
   operator<<(std::stringstream &os, HostStatRec &hs)
   {
     unsigned int r = hs.getReasonState(Reason::ACTIVE);
-    os << HostStatusNames[hs.status];
+    os << host_status_name(hs.status);
     os << ",ACTIVE:" << ReasonStatus[r] << ":" << hs.active_marked_down << ":" << hs.active_down_time;
     r = hs.getReasonState(Reason::LOCAL);
     os << ",LOCAL:" << ReasonStatus[r] << ":" << hs.local_marked_down << ":" << hs.local_down_time;
@@ -175,6 +191,21 @@ struct HostStatRec {
     return r;
   }
 };
+
+/** Status of a host for the purpose of selecting it.
+ *
+ * Only an explicit DOWN makes a host ineligible, so that a missing record or an unexpected status cannot keep a
+ * working host out of service.
+ *
+ * @param rec Record for the host, or null if it has none.
+ * @return Either UP or DOWN.
+ */
+inline TSHostStatus
+effective_host_status(HostStatRec const *rec)
+{
+  return rec && rec->status == TSHostStatus::TS_HOST_STATUS_DOWN ? TSHostStatus::TS_HOST_STATUS_DOWN :
+                                                                   TSHostStatus::TS_HOST_STATUS_UP;
+}
 
 class HostStatusSync : public Continuation
 {
@@ -231,9 +262,41 @@ struct HostStatus {
     static HostStatus instance;
     return instance;
   }
-  void         setHostStatus(const std::string_view name, const TSHostStatus status, const unsigned int down_time,
-                             const unsigned int reason);
-  void         loadFromPersistentStore();
+
+  /** Update the status of a host, creating its record if needed.
+   *
+   * @param name Host name or IP address of the parent, as parent selection looks it up.
+   * @param status Must be UP or DOWN. Any other value is logged and ignored, leaving existing state untouched.
+   * @param down_time Seconds until the host is eligible to be marked up again, 0 for indefinitely.
+   * @param reason Bitwise OR of @c Reason values the update applies to. Unknown bits are ignored, and MANUAL applies if
+   * no known reason is given.
+   */
+  void setHostStatus(const std::string_view name, const TSHostStatus status, const unsigned int down_time,
+                     const unsigned int reason);
+  void loadFromPersistentStore();
+
+  void loadFromFile(const std::string &path);
+
+  /** @param path Its directory must be writable, as it also holds the temporary file. */
+  bool saveToFile(const std::string &path);
+
+  /** @return Whether the caller must schedule savePending(). Otherwise the outstanding save covers this change. */
+  bool markSaveNeeded();
+
+  /// What the caller of savePending() must schedule next.
+  enum class SaveOutcome {
+    DONE,  ///< Nothing; every change is saved or covered by another scheduled save.
+    AGAIN, ///< Another call right away, for a change that arrived too late to be included.
+    RETRY, ///< Another call after a delay, as the save failed and its changes are still unsaved.
+  };
+
+  /** Save the outstanding changes, for the task that markSaveNeeded() or a previous call asked for.
+   *
+   * @note After a failure the save stays scheduled, so later changes wait for the retry rather than scheduling a save
+   * of their own.
+   */
+  SaveOutcome savePending(const std::string &path);
+
   void         loadRecord(std::string_view name, HostStatRec &h);
   HostStatRec *getHostStatus(const std::string_view name);
   void         getAllHostStatuses(std::vector<HostStatuses> &hosts);
@@ -253,4 +316,12 @@ private:
   std::unordered_map<std::string, HostStatRec *> hosts_statuses;
 
   ts::bravo::shared_mutex host_status_rwlock;
+
+  // Held for the whole of a save, including file I/O, so it must never be acquired with host_status_rwlock held.
+  std::mutex save_mutex;
+
+  // Set by a change, and cleared just before a save takes its snapshot.
+  std::atomic<bool> save_dirty{false};
+  // Set from when a save is scheduled until it has finished.
+  std::atomic<bool> save_scheduled{false};
 };

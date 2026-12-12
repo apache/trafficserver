@@ -1980,6 +1980,59 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
     RE(verify(result, ParentResultType::SPECIFIED, "host", 80), 215);
   }
 
+  // Tests 216 through 219 check that only an explicit down status makes a host ineligible. The setter rejects a status
+  // that is neither up nor down, so it is stored directly in the record.
+  {
+    static constexpr const char *hosts[] = {"fuzzy", "fluffy", "furry", "frisky"};
+
+    for (auto const *host : hosts) {
+      _st.setHostStatus(host, TS_HOST_STATUS_UP, 0, Reason::ALL);
+    }
+
+    // Test 216
+    tbl[0] = '\0';
+    ST(216);
+    T("dest_domain=rabbit.net parent=fuzzy:80|1.0;fluffy:80|1.0;furry:80|1.0;frisky:80|1.0 "
+      "round_robin=consistent_hash go_direct=false\n");
+    REBUILD;
+    REINIT;
+    br(request, "i.am.rabbit.net");
+    FP;
+    RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 216);
+
+    // Test 217
+    ST(217);
+    for (auto const *host : hosts) {
+      _st.getHostStatus(host)->status = TS_HOST_STATUS_INIT;
+    }
+    REINIT;
+    br(request, "i.am.rabbit.net");
+    FP;
+    RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 217);
+
+    // Test 218
+    ST(218);
+    _st.setHostStatus("fuzzy", TS_HOST_STATUS_DOWN, 0, Reason::MANUAL);
+    REINIT;
+    br(request, "i.am.rabbit.net");
+    FP;
+    RE(verify(result, ParentResultType::SPECIFIED, "frisky", 80), 218);
+
+    // Test 219
+    ST(219);
+    for (auto const *host : hosts) {
+      _st.setHostStatus(host, TS_HOST_STATUS_DOWN, 0, Reason::MANUAL);
+    }
+    REINIT;
+    br(request, "i.am.rabbit.net");
+    FP;
+    RE(verify(result, ParentResultType::FAIL, nullptr, 80), 219);
+
+    for (auto const *host : hosts) {
+      _st.setHostStatus(host, TS_HOST_STATUS_UP, 0, Reason::ALL);
+    }
+  }
+
   delete request;
   delete result;
   delete params;
