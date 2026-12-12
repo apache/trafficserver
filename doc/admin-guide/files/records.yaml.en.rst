@@ -1251,6 +1251,75 @@ Management
 
       * Set the ``user_id=#-1`` and start trafficserver as root.
 
+.. ts:cv:: CONFIG proxy.config.sandbox.landlock INT 0
+
+   When set to ``1``, :program:`traffic_server` uses the Linux Landlock
+   security module to limit which files it can open, once it has switched
+   to :ts:cv:`proxy.config.admin.user_id` and before it starts any threads.
+   If a bug in request handling or in a plugin is exploited, the attacker
+   is then confined to the files |TS| itself needs.
+
+   With the sandbox on, |TS| can read
+
+   * the configuration directory, the plugin directory and the library
+     directory of its installation,
+   * the directories named by :ts:cv:`proxy.config.body_factory.template_sets_dir`,
+     the ``proxy.config.ssl.*.path`` settings and
+     :ts:cv:`proxy.config.hostdb.host_file.path`, and the directories that
+     hold :ts:cv:`proxy.config.ssl.server.ticket_key.filename` and
+     :ts:cv:`proxy.config.cache.ip_categories.filename`,
+   * shared libraries, name resolution, time zone and CA certificate files,
+     ``/proc`` and ``/sys``,
+
+   and it can read and write the runtime directory
+   (``proxy.config.local_state_dir``), the log directory
+   (:ts:cv:`proxy.config.log.logfile_dir`), every cache span listed in
+   :file:`storage.yaml`, and ``/dev/shm`` when
+   :ts:cv:`proxy.config.cache.shm.enabled` or
+   :ts:cv:`proxy.config.cache.shm.purge_stale_on_start` is on. It can also create the
+   socket file of a Unix domain listener in
+   :ts:cv:`proxy.config.http.server_ports`.
+
+   It cannot execute any program, so features that run programs, such as
+   :ts:cv:`proxy.config.plugin.compiler_path` and ``exec:`` private key
+   dialogs in :file:`ssl_multicert.yaml`, do not work with the sandbox. Nor
+   do inline ``config:`` literals in :file:`plugin.yaml`, which are written
+   to the configuration directory.
+
+   Files that plugins open outside these directories, such as their own
+   state, data or key files, must be added with
+   :ts:cv:`proxy.config.sandbox.read_paths` or
+   :ts:cv:`proxy.config.sandbox.write_paths`. A denied open fails with
+   ``Permission denied``.
+
+   The setting is available on Linux only. If it is ``1`` and the kernel
+   or the build does not support Landlock, :program:`traffic_server` refuses
+   to start rather than run without the sandbox. Files that are already
+   open, such as listening sockets, are not affected.
+
+.. ts:cv:: CONFIG proxy.config.sandbox.read_paths STRING NULL
+
+   Extra files or directories, separated by spaces, that
+   :program:`traffic_server` may read when :ts:cv:`proxy.config.sandbox.landlock`
+   is on. Relative paths are relative to the installation prefix. Every
+   path must exist when |TS| starts.
+
+.. ts:cv:: CONFIG proxy.config.sandbox.write_paths STRING NULL
+
+   Extra files or directories, separated by spaces, that
+   :program:`traffic_server` may read, write, create and remove entries in
+   when :ts:cv:`proxy.config.sandbox.landlock` is on. Relative paths are
+   relative to the installation prefix. Every path must exist when |TS|
+   starts.
+
+   .. code-block:: yaml
+
+      records:
+        sandbox:
+          landlock: 1
+          read_paths: /etc/trafficserver-lua /srv/geoip
+          write_paths: /var/cache/trafficserver-extra
+
 HTTP Engine
 ===========
 
