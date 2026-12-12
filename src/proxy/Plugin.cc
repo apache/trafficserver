@@ -553,10 +553,10 @@ repeated_key(const YAML::Node &map, std::initializer_list<std::string_view> keys
 {
   std::vector<std::string> seen;
   for (const auto &kv : map) {
-    if (!kv.first.IsScalar() || std::ranges::find(keys, kv.first.Scalar()) == keys.end()) {
+    if (!kv.first.IsScalar() || std::find(keys.begin(), keys.end(), kv.first.Scalar()) == keys.end()) {
       continue;
     }
-    if (std::ranges::find(seen, kv.first.Scalar()) != seen.end()) {
+    if (std::find(seen.begin(), seen.end(), kv.first.Scalar()) != seen.end()) {
       return std::make_pair(kv.first.Scalar(), kv.first.Mark().line + 1);
     }
     seen.push_back(kv.first.Scalar());
@@ -938,7 +938,7 @@ InlineConfigFiles::write(const PluginYAMLEntry &entry, int index)
   int out = fd.get();
   if (_is_check) {
     std::lock_guard lock{s_live_checks_mutex};
-    _check_files.push_back({path, std::move(fd)});
+    _check_files.push_back({path, ats_scoped_fd{fd.release()}});
     out = _check_files.back().fd.get();
   }
 
