@@ -17,6 +17,7 @@
 */
 
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <stack>
@@ -154,43 +155,73 @@ RulesConfig::add_rule(std::unique_ptr<RuleSet> rule)
   }
 }
 
-// Helper function to validate rule completion
+// Helper function to validate a single CondOpSection before transitioning or finishing
 static bool
-validate_rule_completion(RuleSet *rule, const std::string &fname, int lineno)
+validate_section_completion(Parser::CondClause clause, bool has_condition, bool has_operator, const std::string &fname, int lineno)
 {
-  TSAssert(rule);
-
-  switch (rule->get_clause()) {
+  switch (clause) {
   case Parser::CondClause::ELIF:
-    if (!rule->section_has_condition() || !rule->section_has_operator()) {
+    if (!has_condition || !has_operator) {
       TSError("[%s] ELIF conditions without operators are not allowed in file: %s, lineno: %d", PLUGIN_NAME, fname.c_str(), lineno);
       return false;
     }
     break;
 
   case Parser::CondClause::ELSE:
-    if (rule->section_has_condition()) {
+    if (has_condition) {
       TSError("[%s] conditions not allowed in ELSE clause in file: %s, lineno: %d", PLUGIN_NAME, fname.c_str(), lineno);
       return false;
     }
-    break;
-
-  case Parser::CondClause::OPER:
-    if (!rule->has_operator()) {
-      TSError("[%s] conditions without operators are not allowed in file: %s, lineno: %d", PLUGIN_NAME, fname.c_str(), lineno);
+    if (!has_operator) {
+      TSError("[%s] ELSE clause without operators is not allowed in file: %s, lineno: %d", PLUGIN_NAME, fname.c_str(), lineno);
       return false;
     }
     break;
 
   case Parser::CondClause::COND:
+  case Parser::CondClause::OPER:
+  case Parser::CondClause::IF:
+    if (!has_operator) {
+      TSError("[%s] conditions without operators are not allowed in file: %s, lineno: %d", PLUGIN_NAME, fname.c_str(), lineno);
+      return false;
+    }
     break;
 
-  case Parser::CondClause::IF:
   case Parser::CondClause::ENDIF:
-    // IF and ENDIF are handled separately in the main parsing loop
     break;
   }
 
+  return true;
+}
+
+static bool
+validate_section_transition(Parser::CondClause clause, bool has_condition, bool has_operator, bool next_is_else,
+                            const std::string &fname, int lineno)
+{
+  if (!validate_section_completion(clause, has_condition, has_operator, fname, lineno)) {
+    return false;
+  }
+  if (clause == Parser::CondClause::ELSE) {
+    TSError("[%s] %s clause not allowed after ELSE in file: %s, lineno: %d", PLUGIN_NAME, next_is_else ? "ELSE" : "ELIF",
+            fname.c_str(), lineno);
+    return false;
+  }
+  return true;
+}
+
+static bool
+validate_rule_completion(RuleSet *rule, const std::string &fname, int lineno)
+{
+  TSAssert(rule);
+
+  if (!validate_section_completion(rule->get_clause(), rule->section_has_condition(), rule->section_has_operator(), fname,
+                                   lineno)) {
+    return false;
+  }
+  if (!rule->has_operator()) {
+    TSError("[%s] conditions without operators are not allowed in file: %s, lineno: %d", PLUGIN_NAME, fname.c_str(), lineno);
+    return false;
+  }
   return true;
 }
 
@@ -203,11 +234,16 @@ validate_rule_completion(RuleSet *rule, const std::string &fname, int lineno)
 bool
 RulesConfig::parse_config(const std::string &fname, TSHttpHookID default_hook, char *from_url, char *to_url)
 {
+  struct PendingGroup {
+    ConditionGroup                 *parent = nullptr;
+    std::unique_ptr<ConditionGroup> group;
+  };
+
   std::unique_ptr<RuleSet>                rule(nullptr);
   std::string                             filename;
   int                                     lineno = 0;
   ConditionGroup                         *group  = nullptr;
-  std::stack<ConditionGroup *>            group_stack;
+  std::stack<PendingGroup>                group_stack;
   std::stack<std::unique_ptr<OperatorIf>> if_stack;
 
   constexpr int MAX_IF_NESTING_DEPTH = 10;
@@ -257,7 +293,7 @@ RulesConfig::parse_config(const std::string &fname, TSHttpHookID default_hook, c
     if (!p.parse_line(line)) {
       TSError("[%s] Error parsing file '%s', line '%s', lineno: %d", PLUGIN_NAME, filename.c_str(), line.c_str(), lineno);
       Dbg(dbg_ctl, "Error parsing line '%s', lineno: %d", line.c_str(), lineno);
-      continue;
+      return false;
     }
 
     if (p.empty()) {
@@ -272,9 +308,17 @@ RulesConfig::parse_config(const std::string &fname, TSHttpHookID default_hook, c
       Dbg(pi_dbg_ctl, "Entering elif/else, CondClause=%d", static_cast<int>(p.get_clause()));
 
       if (!if_stack.empty()) {
+        if (!validate_section_transition(if_stack.top()->get_clause(), if_stack.top()->section_has_condition(),
+                                         if_stack.top()->section_has_operator(), p.is_else(), fname, lineno)) {
+          return false;
+        }
         group = if_stack.top()->new_section(p.get_clause());
         continue;
       } else if (rule) {
+        if (!validate_section_transition(rule->get_clause(), rule->section_has_condition(), rule->section_has_operator(),
+                                         p.is_else(), fname, lineno)) {
+          return false;
+        }
         group = rule->new_section(p.get_clause());
         continue;
       } else {
@@ -311,6 +355,15 @@ RulesConfig::parse_config(const std::string &fname, TSHttpHookID default_hook, c
           TSError("[%s] you can not use cond %%{%s} in a remap rule, lineno: %d", PLUGIN_NAME, p.get_op().c_str(), lineno);
           return false;
         }
+        if (!p.get_arg().empty()) {
+          TSError("[%s] hook condition %%{%s} takes no arguments (got '%s') in file: %s, lineno: %d", PLUGIN_NAME,
+                  p.get_op().c_str(), p.get_arg().c_str(), fname.c_str(), lineno);
+          return false;
+        }
+        p.consume_mod("AND");
+        if (!p.validate_mods()) {
+          return false;
+        }
         continue;
       }
     } else {
@@ -326,40 +379,38 @@ RulesConfig::parse_config(const std::string &fname, TSHttpHookID default_hook, c
     // Long term, maybe we need to percolate all this up through add_condition() / add_operator() rather than this big ugly try.
     try {
       if (p.is_cond()) {
-        Condition *cond = nullptr;
+        std::unique_ptr<Condition> cond;
 
         if (!if_stack.empty()) {
-          cond = if_stack.top()->make_condition(p, filename.c_str(), lineno);
+          cond.reset(if_stack.top()->make_condition(p, filename.c_str(), lineno));
         } else {
-          cond = rule->make_condition(p, filename.c_str(), lineno);
+          cond.reset(rule->make_condition(p, filename.c_str(), lineno));
         }
 
         if (!cond) {
           throw std::runtime_error("add_condition() failed");
-        } else {
-          auto *ngrp = dynamic_cast<ConditionGroup *>(cond);
-
-          if (ngrp) {
-            if (ngrp->closes()) {
-              // Closing a group, pop the stack
-              if (group_stack.empty()) {
-                throw std::runtime_error("unmatched %{GROUP}");
-              } else {
-                ngrp = group;
-                ngrp->set_mods(cond->mods());
-                delete cond;
-                group = group_stack.top();
-                group_stack.pop();
-                group->add_condition(ngrp); // Add the previous group to the current group's conditions
-              }
-            } else {
-              // New group
-              group_stack.push(group);
-              group = ngrp;
+        }
+        if (auto *ngrp = dynamic_cast<ConditionGroup *>(cond.get())) {
+          if (ngrp->closes()) {
+            // Closing a group, pop the stack
+            if (group_stack.empty()) {
+              throw std::runtime_error("unmatched %{GROUP}");
             }
+            auto pending = std::move(group_stack.top());
+            group_stack.pop();
+            pending.group->set_mods(cond->mods());
+            group = pending.parent;
+            group->add_condition(pending.group.release()); // Add the previous group to the current group's conditions
           } else {
-            group->add_condition(cond);
+            // New group; keep ownership in group_stack until %{GROUP:END}
+            std::unique_ptr<ConditionGroup> pending(ngrp);
+            cond.release();
+            ConditionGroup *parent = group;
+            group                  = pending.get();
+            group_stack.push(PendingGroup{parent, std::move(pending)});
           }
+        } else {
+          group->add_condition(cond.release());
         }
       } else {
         if (p.is_if()) {
@@ -374,6 +425,10 @@ RulesConfig::parse_config(const std::string &fname, TSHttpHookID default_hook, c
         } else if (p.is_endif()) {
           if (if_stack.empty()) {
             throw std::runtime_error("endif without matching if");
+          }
+          if (!validate_section_completion(if_stack.top()->get_clause(), if_stack.top()->section_has_condition(),
+                                           if_stack.top()->section_has_operator(), fname, lineno)) {
+            return false;
           }
 
           auto op_if = std::move(if_stack.top());
@@ -549,6 +604,51 @@ static const struct option longopt[] = {
   {.name = nullptr,             .has_arg = no_argument,       .flag = nullptr, .val = '\0'}
 };
 
+static bool
+parse_plugin_options(int argc, char *const argv[], std::string &geoDBpath, int &timezone, int &inboundIpSource)
+{
+  while (true) {
+    int opt = getopt_long(argc, argv, "m:t:i:", longopt, nullptr);
+
+    if (opt == -1) {
+      return true;
+    }
+
+    switch (opt) {
+    case 'm':
+      geoDBpath = optarg;
+      break;
+    case 't':
+      Dbg(pi_dbg_ctl, "Default timezone %s", optarg);
+      if (strcmp(optarg, "LOCAL") == 0) {
+        timezone = TIMEZONE_LOCAL;
+      } else if (strcmp(optarg, "GMT") == 0) {
+        timezone = TIMEZONE_GMT;
+      } else {
+        TSError("[%s] Unknown value for timezone parameter: %s", PLUGIN_NAME, optarg);
+        return false;
+      }
+      break;
+    case 'i':
+      Dbg(pi_dbg_ctl, "Default inbound IP source %s", optarg);
+      if (strcmp(optarg, "PEER") == 0) {
+        inboundIpSource = IP_SRC_PEER;
+      } else if (strcmp(optarg, "PROXY") == 0) {
+        inboundIpSource = IP_SRC_PROXY;
+      } else if (strcmp(optarg, "PLUGIN") == 0) {
+        inboundIpSource = IP_SRC_PLUGIN;
+      } else {
+        TSError("[%s] Unknown value for inbound-ip-source parameter: %s", PLUGIN_NAME, optarg);
+        return false;
+      }
+      break;
+    default:
+      TSError("[%s] Unknown plugin option", PLUGIN_NAME);
+      return false;
+    }
+  }
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // Initialize the InkAPI plugin for the global hooks we support.
 //
@@ -571,40 +671,8 @@ TSPluginInit(int argc, const char *argv[])
   std::string geoDBpath;
   int         inboundIpSource = 0;
   int         timezone        = 0;
-  while (true) {
-    int opt = getopt_long(argc, const_cast<char *const *>(argv), "m:t:i:", longopt, nullptr);
-
-    switch (opt) {
-    case 'm':
-      geoDBpath = optarg;
-      break;
-    case 't':
-      Dbg(pi_dbg_ctl, "Default timezone %s", optarg);
-      if (strcmp(optarg, "LOCAL") == 0) {
-        timezone = TIMEZONE_LOCAL;
-      } else if (strcmp(optarg, "GMT") == 0) {
-        timezone = TIMEZONE_GMT;
-      } else {
-        TSError("[%s] Unknown value for timezone parameter: %s", PLUGIN_NAME, optarg);
-      }
-      break;
-    case 'i':
-      Dbg(pi_dbg_ctl, "Default inbound IP source %s", optarg);
-      if (strcmp(optarg, "PEER") == 0) {
-        inboundIpSource = IP_SRC_PEER;
-      } else if (strcmp(optarg, "PROXY") == 0) {
-        inboundIpSource = IP_SRC_PROXY;
-      } else if (strcmp(optarg, "PLUGIN") == 0) {
-        inboundIpSource = IP_SRC_PLUGIN;
-      } else {
-        TSError("[%s] Unknown value for inbound-ip-source parameter: %s", PLUGIN_NAME, optarg);
-      }
-      break;
-    }
-
-    if (opt == -1) {
-      break;
-    }
+  if (!parse_plugin_options(argc, const_cast<char *const *>(argv), geoDBpath, timezone, inboundIpSource)) {
+    TSFatal("[%s] invalid plugin options", PLUGIN_NAME);
   }
 
   if (!geoDBpath.empty() && !geoDBpath.starts_with('/')) {
@@ -629,27 +697,27 @@ TSPluginInit(int argc, const char *argv[])
       Dbg(pi_dbg_ctl, "Successfully loaded global config file %s", argv[i]);
       got_config = true;
     } else {
-      TSError("[%s] failed to parse configuration file %s", PLUGIN_NAME, argv[i]);
+      delete conf;
+      TSFatal("[%s] failed to parse configuration file %s", PLUGIN_NAME, argv[i]);
     }
   }
 
-  if (got_config) {
-    TSCont contp = TSContCreate(cont_rewrite_headers, nullptr);
-    TSContDataSet(contp, conf);
-
-    // We always need to hook TXN_START to call setPluginControlValues at the beginning.
-    TSHttpHookAdd(TS_HTTP_TXN_START_HOOK, contp);
-
-    for (int i = TS_HTTP_READ_REQUEST_HDR_HOOK; i < TS_HTTP_LAST_HOOK; ++i) {
-      if (conf->rule(i)) {
-        Dbg(pi_dbg_ctl, "Adding global ruleset to hook=%s", TSHttpHookNameLookup(static_cast<TSHttpHookID>(i)));
-        TSHttpHookAdd(static_cast<TSHttpHookID>(i), contp);
-      }
-    }
-  } else {
-    // Didn't get anything, nuke it.
-    TSError("[%s] failed to parse any configuration file", PLUGIN_NAME);
+  if (!got_config) {
     delete conf;
+    TSFatal("[%s] failed to parse any configuration file", PLUGIN_NAME);
+  }
+
+  TSCont contp = TSContCreate(cont_rewrite_headers, nullptr);
+  TSContDataSet(contp, conf);
+
+  // We always need to hook TXN_START to call setPluginControlValues at the beginning.
+  TSHttpHookAdd(TS_HTTP_TXN_START_HOOK, contp);
+
+  for (int i = TS_HTTP_READ_REQUEST_HDR_HOOK; i < TS_HTTP_LAST_HOOK; ++i) {
+    if (conf->rule(i)) {
+      Dbg(pi_dbg_ctl, "Adding global ruleset to hook=%s", TSHttpHookNameLookup(static_cast<TSHttpHookID>(i)));
+      TSHttpHookAdd(static_cast<TSHttpHookID>(i), contp);
+    }
   }
 }
 
@@ -688,40 +756,14 @@ TSRemapNewInstance(int argc, char *argv[], void **ih, char * /* errbuf ATS_UNUSE
   std::string geoDBpath;
   int         timezone        = 0;
   int         inboundIpSource = 0;
-  while (true) {
-    int opt = getopt_long(argc, (char *const *)argv, "m:t:i:", longopt, nullptr);
+  if (!parse_plugin_options(argc, (char *const *)argv, geoDBpath, timezone, inboundIpSource)) {
+    TSError("[%s] Unable to create remap instance, invalid plugin options", PLUGIN_NAME);
+    return TS_ERROR;
+  }
 
-    switch (opt) {
-    case 'm':
-      geoDBpath = optarg;
-      break;
-    case 't':
-      Dbg(pi_dbg_ctl, "Default timezone %s", optarg);
-      if (strcmp(optarg, "LOCAL") == 0) {
-        timezone = TIMEZONE_LOCAL;
-      } else if (strcmp(optarg, "GMT") == 0) {
-        timezone = TIMEZONE_GMT;
-      } else {
-        TSError("[%s] Unknown value for timezone parameter: %s", PLUGIN_NAME, optarg);
-      }
-      break;
-    case 'i':
-      Dbg(pi_dbg_ctl, "Default inbound IP source %s", optarg);
-      if (strcmp(optarg, "PEER") == 0) {
-        inboundIpSource = IP_SRC_PEER;
-      } else if (strcmp(optarg, "PROXY") == 0) {
-        inboundIpSource = IP_SRC_PROXY;
-      } else if (strcmp(optarg, "PLUGIN") == 0) {
-        inboundIpSource = IP_SRC_PLUGIN;
-      } else {
-        TSError("[%s] Unknown value for inbound-ip-source parameter: %s", PLUGIN_NAME, optarg);
-      }
-      break;
-    }
-
-    if (opt == -1) {
-      break;
-    }
+  if (optind >= argc) {
+    TSError("[%s] Unable to create remap instance, need config file", PLUGIN_NAME);
+    return TS_ERROR;
   }
 
   void *geo_handle = nullptr;
