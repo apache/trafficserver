@@ -99,7 +99,7 @@ run_read_done(FakeVC &vc, std::size_t nbytes)
   vc.save_handler        = vc.handler;
 
   SCOPED_MUTEX_LOCK(lock, vc.mutex, this_ethread());
-  vc.handleReadDone(AIO_EVENT_DONE, nullptr);
+  vc.handleReadDone(AIO_EVENT_DONE, &vc.io);
 }
 
 struct BoundaryCase {
