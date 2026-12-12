@@ -2060,7 +2060,6 @@ setClientCertCACerts(SSL *ssl, const char *file, const char *dir)
   }
 }
 
-#ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
 /** The entries of one certificate of a line, for a context that holds only that certificate.
     @param data The entries of every certificate of the line.
     @param index The position of the certificate in the line.
@@ -2086,7 +2085,6 @@ certificate_load_data(SSLMultiCertConfigLoader::CertLoadData const &data, size_t
   }
   return single;
 }
-#endif
 
 /**
    Initialize SSL_CTX for server
@@ -2449,9 +2447,59 @@ SSLMultiCertConfigLoader::_set_keylog_callback(SSL_CTX *ctx)
   return true;
 }
 
+namespace
+{
+using KeyAlgorithm = std::unique_ptr<ASN1_OBJECT, decltype(&ASN1_OBJECT_free)>; ///< A key algorithm that the holder owns.
+
+/**
+ * Returns the algorithm of the public key in @a ctx's current leaf certificate, or @c nullptr if it has no leaf or the algorithm
+ * cannot be read.
+ *
+ * The algorithm is the one in the certificate's SubjectPublicKeyInfo, so it distinguishes key types that the library has no key
+ * type number for, such as ML-DSA parameter sets. An EC key's curve is not part of it.
+ *
+ * @param[in] ctx The context whose current leaf is examined.
+ * @return A copy of the algorithm, which stays valid when loading another certificate replaces the leaf.
+ */
+KeyAlgorithm
+leaf_key_algorithm(SSL_CTX *ctx)
+{
+  X509 *const  leaf      = SSL_CTX_get0_certificate(ctx);
+  ASN1_OBJECT *algorithm = nullptr;
+
+  if (leaf == nullptr || X509_PUBKEY_get0_param(&algorithm, nullptr, nullptr, nullptr, X509_get_X509_PUBKEY(leaf)) != 1) {
+    algorithm = nullptr;
+  }
+  return {algorithm != nullptr ? OBJ_dup(algorithm) : nullptr, &ASN1_OBJECT_free};
+}
+
+/**
+ * Returns a printable name for a key algorithm, for diagnostics.
+ *
+ * @param[in] algorithm The key algorithm to name, which may be @c nullptr.
+ * @return The algorithm's name, or "unknown" if there is none.
+ */
+std::string
+key_algorithm_name(ASN1_OBJECT const *algorithm)
+{
+  char name[80];
+
+  return algorithm != nullptr && OBJ_obj2txt(name, sizeof(name), algorithm, 0) > 0 ? name : "unknown";
+}
+} // namespace
+
+std::string
+SSLContextLeafKeyAlgorithm(SSL_CTX *ctx)
+{
+  KeyAlgorithm const algorithm = leaf_key_algorithm(ctx);
+  char               name[80];
+
+  return algorithm != nullptr && OBJ_obj2txt(name, sizeof(name), algorithm.get(), 0) > 0 ? name : std::string{};
+}
+
 SSL_CTX *
 SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigParams *sslMultiCertSettings, const char *cert_path,
-                       const char *key_path)
+                       const char *key_path, std::optional<size_t> cert_index)
 {
   SSLMultiCertConfigLoader                       loader(params);
   std::vector<X509 *>                            cert_list;
@@ -2468,6 +2516,16 @@ SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigPa
   if (!loaded) {
     return nullptr;
   }
+  // A name whose context was built from one of the line's certificates alone, because not every certificate had the name, keeps
+  // to that certificate in its replacement: the others may not cover the name.
+  if (cert_path != nullptr && cert_index.has_value()) {
+    if (*cert_index >= data.cert_names_list.size()) {
+      SSLError("SSLCreateServerContext(): certificate position %zu is beyond the entry's %zu certificates", *cert_index,
+               data.cert_names_list.size());
+      return nullptr;
+    }
+    data = certificate_load_data(data, *cert_index);
+  }
 
   std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(nullptr, &SSL_CTX_free);
 
@@ -2476,9 +2534,27 @@ SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigPa
     ctx.reset(loaderctx.ctx);
 
     if (ctx && cert_path) {
-      if (!SSL_CTX_use_certificate_file(ctx.get(), cert_path, SSL_FILETYPE_PEM)) {
+      // An update of a name served by one certificate has to keep the key algorithm of the line's certificate at the name's
+      // position.
+      bool const   must_keep_algorithm = cert_index.has_value();
+      KeyAlgorithm replaced_algorithm{nullptr, &ASN1_OBJECT_free};
+
+      if (must_keep_algorithm) {
+        replaced_algorithm = leaf_key_algorithm(ctx.get());
+      }
+
+      if (must_keep_algorithm && replaced_algorithm == nullptr) {
+        SSLError("SSLCreateServerContext(): cannot read the key algorithm of the certificate the name is served by");
+        ctx = nullptr;
+      } else if (!SSL_CTX_use_certificate_file(ctx.get(), cert_path, SSL_FILETYPE_PEM)) {
         SSLError("SSLCreateServerContext(): failed to load server certificate file: %s",
                  (!cert_path || cert_path[0] == '\0') ? "[empty file]" : cert_path);
+        ctx = nullptr;
+      } else if (auto const new_algorithm = leaf_key_algorithm(ctx.get());
+                 must_keep_algorithm && (new_algorithm == nullptr || OBJ_cmp(new_algorithm.get(), replaced_algorithm.get()) != 0)) {
+        SSLError("SSLCreateServerContext(): the certificate in %s has a %s key, but the line's certificate for the name has a %s "
+                 "key, and an update has to keep the key algorithm",
+                 cert_path, key_algorithm_name(new_algorithm.get()).c_str(), key_algorithm_name(replaced_algorithm.get()).c_str());
         ctx = nullptr;
       } else if (!key_path || key_path[0] == '\0') {
         key_path = cert_path;
@@ -2585,7 +2661,7 @@ SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSL
 
   for (const auto &loadingctx : ctxs) {
     if (!this->_store_single_ssl_ctx(lookup, sslMultCertSettings, shared_SSL_CTX{loadingctx.ctx, SSL_CTX_free}, loadingctx.ctx_type,
-                                     common_names)) {
+                                     common_names, std::nullopt)) {
       if (!common_names.empty()) {
         std::string names;
         for (auto const &name : data.cert_names_list) {
@@ -2618,7 +2694,7 @@ SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSL
     std::vector<SSLLoadingContext> ctxs = this->init_server_ssl_ctx(single_data, sslMultCertSettings.get());
     for (const auto &loadingctx : ctxs) {
       if (!this->_store_single_ssl_ctx(lookup, sslMultCertSettings, shared_SSL_CTX{loadingctx.ctx, SSL_CTX_free},
-                                       loadingctx.ctx_type, iter->second)) {
+                                       loadingctx.ctx_type, iter->second, i)) {
         retval = false;
       } else {
         lookup->register_cert_secrets(data.cert_names_list, iter->second);
@@ -2679,7 +2755,7 @@ SSLMultiCertConfigLoader::update_ssl_ctx(const std::string &secret_name)
             }
           }
           if (cc && cc->userconfig.get() == policy_iter->get()) {
-            cc->setCtx(ctx);
+            cc->setCtx(ctx, std::nullopt);
             if (strcmp((*policy_iter)->addr, "*") == 0) {
               lookup->setDefaultContext(ctx);
             }
@@ -2688,7 +2764,7 @@ SSLMultiCertConfigLoader::update_ssl_ctx(const std::string &secret_name)
         for (auto const &name : common_names) {
           SSLCertContext *cc = lookup->find(name, loadingctx.ctx_type);
           if (cc && cc->userconfig.get() == policy_iter->get()) {
-            cc->setCtx(ctx);
+            cc->setCtx(ctx, std::nullopt);
           }
         }
       }
@@ -2713,7 +2789,7 @@ SSLMultiCertConfigLoader::update_ssl_ctx(const std::string &secret_name)
           for (auto const &name : iter->second) {
             SSLCertContext *cc = lookup->find(name, loadingctx.ctx_type);
             if (cc && cc->userconfig.get() == policy_iter->get()) {
-              cc->setCtx(unique_ctx);
+              cc->setCtx(unique_ctx, i);
             }
           }
         }
@@ -2725,7 +2801,8 @@ SSLMultiCertConfigLoader::update_ssl_ctx(const std::string &secret_name)
 
 bool
 SSLMultiCertConfigLoader::_store_single_ssl_ctx(SSLCertLookup *lookup, const shared_SSLMultiCertConfigParams &sslMultCertSettings,
-                                                shared_SSL_CTX ctx, SSLCertContextType ctx_type, std::set<std::string> &names)
+                                                shared_SSL_CTX ctx, SSLCertContextType ctx_type, std::set<std::string> &names,
+                                                std::optional<size_t> cert_index)
 {
   bool inserted = false;
   // Load the session ticket key if session tickets are not disabled
@@ -2739,7 +2816,7 @@ SSLMultiCertConfigLoader::_store_single_ssl_ctx(SSLCertLookup *lookup, const sha
   if (sslMultCertSettings->addr) {
     if (strcmp(sslMultCertSettings->addr, "*") == 0) {
       Dbg(dbg_ctl_ssl_load, "Addr is '*'; setting %p to default", ctx.get());
-      if (lookup->insert(sslMultCertSettings->addr, SSLCertContext(ctx, ctx_type, sslMultCertSettings)) >= 0) {
+      if (lookup->insert(sslMultCertSettings->addr, SSLCertContext(ctx, ctx_type, sslMultCertSettings, cert_index)) >= 0) {
         inserted = true;
         lookup->setDefaultContext(ctx);
       }
@@ -2747,7 +2824,7 @@ SSLMultiCertConfigLoader::_store_single_ssl_ctx(SSLCertLookup *lookup, const sha
       IpEndpoint ep;
 
       if (ats_ip_pton(sslMultCertSettings->addr, &ep) == 0) {
-        if (lookup->insert(ep, SSLCertContext(ctx, ctx_type, sslMultCertSettings)) >= 0) {
+        if (lookup->insert(ep, SSLCertContext(ctx, ctx_type, sslMultCertSettings, cert_index)) >= 0) {
           inserted = true;
         }
       } else {
@@ -2761,7 +2838,7 @@ SSLMultiCertConfigLoader::_store_single_ssl_ctx(SSLCertLookup *lookup, const sha
   // this code is updated to reconfigure the SSL certificates, it will need some sort of
   // refcounting or alternate way of avoiding double frees.
   for (auto const &sni_name : names) {
-    if (lookup->insert(sni_name.c_str(), SSLCertContext(ctx, ctx_type, sslMultCertSettings)) >= 0) {
+    if (lookup->insert(sni_name.c_str(), SSLCertContext(ctx, ctx_type, sslMultCertSettings, cert_index)) >= 0) {
       inserted = true;
     }
   }

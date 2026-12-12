@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <tuple>
 #include <unordered_map>
 #include <string_view>
@@ -9067,13 +9068,38 @@ TSSslServerCertUpdate(const char *cert_path, const char *key_path)
         common_name_str.data());
     // Update context to use cert
     cc = lookup->find(common_name_str);
-    if (cc && cc->getCtx()) {
-      test_ctx = shared_SSL_CTX(SSLCreateServerContext(config, cc->userconfig.get(), cert_path, key_path), SSLReleaseContext);
+    if (cc == nullptr) {
+      return TS_ERROR;
+    }
+    // Read the context and its position together, so the replacement is built from the position that goes with the context it
+    // will replace. A secret rotation can replace the context while the replacement is built; publishing then fails rather than
+    // restoring the context the rotation superseded.
+    auto const [expected_ctx, cert_index] = cc->getCtxAndCertIndex();
+    if (expected_ctx) {
+      test_ctx =
+        shared_SSL_CTX(SSLCreateServerContext(config, cc->userconfig.get(), cert_path, key_path, cert_index), SSLReleaseContext);
       if (!test_ctx) {
         return TS_ERROR;
       }
-      // Atomic Swap
-      cc->setCtx(std::move(test_ctx));
+      // SSLCreateServerContext keeps the replacement to the algorithm of the certificate the configuration has at this position,
+      // but a rotation can leave the entry serving an earlier certificate. The replacement has to keep the algorithm of what the
+      // entry serves, or the entry would hold a certificate of another type than the one it is filed under.
+      if (cert_index.has_value()) {
+        std::string const serving     = SSLContextLeafKeyAlgorithm(expected_ctx.get());
+        std::string const replacement = SSLContextLeafKeyAlgorithm(test_ctx.get());
+
+        if (serving.empty() || serving != replacement) {
+          SSLError("Failed to update server cert %s: the certificate for %s is served with a %s key and the update has a %s key",
+                   cert_path, common_name_str.c_str(), serving.empty() ? "unreadable" : serving.c_str(),
+                   replacement.empty() ? "unreadable" : replacement.c_str());
+          return TS_ERROR;
+        }
+      }
+      if (!cc->setCtxIfCurrent(expected_ctx, std::move(test_ctx), cert_index)) {
+        SSLError("Failed to update server cert %s: the context for %s was replaced while the update was being built", cert_path,
+                 common_name_str.c_str());
+        return TS_ERROR;
+      }
       return TS_SUCCESS;
     }
   }
