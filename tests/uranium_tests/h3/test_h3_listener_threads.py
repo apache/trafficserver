@@ -204,6 +204,39 @@ def test_h3_single_listener_uses_one_thread(ats_factory: ATSFactory, services: S
     assert "accepting OpenSSL QUIC connections on" not in _ats.traffic_out.read_text(errors="replace")
 
 
+@pytest.mark.parametrize(
+    "records",
+    [
+        pytest.param({"proxy.config.quic.initial_max_streams_bidi_in": 100}, id="explicit-default"),
+        pytest.param({"proxy.config.quic.initial_max_streams_uni_in": 10}, id="explicit-override"),
+    ],
+)
+def test_h3_listener_startup_diagnostics(ats_factory: ATSFactory, services: ServiceFactory, records: dict[str, int]) -> None:
+    """Report unsupported OpenSSL QUIC settings once at startup, even after serving traffic.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param records: Stream limits explicitly set for this instance.
+    """
+
+    if not ats_factory.has_feature("TS_HAS_OPENSSL_QUIC"):
+        pytest.skip("Only the OpenSSL QUIC implementation ignores these stream limits")
+
+    _origin = configure_origin(services)
+    _ats = configure_ats(ats_factory, "ts-h3-startup-diagnostics", records, _origin=_origin)
+    _origin.start()
+    _ats.start()
+
+    def check_diagnostics() -> None:
+        diags = _ats.diags_log.read_text(errors="replace")
+        for record in ("proxy.config.quic.initial_max_streams_bidi_in", "proxy.config.quic.initial_max_streams_uni_in"):
+            assert diags.count(f"OpenSSL QUIC ignores {record} ") == (1 if record in records else 0), diags
+
+    check_diagnostics()
+    run_connections(services, "client", 0, _ats=_ats)
+    check_diagnostics()
+
+
 @pytest.mark.parametrize("stateless_retry", [0, 1])
 def test_h3_stateless_retry_with_listener_threads(ats_factory: ATSFactory, services: ServiceFactory, stateless_retry: int) -> None:
     """Connections complete with and without a stateless retry when each net thread has its own listener.
