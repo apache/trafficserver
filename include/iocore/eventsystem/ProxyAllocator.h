@@ -31,7 +31,6 @@
 #pragma once
 
 #include <new>
-#include <optional>
 #include <utility>
 
 #include "tscore/ink_platform.h"
@@ -50,8 +49,7 @@ public:
   int   allocated = 0;
   void *freelist  = nullptr;
 
-  // The backing allocator must outlive this freelist.
-  explicit ProxyAllocator(Allocator &allocator) : _allocator(allocator) {}
+  ProxyAllocator() = default;
   ~ProxyAllocator();
   ProxyAllocator(ProxyAllocator const &)            = delete;
   ProxyAllocator &operator=(ProxyAllocator const &) = delete;
@@ -59,13 +57,15 @@ public:
   ProxyAllocator &operator=(ProxyAllocator &&)      = delete;
 
   void
-  push(void *item)
+  push(Allocator &allocator, void *item)
   {
+    ink_assert(_allocator == nullptr || _allocator == &allocator);
+    _allocator                  = &allocator;
     *static_cast<void **>(item) = freelist;
     freelist                    = item;
     ++allocated;
 #if TS_USE_ALLOCATOR_METRICS
-    _allocator.increment_for_free();
+    allocator.increment_for_free();
 #endif
   }
 
@@ -76,50 +76,31 @@ public:
     freelist   = *static_cast<void **>(item);
     --allocated;
 #if TS_USE_ALLOCATOR_METRICS
-    _allocator.increment_for_alloc();
+    _allocator->increment_for_alloc();
 #endif
     return item;
-  }
-
-  Allocator &
-  allocator() const
-  {
-    return _allocator;
   }
 
   void trim(int keep);
 
 private:
-  Allocator &_allocator;
+  // The backing allocator must outlive this freelist.
+  Allocator *_allocator = nullptr;
 };
-
-// A thread constructs each freelist on its first cached free. The allocator
-// definitions stay in their owning modules, including optional plugins.
-using ThreadFreelist = std::optional<ProxyAllocator>;
-
-inline ProxyAllocator &
-thread_freelist(ThreadFreelist &slot, Allocator &allocator)
-{
-  if (!slot) {
-    return slot.emplace(allocator);
-  }
-  ink_release_assert(&slot->allocator() == &allocator);
-  return *slot;
-}
 
 template <class CAlloc, typename... Args>
 typename CAlloc::Value_type *
-thread_alloc(CAlloc &a, ThreadFreelist &l, Args &&...args)
+thread_alloc(CAlloc &a, ProxyAllocator &l, Args &&...args)
 {
-  if (!cmd_disable_pfreelist && l && l->freelist) {
-    void *v = thread_freelist(l, a.raw()).pop();
+  if (!cmd_disable_pfreelist && l.freelist) {
+    void *v = l.pop();
     ::new (v) typename CAlloc::Value_type(std::forward<Args>(args)...);
     return static_cast<typename CAlloc::Value_type *>(v);
   }
   return a.alloc(std::forward<Args>(args)...);
 }
 
-void *thread_alloc(Allocator &a, ThreadFreelist &l);
+void *thread_alloc(Allocator &a, ProxyAllocator &l);
 
 // Raw IOBuffer blocks use a separate cache because their backing allocator
 // is selected by size class in IOBuffer.cc, so no allocator reference is stored here.
@@ -160,8 +141,8 @@ void iobuf_thread_cache_drain(IOBufferThreadCache (&caches)[IOBUF_THREAD_CACHE_C
     ::_a.destroy_if_enabled(_p);                                                                  \
     Thread *_t = (_tin);                                                                          \
     if (_t && !cmd_disable_pfreelist) {                                                           \
-      auto &cache = thread_freelist(_t->_a, ::_a.raw());                                          \
-      cache.push(_p);                                                                             \
+      auto &cache = _t->_a;                                                                       \
+      cache.push(::_a.raw(), _p);                                                                 \
       if (thread_freelist_high_watermark > 0 && cache.allocated > thread_freelist_high_watermark) \
         cache.trim(thread_freelist_low_watermark);                                                \
     } else {                                                                                      \

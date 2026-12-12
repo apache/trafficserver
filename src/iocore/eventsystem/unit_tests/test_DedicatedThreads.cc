@@ -173,10 +173,9 @@ TEST_CASE("Deleting an EThread returns cached objects to their allocator", "[ioc
   auto const           buffers_before = buffers.used();
   {
     EThread thread(DEDICATED, -1);
-    auto   &event_cache = thread_freelist(thread.eventAllocator, events);
-    event_cache.push(events.alloc_void());
-    event_cache.push(events.alloc_void());
-    thread_freelist(thread.ioAllocator, buffers).push(buffers.alloc_void());
+    thread.eventAllocator.push(events, events.alloc_void());
+    thread.eventAllocator.push(events, events.alloc_void());
+    thread.ioAllocator.push(buffers, buffers.alloc_void());
     CHECK(events.used() == events_before + 2);
     CHECK(buffers.used() == buffers_before + 1);
   }

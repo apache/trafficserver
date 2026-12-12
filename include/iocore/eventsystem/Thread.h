@@ -177,38 +177,38 @@ public:
     calling OS thread's own @c Thread.
   */
   /// @{
-  ThreadFreelist      eventAllocator;
-  ThreadFreelist      netVCAllocator;
-  ThreadFreelist      sslNetVCAllocator;
-  ThreadFreelist      quicNetVCAllocator;
-  ThreadFreelist      http1ClientSessionAllocator;
-  ThreadFreelist      http2ClientSessionAllocator;
-  ThreadFreelist      http2ServerSessionAllocator;
-  ThreadFreelist      http2StreamAllocator;
-  ThreadFreelist      httpSMAllocator;
-  ThreadFreelist      quicClientSessionAllocator;
-  ThreadFreelist      httpServerSessionAllocator;
-  ThreadFreelist      hdrHeapAllocator;
-  ThreadFreelist      strHeapAllocator;
-  ThreadFreelist      cacheVConnectionAllocator;
-  ThreadFreelist      cacheEvacuateDocVConnectionAllocator;
-  ThreadFreelist      openDirEntryAllocator;
-  ThreadFreelist      ramCacheCLFUSEntryAllocator;
-  ThreadFreelist      ramCacheLRUEntryAllocator;
-  ThreadFreelist      ramCacheS3FIFOEntryAllocator;
-  ThreadFreelist      evacuationBlockAllocator;
-  ThreadFreelist      ioDataAllocator;
-  ThreadFreelist      ioAllocator;
-  ThreadFreelist      ioBlockAllocator;
+  ProxyAllocator      eventAllocator;
+  ProxyAllocator      netVCAllocator;
+  ProxyAllocator      sslNetVCAllocator;
+  ProxyAllocator      quicNetVCAllocator;
+  ProxyAllocator      http1ClientSessionAllocator;
+  ProxyAllocator      http2ClientSessionAllocator;
+  ProxyAllocator      http2ServerSessionAllocator;
+  ProxyAllocator      http2StreamAllocator;
+  ProxyAllocator      httpSMAllocator;
+  ProxyAllocator      quicClientSessionAllocator;
+  ProxyAllocator      httpServerSessionAllocator;
+  ProxyAllocator      hdrHeapAllocator;
+  ProxyAllocator      strHeapAllocator;
+  ProxyAllocator      cacheVConnectionAllocator;
+  ProxyAllocator      cacheEvacuateDocVConnectionAllocator;
+  ProxyAllocator      openDirEntryAllocator;
+  ProxyAllocator      ramCacheCLFUSEntryAllocator;
+  ProxyAllocator      ramCacheLRUEntryAllocator;
+  ProxyAllocator      ramCacheS3FIFOEntryAllocator;
+  ProxyAllocator      evacuationBlockAllocator;
+  ProxyAllocator      ioDataAllocator;
+  ProxyAllocator      ioAllocator;
+  ProxyAllocator      ioBlockAllocator;
   IOBufferThreadCache ioBufCache[IOBUF_THREAD_CACHE_CLASSES];
-  ThreadFreelist      preWarmSMAllocator;
+  ProxyAllocator      preWarmSMAllocator;
   // From InkAPI (plugins wrappers)
-  ThreadFreelist apiHookAllocator;
-  ThreadFreelist INKContAllocator;
-  ThreadFreelist INKVConnAllocator;
-  ThreadFreelist mHandleAllocator;
+  ProxyAllocator apiHookAllocator;
+  ProxyAllocator INKContAllocator;
+  ProxyAllocator INKVConnAllocator;
+  ProxyAllocator mHandleAllocator;
 #if TS_HAS_CRIPTS == 1
-  ThreadFreelist criptContextAllocator;
+  ProxyAllocator criptContextAllocator;
 #endif
   /// @}
 

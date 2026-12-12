@@ -58,7 +58,7 @@ ClassAllocator<BItem, false> ioAllocator("io");
   do {                                                                                            \
     ::_a.destroy_if_enabled(_p);                                                                  \
     if (!cmd_disable_pfreelist) {                                                                 \
-      auto &cache    = thread_freelist(_t->_a, ::_a.raw());                                       \
+      auto &cache    = _t->_a;                                                                    \
       *(char **)_p   = (char *)cache.freelist;                                                    \
       cache.freelist = _p;                                                                        \
       cache.allocated++;                                                                          \
@@ -73,6 +73,10 @@ TEST_CASE("ProxyAllocator", "[iocore]")
 {
   auto bench_thread = std::make_unique<BThread>();
   bench_thread->set_specific();
+  // The legacy path bypasses push(), so bind its backing allocator up front.
+  if (!cmd_disable_pfreelist) {
+    bench_thread->ioAllocator.push(ioAllocator.raw(), ioAllocator.alloc());
+  }
   int count = 10000;
 
   // set higher than iteration count so the freeup doesn't run during benchmark
@@ -90,7 +94,7 @@ TEST_CASE("ProxyAllocator", "[iocore]")
     for (auto item : items) {
       OLD_THREAD_FREE(item, ioAllocator, this_thread());
     }
-    return bench_thread->ioAllocator ? bench_thread->ioAllocator->allocated : 0;
+    return bench_thread->ioAllocator.allocated;
   };
 
   BENCHMARK("thread_free new")
@@ -105,6 +109,6 @@ TEST_CASE("ProxyAllocator", "[iocore]")
     for (auto item : items) {
       THREAD_FREE(item, ioAllocator, this_thread());
     }
-    return bench_thread->ioAllocator ? bench_thread->ioAllocator->allocated : 0;
+    return bench_thread->ioAllocator.allocated;
   };
 }

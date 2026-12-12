@@ -29,14 +29,16 @@ extern int cmd_disable_pfreelist;
 
 ProxyAllocator::~ProxyAllocator()
 {
-  trim(0);
+  if (freelist != nullptr) {
+    trim(0);
+  }
 }
 
 void *
-thread_alloc(Allocator &a, ThreadFreelist &l)
+thread_alloc(Allocator &a, ProxyAllocator &l)
 {
-  if (!cmd_disable_pfreelist && l && l->freelist) {
-    return thread_freelist(l, a).pop();
+  if (!cmd_disable_pfreelist && l.freelist) {
+    return l.pop();
   }
   return a.alloc_void();
 }
@@ -58,6 +60,6 @@ ProxyAllocator::trim(int keep)
 
   if (count > 0) {
     // push() has already accounted for these frees.
-    _allocator.free_void_bulk(head, tail, count);
+    _allocator->free_void_bulk(head, tail, count);
   }
 }

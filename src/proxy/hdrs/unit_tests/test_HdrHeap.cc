@@ -161,7 +161,7 @@ struct PfreelistGuard {
 // Regression test for the hdrHeap/hdrStrHeap allocator inuse underflow. These two
 // allocators are plain Allocator globals whose objects are allocated with no
 // constructor arguments, so THREAD_ALLOC resolves to the non-templated
-// thread_alloc(Allocator &, ThreadFreelist &). That overload used to skip the
+// thread_alloc(Allocator &, ProxyAllocator &). That overload used to skip the
 // metric increment when reusing an object from the per-thread freelist, while
 // THREAD_FREE always decremented it on the way in. The counted frees therefore
 // outran the counted allocs and proxy.process.allocator.inuse.* marched negative,
@@ -188,11 +188,9 @@ TEST_CASE("allocator inuse stays balanced across freelist reuse", "[proxy][hdrhe
     auto               *inuse = ts::Metrics::Gauge::lookup(c.metric, &id);
     REQUIRE(inuse != nullptr);
 
-    ThreadFreelist l;
+    ProxyAllocator l;
     int64_t const  baseline = inuse->load();
     int64_t        low      = baseline;
-
-    l.emplace(*c.allocator);
 
     // One live block, allocated from the global pool (a counted allocation).
     void *p = thread_alloc(*c.allocator, l);
@@ -202,7 +200,7 @@ TEST_CASE("allocator inuse stays balanced across freelist reuse", "[proxy][hdrhe
     // (inuse--) then reuses it (which must inuse++). Without the fix the reuse
     // does not re-increment and inuse marches negative.
     for (int i = 0; i < 1000; ++i) {
-      l->push(p);
+      l.push(*c.allocator, p);
       low = std::min(low, inuse->load());
       p   = thread_alloc(*c.allocator, l);
       REQUIRE(p != nullptr);
