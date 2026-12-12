@@ -728,20 +728,26 @@ QUICNetVConnection::_handle_write_ready()
   size_t const max_udp_payload_size = quiche_conn_max_send_udp_payload_size(this->_quiche_con);
   size_t const send_quantum         = quiche_conn_send_quantum(this->_quiche_con);
 
-  // A pass sends what quiche has ready, a send quantum per UDPPacket, until quiche has nothing more or the pass has sent
-  // the connection's per-event budget. The next pass waits for the event loop to wake up again, for I/O or a timer, so
-  // stopping after one quantum would hold a connection to one quantum per wake-up.
+  // This buffer size must be less than 64KB because it can be used for UDP GSO (UDP_SEGMENT)
+  int64_t const buffer_index       = buffer_size_to_index(send_quantum, BUFFER_SIZE_INDEX_32K);
+  size_t const  aggregate_capacity = std::min(send_quantum, static_cast<size_t>(index_to_buffer_size(buffer_index)));
+
+  // A pass sends what quiche has ready, in UDPPackets of up to a send quantum each, until quiche has nothing more or the
+  // next datagram would go past the connection's per-event budget. The next pass waits for the event loop to wake up again, for I/O
+  // or a timer, so stopping after one quantum would hold a connection to one quantum per wake-up.
   size_t sent = 0;
   bool   more = true;
-  while (more && sent < QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT) {
+  while (more) {
+    size_t const limit = QUICStream::next_aggregate_limit(aggregate_capacity, max_udp_payload_size, sent);
+    if (limit == 0) {
+      break;
+    }
     struct timespec send_at_hint = {};
     size_t          written      = 0;
 
-    // This buffer size must be less than 64KB because it can be used for UDP GSO (UDP_SEGMENT)
     Ptr<IOBufferBlock> udp_payload(new_IOBufferBlock());
-    udp_payload->alloc(buffer_size_to_index(send_quantum, BUFFER_SIZE_INDEX_32K));
-    size_t const quantum = std::min(send_quantum, static_cast<size_t>(udp_payload->write_avail()));
-    while (written + max_udp_payload_size <= quantum) {
+    udp_payload->alloc(buffer_index);
+    while (written + max_udp_payload_size <= limit) {
       quiche_send_info send_info;
       ssize_t const    res = quiche_conn_send(this->_quiche_con, reinterpret_cast<uint8_t *>(udp_payload->end()) + written,
                                               max_udp_payload_size, &send_info);
