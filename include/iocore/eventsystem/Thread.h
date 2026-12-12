@@ -174,7 +174,8 @@ public:
 
     @par Thread Safety
     Not thread-safe. The @c Thread passed to the macros MUST be the
-    calling OS thread's own @c Thread.
+    calling OS thread's own @c Thread, or null if the calling thread
+    has none, in which case the macros use the global allocator.
   */
   /// @{
   ProxyAllocator eventAllocator;

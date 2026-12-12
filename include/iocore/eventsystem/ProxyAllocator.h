@@ -68,6 +68,25 @@ thread_alloc(CAlloc &a, ProxyAllocator &l, Args &&...args)
 
 void *thread_alloc(Allocator &a, ProxyAllocator &l);
 
+/** Allocate from the per-thread cache @a l, or from the global allocator @a a when @a l is null.
+
+    A thread with no registered @c Thread, such as a plugin's own thread, has no per-thread caches, so its allocations
+    fall back to @a a, the same way @c THREAD_FREE returns its objects to @a a.
+*/
+template <class CAlloc, typename... Args>
+typename CAlloc::Value_type *
+thread_alloc(CAlloc &a, ProxyAllocator *l, Args &&...args)
+{
+  return l ? thread_alloc(a, *l, std::forward<Args>(args)...) : a.alloc(std::forward<Args>(args)...);
+}
+
+/// Allocate from the per-thread cache @a l, or from the untyped global allocator @a a when @a l is null.
+inline void *
+thread_alloc(Allocator &a, ProxyAllocator *l)
+{
+  return l ? thread_alloc(a, *l) : a.alloc_void();
+}
+
 void thread_freeup(Allocator &a, ProxyAllocator &l);
 
 // IOBuffer data size indices (4K through 32K) that get a per-thread cache in front of
@@ -84,16 +103,20 @@ void iobuf_thread_cache_drain(ProxyAllocator (&caches)[IOBUF_THREAD_CACHE_CLASSE
 
 // Potentially empty variable arguments -- non-standard GCC way
 //
-#define THREAD_ALLOC(_a, _t, ...)      thread_alloc(::_a, _t->_a, ##__VA_ARGS__)
-#define THREAD_ALLOC_INIT(_a, _t, ...) thread_alloc(::_a, _t->_a, ##__VA_ARGS__)
+// The lambda yields the cache _a of thread _t, or null when there is no thread. Testing _t itself here would not compile
+// where _t is this, as in EVENT_ALLOC(eventAllocator, this), because GCC rejects comparing this with null
+// (-Wnonnull-compare). The lambda tests its own parameter instead, and evaluates _t only once.
+#define THREAD_ALLOC(_a, _t, ...)      thread_alloc(::_a, [](auto *t) { return t ? &t->_a : nullptr; }(_t), ##__VA_ARGS__)
+#define THREAD_ALLOC_INIT(_a, _t, ...) thread_alloc(::_a, [](auto *t) { return t ? &t->_a : nullptr; }(_t), ##__VA_ARGS__)
 #define SAFE_THREAD_ALLOC(_a, _t, ...) (_t ? thread_alloc(::_a, _t->_a, ##__VA_ARGS__) : ::_a.alloc(##__VA_ARGS__))
 
 #else
 
 // Potentially empty variable arguments -- Standard C++20 way
 //
-#define THREAD_ALLOC(_a, _t, ...)      thread_alloc(::_a, _t->_a __VA_OPT__(, ) __VA_ARGS__)
-#define THREAD_ALLOC_INIT(_a, _t, ...) thread_alloc(::_a, _t->_a __VA_OPT__(, ) __VA_ARGS__)
+#define THREAD_ALLOC(_a, _t, ...) thread_alloc(::_a, [](auto *t) { return t ? &t->_a : nullptr; }(_t)__VA_OPT__(, ) __VA_ARGS__)
+#define THREAD_ALLOC_INIT(_a, _t, ...) \
+  thread_alloc(::_a, [](auto *t) { return t ? &t->_a : nullptr; }(_t)__VA_OPT__(, ) __VA_ARGS__)
 
 #endif
 
