@@ -2,7 +2,7 @@
 
   Which connections of an OpenSSL QUIC listener to wake for the datagrams it took in.
 
-  @section license License
+  @par License
 
   Licensed to the Apache Software Foundation (ASF) under one
   or more contributor license agreements.  See the NOTICE file
