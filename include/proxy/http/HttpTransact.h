@@ -680,6 +680,7 @@ public:
     Arena arena;
 
     bool force_dns                          = false;
+    bool pending_parent_reverse_lookup      = false;
     bool is_upgrade_request                 = false;
     bool is_websocket                       = false;
     bool did_upgrade_succeed                = false;

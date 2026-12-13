@@ -42,6 +42,7 @@ using namespace std::literals;
 #include "proxy/http/HttpCacheSM.h" //Added to get the scope of HttpCacheSM object - YTS Team, yamsat
 #include "proxy/http/HttpDebugNames.h"
 #include <ctime>
+#include <utility>
 #include "tscore/ParseRules.h"
 #include "tscore/Filenames.h"
 #include "proxy/hdrs/HTTP.h"
@@ -1800,11 +1801,13 @@ HttpTransact::HandleRequest(State *s)
     }
   }
 
-  // Added to skip the dns if the document is in the cache.
-  // DNS is requested before cache lookup only if there are rules in cache.config , parent.config or
-  // if the newly added variable doc_in_cache_skip_dns is not enabled
+  // An IP literal needs its address set up as usual, but a parent hostname
+  // rule alone does not require a PTR lookup until we select an upstream.
+  s->pending_parent_reverse_lookup = false;
   if (s->server_info.name_addr.is_valid() && (!s->state_machine->enable_redirection || !s->redirect_info.redirect_in_process) &&
       s->parent_params->parent_table->hostMatch) {
+    s->pending_parent_reverse_lookup = !s->force_dns && s->txn_conf->doc_in_cache_skip_dns &&
+                                       !s->txn_conf->no_dns_forward_to_parent && s->cache_info.action == CacheAction_t::LOOKUP;
     s->force_dns = true;
   }
   /* A redirect means we need to check some things again.
@@ -2193,9 +2196,7 @@ HttpTransact::OSDNSLookup(State *s)
     // therefore no more backtracking - return to trying the server.
     TRANSACT_RETURN(how_to_open_connection(s), HttpTransact::HandleResponse);
   } else if (s->server_info.name_addr.is_valid() && s->parent_params->parent_table->hostMatch &&
-             !s->txn_conf->no_dns_forward_to_parent) {
-    // note, broken logic: ACC fudges the OR stmt to always be true,
-    // 'AuthHttpAdapter' should do the rev-dns if needed, not here .
+             !s->txn_conf->no_dns_forward_to_parent && !s->pending_parent_reverse_lookup) {
     TRANSACT_RETURN(StateMachineAction_t::DNS_REVERSE_LOOKUP, HttpTransact::StartAccessControl);
   } else {
     if (s->force_dns) {
@@ -2365,6 +2366,9 @@ HttpTransact::LookupSkipOpenServer(State *s)
 {
   // cache will not be looked up. open a connection
   // to a parent proxy or to the origin server.
+  if (std::exchange(s->pending_parent_reverse_lookup, false)) {
+    TRANSACT_RETURN(StateMachineAction_t::DNS_REVERSE_LOOKUP, LookupSkipOpenServer);
+  }
   find_server_and_update_current_info(s);
 
   if (s->current.request_to == ResolveInfo::PARENT_PROXY) {
@@ -3056,6 +3060,9 @@ HttpTransact::HandleCacheOpenReadHit(State *s)
 
     TxnDbg(dbg_ctl_http_seq, "Revalidate document with server");
 
+    if (std::exchange(s->pending_parent_reverse_lookup, false)) {
+      TRANSACT_RETURN(StateMachineAction_t::DNS_REVERSE_LOOKUP, HandleCacheOpenReadHit);
+    }
     find_server_and_update_current_info(s);
 
     // For origin servers (ResolveInfo::ORIGIN_SERVER): OSDNSLookup handles serving stale when all origin servers are down.
@@ -3677,6 +3684,9 @@ HttpTransact::HandleCacheOpenReadMissGoToOrigin(State *s)
       // set and skips the rest of the function.  The default functor sets it to 1,0
       s->server_info.http_version = HTTP_0_9;
       get_ka_info_from_config(s, &s->server_info);
+    }
+    if (std::exchange(s->pending_parent_reverse_lookup, false)) {
+      TRANSACT_RETURN(StateMachineAction_t::DNS_REVERSE_LOOKUP, HandleCacheOpenReadMissGoToOrigin);
     }
     find_server_and_update_current_info(s);
     // a parent lookup could come back as ParentResultType::FAIL if in parent.config go_direct == false and
