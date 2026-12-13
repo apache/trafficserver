@@ -29,7 +29,9 @@
 #include "tscore/ink_config.h"
 
 #if TS_HAS_OPENSSL_QUIC
+#include "P_QUICPeerWakeTable.h"
 #include <openssl/ssl.h>
+#include <vector>
 #elif TS_HAS_QUICHE
 #include <quiche.h>
 #endif
@@ -50,6 +52,11 @@ public:
 protected:
   Event                                  *_collector_event      = nullptr;
   std::unique_ptr<QUICClosedConCollector> _closed_con_collector = nullptr;
+
+#if TS_HAS_OPENSSL_QUIC
+  /// The connections this handler accepted, by peer, for waking them when their datagrams arrive.
+  QUICPeerWakeTable _peers;
+#endif
 
   virtual Continuation *_get_continuation() = 0;
 
@@ -80,6 +87,13 @@ public:
    * the addresses and ports. Elsewhere, or when the first socket cannot share the port, one listener serves the port.
    */
   void init_accept_per_thread_listeners();
+
+  /** Notes that OpenSSL read a datagram from this listener's socket, from @a peer, or from an unknown peer if it is null.
+   *
+   * Called while OpenSSL reads, in this listener's service or in a pass of one of its connections, so it only records
+   * the peer and schedules this listener; it calls nothing in OpenSSL.
+   */
+  void datagram_read(IpEndpoint const *peer);
 #endif
 
 protected:
@@ -92,7 +106,17 @@ private:
 
 #if TS_HAS_OPENSSL_QUIC
   SSL   *_listener = nullptr;
-  Event *_event    = nullptr;
+  Event *_event    = nullptr; ///< The 2 ms service timer.
+  /// One service to come sooner than the timer: for datagrams read outside a service, or to finish draining the socket.
+  Event *_followup = nullptr;
+
+  uint64_t _datagrams_read = 0;     ///< Datagrams OpenSSL has read from the socket, to tell when it is drained.
+  bool     _in_service     = false; ///< Whether _service_listener() is running.
+  bool     _poll_started   = false; ///< Whether registering the socket with the thread's poll was tried.
+  bool     _polled         = false; ///< Whether the socket is registered with the thread's poll.
+
+  /// The connections a service wakes, kept between services to reuse its storage.
+  std::vector<QUICPeerWakeTable::Member> _woken;
 #elif TS_HAS_QUICHE
   QUICConnectionTable &_ctable;
   quiche_config       &_quiche_config;
@@ -110,8 +134,12 @@ private:
   /// Logs that the port has no listener, closes its socket and frees its OpenSSL listener.
   void _stop_unstarted_listener();
   void _schedule_on(EThread *t);
+  /// Registers the socket with the thread's poll, once, so that arriving datagrams run this listener.
+  void _start_polling();
   void _service_listener();
   void _schedule_event();
+  /// Schedules _followup unless one is pending.
+  void _schedule_followup();
 #endif
 };
 

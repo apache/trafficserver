@@ -868,6 +868,10 @@ void
 QUICNetVConnection::_schedule_openssl_event(bool delay)
 {
   if (!delay && this->_packet_write_ready != nullptr) {
+    // A pass already due at once is the pass asked for.
+    if (this->_openssl_event_immediate) {
+      return;
+    }
     this->_packet_write_ready->cancel();
     this->_packet_write_ready = nullptr;
   }
@@ -878,6 +882,16 @@ QUICNetVConnection::_schedule_openssl_event(bool delay)
     } else {
       this->_packet_write_ready = this->thread->schedule_imm(this, QUIC_EVENT_PACKET_WRITE_READY);
     }
+    this->_openssl_event_immediate = !delay;
+  }
+}
+
+void
+QUICNetVConnection::wake_for_datagrams()
+{
+  // Before acceptEvent() has started the connection, its first pass is already on the way.
+  if (this->closed == 0 && this->nh != nullptr) {
+    this->_schedule_openssl_event(false);
   }
 }
 
