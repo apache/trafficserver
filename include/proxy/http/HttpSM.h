@@ -97,6 +97,15 @@ enum class BackgroundFill_t {
   COMPLETED,
 };
 
+/// In fill mode, where the client's chain (cache read to client) stands.
+enum class RWWFillReaderState {
+  NONE = 0,
+  OPENING,
+  READING,
+  DONE,
+  OPEN_FAILED,
+};
+
 extern ink_mutex debug_sm_list_mutex;
 
 struct HttpTransformInfo {
@@ -335,7 +344,8 @@ public:
   int     redirection_tries = 0; // To monitor number of redirections
   int64_t transferred_bytes = 0; // For handling buffering of request body data.
 
-  BackgroundFill_t background_fill = BackgroundFill_t::NONE;
+  BackgroundFill_t   background_fill       = BackgroundFill_t::NONE;
+  RWWFillReaderState rww_fill_reader_state = RWWFillReaderState::NONE;
 
   // Tunneling request to plugin
   HttpPluginTunnel_t plugin_tunnel_type = HttpPluginTunnel_t::NONE;
@@ -400,6 +410,7 @@ private:
   int tunnel_handler_cache_fill(int event, void *data);
   int state_read_client_request_header(int event, void *data);
   int state_watch_for_client_abort(int event, void *data);
+  int state_rww_fill_wait(int event, void *data);
   int state_read_push_response_header(int event, void *data);
   int state_hostdb_lookup(int event, void *data);
   int state_hostdb_reverse_lookup(int event, void *data);
@@ -497,6 +508,13 @@ private:
   void                setup_server_send_request_api();
   HttpTunnelProducer *setup_server_transfer();
   HttpTunnelProducer *setup_cache_read_transfer();
+  bool                is_rww_fill_eligible() const;
+  bool                is_in_rww_fill_mode() const;
+  void                start_rww_fill();
+  HttpTunnelProducer *setup_rww_fill_server_transfer();
+  HttpTunnelProducer *setup_rww_fill_cache_read_transfer(CacheVConnection *reader);
+  void                detach_rww_fill_waiting_ua(int event);
+  void                start_rww_fill_background_fill(int event);
   void                setup_internal_transfer(HttpSMHandler handler);
   void                setup_error_transfer();
 
@@ -544,6 +562,7 @@ private:
 
   bool    is_http_server_eos_truncation(HttpTunnelProducer *);
   bool    is_bg_fill_necessary(HttpTunnelConsumer *c);
+  bool    is_past_background_fill_threshold(int64_t body_done, int64_t content_length) const;
   int     find_server_buffer_size();
   int     find_http_resp_buffer_size(int64_t cl);
   int64_t server_transfer_init(MIOBuffer *buf, int hdr_size);
@@ -643,6 +662,7 @@ private:
 
   HttpCacheSM cache_sm;
   HttpCacheSM transform_cache_sm;
+  HttpCacheSM rww_read_cache_sm;
 
   HttpSMHandler default_handler = nullptr;
   PendingAction pending_action;
@@ -762,6 +782,12 @@ inline bool
 HttpSM::is_dying() const
 {
   return terminate_sm;
+}
+
+inline bool
+HttpSM::is_in_rww_fill_mode() const
+{
+  return rww_fill_reader_state != RWWFillReaderState::NONE;
 }
 
 inline int64_t

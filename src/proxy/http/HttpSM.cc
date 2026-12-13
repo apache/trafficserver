@@ -93,6 +93,8 @@ static constexpr int MIN_CONFIG_BUFFER_SIZE_INDEX       = 5; // 4K
 
 #define USE_NEW_EMPTY_MIOBUFFER
 
+extern int cache_config_max_doc_size;
+
 HttpBodyFactory *body_factory = nullptr;
 
 // We have a debugging list that can use to find stuck
@@ -118,6 +120,7 @@ static DbgCtl dbg_ctl_http_track{"http_track"};
 static DbgCtl dbg_ctl_http_trans{"http_trans"};
 static DbgCtl dbg_ctl_http_tproxy{"http_tproxy"};
 static DbgCtl dbg_ctl_http_tunnel{"http_tunnel"};
+static DbgCtl dbg_ctl_http_rww_fill{"http_rww_fill"};
 static DbgCtl dbg_ctl_http_websocket{"http_websocket"};
 static DbgCtl dbg_ctl_ip_allow{"ip_allow"};
 static DbgCtl dbg_ctl_ssl_alpn{"ssl_alpn"};
@@ -169,6 +172,21 @@ log_server_close_with_origin(HttpTransact::State &state, const char *message)
   Log::error("%s", message);
 }
 
+int64_t
+bytes_written_to_cache(HttpTunnelProducer const *p)
+{
+  for (HttpTunnelConsumer const *c = p->consumer_list.head; c != nullptr; c = c->link.next) {
+    if (c->vc_type != HttpTunnelType_t::CACHE_WRITE) {
+      continue;
+    }
+    // The tunnel copies the progress into bytes_written only when the consumer finishes.
+    if (c->write_vio != nullptr) {
+      return c->write_vio->ndone;
+    }
+    return c->bytes_written;
+  }
+  return 0;
+}
 } // namespace
 
 int64_t
@@ -292,11 +310,13 @@ HttpSM::~HttpSM()
 
   // coverity[exn_spec_violation] - cancel_pending_action() cancels pending cache work and clears tracked pointers
   cache_sm.cancel_pending_action();
+  rww_read_cache_sm.cancel_pending_action();
 
   mutex.clear();
   tunnel.mutex.clear();
   cache_sm.mutex.clear();
   transform_cache_sm.mutex.clear();
+  rww_read_cache_sm.mutex.clear();
   magic    = HttpSmMagic_t::DEAD;
   debug_on = false;
 
@@ -411,6 +431,7 @@ HttpSM::start_sub_sm()
   tunnel.init(this, mutex);
   cache_sm.init(this, mutex);
   transform_cache_sm.init(this, mutex);
+  rww_read_cache_sm.init(this, mutex);
 }
 
 void
@@ -1010,6 +1031,10 @@ HttpSM::state_watch_for_client_abort(int event, void *data)
    */
   case VC_EVENT_EOS: {
     // We got an early EOS.
+    if (rww_fill_reader_state == RWWFillReaderState::OPENING && tunnel.is_tunnel_active() && !_ua.get_txn()->allow_half_open()) {
+      detach_rww_fill_waiting_ua(event);
+      break;
+    }
     if (!terminate_sm) { // Not done already
       // ProxySession::do_io_shutdown dereferences its NetVConnection
       // unconditionally, so only shut down while the peer is still attached.
@@ -1049,6 +1074,10 @@ HttpSM::state_watch_for_client_abort(int event, void *data)
   case VC_EVENT_ERROR:
   case VC_EVENT_ACTIVE_TIMEOUT:
   case VC_EVENT_INACTIVITY_TIMEOUT: {
+    if (rww_fill_reader_state == RWWFillReaderState::OPENING && tunnel.is_tunnel_active()) {
+      detach_rww_fill_waiting_ua(event);
+      break;
+    }
     if (tunnel.is_tunnel_active()) {
       // Check to see if the user agent is part of the tunnel.
       //  If so forward the event to the tunnel.  Otherwise,
@@ -1900,6 +1929,8 @@ HttpSM::handle_api_return()
       }
 
       setup_blind_tunnel(true, initial_data);
+    } else if (is_rww_fill_eligible()) {
+      start_rww_fill();
     } else {
       HttpTunnelProducer *p = setup_server_transfer();
       perform_cache_write_action();
@@ -3016,7 +3047,8 @@ HttpSM::main_handler(int event, void *data)
   // so they do not fall through to the default tunnel handler and tear down the
   // HttpSM before the active background-fill tunnel completes.
   auto is_stale_bg_fill_ua_event = [&]() -> bool {
-    if (background_fill != BackgroundFill_t::STARTED || !tunnel.is_tunnel_alive() || _ua.get_txn() == nullptr) {
+    if ((background_fill != BackgroundFill_t::STARTED && rww_fill_reader_state != RWWFillReaderState::DONE) ||
+        !tunnel.is_tunnel_alive() || _ua.get_txn() == nullptr) {
       return false;
     }
 
@@ -3697,7 +3729,7 @@ HttpSM::tunnel_handler_server(int event, HttpTunnelProducer *p)
     // origin server
     bool release_origin_connection = true;
     if (t_state.txn_conf->attach_server_session_to_client == 1 && _ua.get_txn() &&
-        t_state.client_info.keep_alive == HTTPKeepAlive::KEEPALIVE) {
+        t_state.client_info.keep_alive == HTTPKeepAlive::KEEPALIVE && !is_in_rww_fill_mode()) {
       SMDbg(dbg_ctl_http, "attaching server session to the client");
       if (_ua.get_txn()->attach_server_session(static_cast<PoolableSession *>(server_txn->get_proxy_ssn()))) {
         release_origin_connection = false;
@@ -3852,32 +3884,38 @@ HttpSM::is_bg_fill_necessary(HttpTunnelConsumer *c)
         return false;
       }
     }
-    // If threshold is 0.0 or negative then do background
-    //   fill regardless of the content length.  Since this
-    //   is floating point just make sure the number is near zero
-    if (t_state.txn_conf->background_fill_threshold <= 0.001) {
-      return true;
-    }
     // A reader whose transaction overrides the threshold to zero would otherwise lose the rest of its response.
     if (tunnel.has_cache_writer_with_readers()) {
       return true;
     }
+    return is_past_background_fill_threshold(c->bytes_written - client_response_hdr_bytes,
+                                             t_state.hdr_info.client_response.get_content_length());
+  }
 
-    int64_t ua_cl = t_state.hdr_info.client_response.get_content_length();
+  return false;
+}
 
-    if (ua_cl > 0) {
-      int64_t ua_body_done = c->bytes_written - client_response_hdr_bytes;
-      float   pDone        = static_cast<float>(ua_body_done) / ua_cl;
+bool
+HttpSM::is_past_background_fill_threshold(int64_t body_done, int64_t content_length) const
+{
+  // If threshold is 0.0 or negative then do background
+  //   fill regardless of the content length.  Since this
+  //   is floating point just make sure the number is near zero
+  if (t_state.txn_conf->background_fill_threshold <= 0.001) {
+    return true;
+  }
 
-      // If we got a good content length.  Check to make sure that we haven't already
-      //  done more the content length since that would indicate the content-length
-      //  is bogus.  If we've done more than the threshold, continue the background fill
-      if (pDone <= 1.0 && pDone > t_state.txn_conf->background_fill_threshold) {
-        return true;
-      } else {
-        SMDbg(dbg_ctl_http, "no background.  Only %%%f of %%%f done [%" PRId64 " / %" PRId64 " ]", pDone,
-              t_state.txn_conf->background_fill_threshold, ua_body_done, ua_cl);
-      }
+  if (content_length > 0) {
+    float pDone = static_cast<float>(body_done) / content_length;
+
+    // If we got a good content length.  Check to make sure that we haven't already
+    //  done more the content length since that would indicate the content-length
+    //  is bogus.  If we've done more than the threshold, continue the background fill
+    if (pDone <= 1.0 && pDone > t_state.txn_conf->background_fill_threshold) {
+      return true;
+    } else {
+      SMDbg(dbg_ctl_http, "no background.  Only %%%f of %%%f done [%" PRId64 " / %" PRId64 " ]", pDone,
+            t_state.txn_conf->background_fill_threshold, body_done, content_length);
     }
   }
 
@@ -3909,7 +3947,12 @@ HttpSM::tunnel_handler_ua(int event, HttpTunnelConsumer *c)
     //  see if we should setup a background fill
     set_ua_abort(HttpTransact::ABORTED, event);
 
-    if (is_bg_fill_necessary(c)) {
+    if (rww_fill_reader_state == RWWFillReaderState::READING) {
+      // The client's chain starts at a cache read of the fill, so ending it leaves the fill running.
+      tunnel.chain_abort_all(c->producer);
+      start_rww_fill_background_fill(event);
+      rww_fill_reader_state = RWWFillReaderState::DONE;
+    } else if (is_bg_fill_necessary(c)) {
       p = c->producer->self_consumer ? c->producer->self_consumer->producer : c->producer;
       SMDbg(dbg_ctl_http, "Initiating background fill");
       // check whether to finish the reading.
@@ -3955,6 +3998,9 @@ HttpSM::tunnel_handler_ua(int event, HttpTunnelConsumer *c)
   case VC_EVENT_WRITE_COMPLETE:
     c->write_success          = true;
     t_state.client_info.abort = HttpTransact::DIDNOT_ABORT;
+    if (rww_fill_reader_state == RWWFillReaderState::READING) {
+      rww_fill_reader_state = RWWFillReaderState::DONE;
+    }
     if (t_state.client_info.keep_alive == HTTPKeepAlive::KEEPALIVE) {
       if (t_state.www_auth_content != HttpTransact::CacheAuth_t::SERVE || _ua.get_txn()->get_server_session()) {
         // successful keep-alive
@@ -3990,7 +4036,10 @@ HttpSM::tunnel_handler_ua(int event, HttpTunnelConsumer *c)
 
   switch (original_source) {
   case HttpTransact::Source_t::HTTP_ORIGIN_SERVER:
-    server_response_body_bytes = client_response_body_bytes;
+    // In fill mode the client read the cache, so the cache write counts the origin body.
+    if (!is_in_rww_fill_mode()) {
+      server_response_body_bytes = client_response_body_bytes;
+    }
     break;
   case HttpTransact::Source_t::CACHE:
     cache_response_body_bytes = client_response_body_bytes;
@@ -4134,21 +4183,35 @@ HttpSM::tunnel_handler_cache_read(int event, HttpTunnelProducer *p)
 
   switch (event) {
   case VC_EVENT_ERROR:
-  case VC_EVENT_EOS:
-    ink_assert(t_state.cache_info.object_read->valid());
-    if (t_state.cache_info.object_read->object_size_get() != INT64_MAX || event == VC_EVENT_ERROR) {
-      // Abnormal termination
-      t_state.squid_codes.log_code = SquidLogCode::TCP_SWAPFAIL;
+  case VC_EVENT_EOS: {
+    bool is_size_known = p->total_bytes >= 0 && p->total_bytes != INT64_MAX;
+    if (!is_in_rww_fill_mode()) {
+      ink_assert(t_state.cache_info.object_read->valid());
+      is_size_known = t_state.cache_info.object_read->object_size_get() != INT64_MAX;
+    }
+    if (is_size_known || event == VC_EVENT_ERROR) {
+      // Abnormal termination.
+      bool is_origin_failure = false;
+      if (is_in_rww_fill_mode()) {
+        HttpTunnelProducer const *server = tunnel.get_producer(server_txn);
+        // A failed cache write also stops the server producer, but that one is a cache failure.
+        is_origin_failure = t_state.cache_info.write_status != HttpTransact::CacheWriteStatus_t::ERROR && server != nullptr &&
+                            !server->alive && (!server->read_success || server->chunked_handler.truncation);
+      }
+      if (!is_origin_failure) {
+        t_state.squid_codes.log_code = SquidLogCode::TCP_SWAPFAIL;
+        Metrics::Counter::increment(http_rsb.cache_read_errors);
+      }
       p->vc->do_io_close(EHTTP_ERROR);
       p->read_vio = nullptr;
       tunnel.chain_abort_all(p);
-      Metrics::Counter::increment(http_rsb.cache_read_errors);
       break;
     } else {
       tunnel.local_finish_all(p);
       // fall through for the case INT64_MAX read with VC_EVENT_EOS
       // callback (read successful)
     }
+  }
     // fallthrough
 
   case VC_EVENT_READ_COMPLETE:
@@ -4215,7 +4278,7 @@ HttpSM::tunnel_handler_cache_write(int event, HttpTunnelConsumer *c)
     break;
   }
 
-  if (background_fill != BackgroundFill_t::NONE) {
+  if (background_fill != BackgroundFill_t::NONE || is_in_rww_fill_mode()) {
     server_response_body_bytes = c->bytes_written;
   }
 
@@ -7353,7 +7416,11 @@ HttpSM::perform_cache_write_action()
       // only body data - no response headers to skip.  When no transform is
       // present, setup_server_transfer() writes the response header into the
       // buffer, so skip_bytes must equal client_response_hdr_bytes.
-      int64_t cache_write_skip = (transform_info.entry == nullptr) ? client_response_hdr_bytes : 0;
+      // A fill-mode server transfer has no header in its buffer either.
+      int64_t cache_write_skip = 0;
+      if (transform_info.entry == nullptr && !is_in_rww_fill_mode()) {
+        cache_write_skip = client_response_hdr_bytes;
+      }
 
       setup_cache_write_transfer(&cache_sm, server_entry->vc, &t_state.cache_info.object_store, cache_write_skip, "cache write");
     } else {
@@ -8130,6 +8197,240 @@ HttpSM::setup_server_transfer()
   return p;
 }
 
+bool
+HttpSM::is_rww_fill_eligible() const
+{
+  if (t_state.txn_conf->cache_read_while_writer_fill != 1 || is_internal) {
+    return false;
+  }
+  // max_doc_size can change at run time without turning read-while-writer off, and a fill that exceeds it fails.
+  if (t_state.txn_conf->cache_enable_read_while_writer == 0 || cache_config_max_doc_size != 0) {
+    return false;
+  }
+  if ((t_state.cache_info.action != HttpTransact::CacheAction_t::WRITE &&
+       t_state.cache_info.action != HttpTransact::CacheAction_t::REPLACE) ||
+      cache_sm.cache_write_vc == nullptr) {
+    return false;
+  }
+  if (transform_info.entry != nullptr || t_state.range_setup != HttpTransact::RangeSetup_t::NONE ||
+      t_state.hdr_info.client_request.presence(MIME_PRESENCE_RANGE) || server_txn->expect_receive_trailer()) {
+    return false;
+  }
+  // An HTTP/2 origin announces a trailer only when the trailer arrives, which is too late to stay out of fill mode.
+  if (server_protocol_contains(IP_PROTO_TAG_HTTP_2_0) != nullptr) {
+    return false;
+  }
+  if (is_response_body_precluded(t_state.hdr_info.server_response.status_get(), t_state.method)) {
+    return false;
+  }
+  // A body that fits in the buffer cannot hold the origin back, and the usual path starts the client sooner.
+  int64_t const content_length = t_state.hdr_info.response_content_length;
+  return content_length == HTTP_UNDEFINED_CL || content_length > t_state.txn_conf->default_buffer_water_mark;
+}
+
+void
+HttpSM::start_rww_fill()
+{
+  SMDbg(dbg_ctl_http_rww_fill, "rww fill: started");
+  rww_fill_reader_state = RWWFillReaderState::OPENING;
+  // As while it waits for the origin's response header, the client gets nothing until its reader opens, so the origin's
+  // inactivity timeout and the client's active timeout bound the wait.
+  _ua.get_txn()->cancel_inactivity_timeout();
+
+  HttpTunnelProducer *p      = setup_rww_fill_server_transfer();
+  CacheVConnection   *writer = cache_sm.cache_write_vc;
+  perform_cache_write_action();
+
+  // Open the reader before the tunnel runs: an origin abort inside tunnel_run() can close and free the writer.
+  rww_read_cache_sm.open_read_from_writer(writer, t_state.txn_conf);
+  if (rww_fill_reader_state != RWWFillReaderState::OPENING) {
+    // The open failed synchronously and the failure handling took the tunnel down.
+    ink_assert(rww_fill_reader_state == RWWFillReaderState::OPEN_FAILED);
+    return;
+  }
+  tunnel.tunnel_run(p);
+}
+
+HttpTunnelProducer *
+HttpSM::setup_rww_fill_server_transfer()
+{
+  int64_t const alloc_index = find_server_buffer_size();
+#ifndef USE_NEW_EMPTY_MIOBUFFER
+  MIOBuffer *buf = new_MIOBuffer(alloc_index);
+#else
+  MIOBuffer *buf = new_empty_MIOBuffer(alloc_index);
+  buf->append_block(alloc_index);
+#endif
+  buf->water_mark           = static_cast<int>(t_state.txn_conf->default_buffer_water_mark);
+  IOBufferReader *buf_start = buf->alloc_reader();
+
+  // The cache stores the body dechunked; the client's chunking is decided when its cache read is set up.
+  TunnelChunkingAction_t action = TunnelChunkingAction_t::PASSTHRU_DECHUNKED_CONTENT;
+  if (t_state.current.server->transfer_encoding == HttpTransact::TransferEncoding_t::CHUNKED) {
+    action = TunnelChunkingAction_t::DECHUNK_CONTENT;
+  }
+  client_response_hdr_bytes = 0;
+  int64_t const nbytes      = server_transfer_init(buf, 0);
+
+  HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::state_rww_fill_wait);
+
+  HttpTunnelProducer *p   = tunnel.add_producer(server_entry->vc, nbytes, buf_start, &HttpSM::tunnel_handler_server,
+                                                HttpTunnelType_t::HTTP_SERVER, "http server");
+  server_entry->in_tunnel = true;
+
+  bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+  bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
+  tunnel.set_producer_chunking_action(p, 0, action, drop_chunked_trailers, parse_chunk_strictly);
+  tunnel.set_producer_chunking_size(p, t_state.txn_conf->http_chunking_size);
+  return p;
+}
+
+HttpTunnelProducer *
+HttpSM::setup_rww_fill_cache_read_transfer(CacheVConnection *reader)
+{
+  if (!tunnel.is_tunnel_alive()) {
+    // The fill ended before the reader opened, so the client gets a fresh tunnel.
+    tunnel.deallocate_buffers();
+    tunnel.reset();
+  }
+
+  CacheHTTPInfo *info = nullptr;
+  reader->get_http_info(&info);
+  int64_t doc_size = INT64_MAX;
+  if (info != nullptr && info->object_size_get() > 0) {
+    doc_size = info->object_size_get();
+  }
+
+  int64_t alloc_index = t_state.http_config_param->max_payload_iobuf_index;
+  if (doc_size != INT64_MAX) {
+    alloc_index = buffer_size_to_index(doc_size + index_to_buffer_size(HTTP_HEADER_BUFFER_SIZE_INDEX),
+                                       t_state.http_config_param->max_payload_iobuf_index);
+  }
+#ifndef USE_NEW_EMPTY_MIOBUFFER
+  MIOBuffer *buf = new_MIOBuffer(alloc_index);
+#else
+  MIOBuffer *buf = new_empty_MIOBuffer(alloc_index);
+  buf->append_block(HTTP_HEADER_BUFFER_SIZE_INDEX);
+#endif
+  buf->water_mark           = static_cast<int>(t_state.txn_conf->default_buffer_water_mark);
+  IOBufferReader *buf_start = buf->alloc_reader();
+
+  bool const is_chunked = t_state.client_info.receive_chunked_response;
+  if (is_chunked) {
+    t_state.hdr_info.client_response.field_delete(static_cast<std::string_view>(MIME_FIELD_CONTENT_LENGTH));
+  }
+  client_response_hdr_bytes = write_response_header_into_buffer(&t_state.hdr_info.client_response, buf);
+
+  int64_t nbytes = doc_size;
+  if (doc_size != INT64_MAX) {
+    nbytes += client_response_hdr_bytes;
+  }
+
+  HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::tunnel_handler);
+
+  HttpTunnelProducer *p =
+    tunnel.add_producer(reader, nbytes, buf_start, &HttpSM::tunnel_handler_cache_read, HttpTunnelType_t::CACHE_READ, "cache read");
+  tunnel.add_consumer(_ua.get_entry()->vc, reader, &HttpSM::tunnel_handler_ua, HttpTunnelType_t::HTTP_CLIENT, "user agent");
+  _ua.get_entry()->in_tunnel = true;
+  this->setup_client_response_plugin_agents(p, client_response_hdr_bytes);
+
+  if (is_chunked) {
+    bool const drop_chunked_trailers = t_state.txn_conf->http_drop_chunked_trailers == 1;
+    bool const parse_chunk_strictly  = t_state.txn_conf->http_strict_chunk_parsing == 1;
+    tunnel.set_producer_chunking_action(p, client_response_hdr_bytes, TunnelChunkingAction_t::CHUNK_CONTENT, drop_chunked_trailers,
+                                        parse_chunk_strictly);
+    tunnel.set_producer_chunking_size(p, t_state.txn_conf->http_chunking_size);
+  }
+
+  _ua.get_txn()->set_inactivity_timeout(HRTIME_SECONDS(t_state.txn_conf->transaction_no_activity_timeout_in));
+
+  rww_read_cache_sm.cache_read_vc = nullptr;
+  milestones.mark(TS_MILESTONE_UA_BEGIN_WRITE);
+  return p;
+}
+
+int
+HttpSM::state_rww_fill_wait(int event, void * /* data ATS_UNUSED */)
+{
+  STATE_ENTER(state_rww_fill_wait, event);
+
+  switch (event) {
+  case CACHE_EVENT_OPEN_READ: {
+    SMDbg(dbg_ctl_http_rww_fill, "rww fill: reader open");
+    HttpTunnelProducer *p = setup_rww_fill_cache_read_transfer(rww_read_cache_sm.cache_read_vc);
+    rww_fill_reader_state = RWWFillReaderState::READING;
+    tunnel.tunnel_run(p);
+    break;
+  }
+  case CACHE_EVENT_OPEN_READ_FAILED:
+    SMDbg(dbg_ctl_http_rww_fill, "rww fill: reader failed, error %d", rww_read_cache_sm.get_last_error());
+    rww_fill_reader_state = RWWFillReaderState::OPEN_FAILED;
+    tunnel.kill_tunnel();
+    t_state.http_return_code = HTTPStatus::BAD_GATEWAY;
+    call_transact_and_set_next_state(HttpTransact::HandleApiErrorJump);
+    break;
+  case HTTP_TUNNEL_EVENT_DONE:
+    // The reader reports next, from the cache if the fill succeeded.
+    SMDbg(dbg_ctl_http_rww_fill, "rww fill: fill ended before the reader opened");
+    break;
+  default:
+    ink_assert(!"unexpected event while waiting for the fill reader");
+    break;
+  }
+  return 0;
+}
+
+void
+HttpSM::detach_rww_fill_waiting_ua(int event)
+{
+  SMDbg(dbg_ctl_http_rww_fill, "rww fill: client left before its reader opened, %s", HttpDebugNames::get_event_name(event));
+  ATS_PROBE1(milestone_ua_close, sm_id);
+  milestones[TS_MILESTONE_UA_CLOSE] = ink_get_hrtime();
+  set_ua_abort(HttpTransact::ABORTED, event);
+
+  rww_read_cache_sm.cancel_pending_action();
+  vc_table.remove_entry(_ua.get_entry());
+  _ua.get_txn()->do_io_close(EHTTP_ERROR);
+
+  start_rww_fill_background_fill(event);
+  rww_fill_reader_state = RWWFillReaderState::DONE;
+  HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::tunnel_handler);
+  if (!tunnel.is_tunnel_alive()) {
+    // The fill was aborted outside a tunnel callback, so no HTTP_TUNNEL_EVENT_DONE will end the transaction.
+    tunnel.kill_tunnel();
+    terminate_sm = true;
+  }
+}
+
+void
+HttpSM::start_rww_fill_background_fill([[maybe_unused]] int event)
+{
+  HttpTunnelProducer *server = tunnel.get_producer(server_txn);
+  if (server == nullptr || !server->alive) {
+    return;
+  }
+
+  // The client may have read nothing, so progress is what the fill has cached. A reader from a rule whose threshold is
+  // zero would otherwise lose the rest of its response.
+  int64_t const body_done = bytes_written_to_cache(server);
+  if (!tunnel.has_cache_writer_with_readers() &&
+      !is_past_background_fill_threshold(body_done, t_state.hdr_info.response_content_length)) {
+    SMDbg(dbg_ctl_http_rww_fill,
+          "rww fill: %" PRId64 " of %" PRId64 " body bytes cached, not past the background fill threshold %f; aborting", body_done,
+          t_state.hdr_info.response_content_length, t_state.txn_conf->background_fill_threshold);
+    tunnel.chain_abort_all(server);
+    return;
+  }
+
+  SMDbg(dbg_ctl_http_rww_fill, "rww fill: continuing as a background fill");
+  background_fill = BackgroundFill_t::STARTED;
+  ATS_PROBE6(http_bg_fill_start, sm_id, event, server->num_consumers, static_cast<int>(background_fill), body_done,
+             static_cast<int>(t_state.txn_conf->background_fill_threshold * 1000));
+  Metrics::Gauge::increment(http_rsb.background_fill_current_count);
+  Metrics::Counter::increment(http_rsb.background_fill_total_count);
+  server_txn->set_active_timeout(HRTIME_SECONDS(t_state.txn_conf->background_fill_active_timeout));
+}
+
 HttpTunnelProducer *
 HttpSM::setup_push_transfer_to_cache()
 {
@@ -8386,6 +8687,8 @@ HttpSM::kill_this()
 
     cache_sm.end_both();
     transform_cache_sm.end_both();
+    rww_read_cache_sm.cancel_pending_action();
+    rww_read_cache_sm.end_both();
     vc_table.cleanup_all();
 
     // Clean up the tunnel resources. Take

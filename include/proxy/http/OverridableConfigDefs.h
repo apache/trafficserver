@@ -261,6 +261,7 @@
   X(HTTP_CACHE_QUERY_METHOD,                        cache_query_method,                         "proxy.config.http.cache.query_method",                           INT,    GENERIC) \
   X(CACHE_ENABLE_READ_WHILE_WRITER,                 cache_enable_read_while_writer,             "proxy.config.cache.enable_read_while_writer",                    INT,    GENERIC) \
   X(CACHE_READ_WHILE_WRITER_MAX_RETRIES,            cache_read_while_writer_max_retries,        "proxy.config.cache.read_while_writer.max_retries",               INT,    GENERIC) \
-  X(CACHE_READ_WHILE_WRITER_RETRY_DELAY,            cache_read_while_writer_retry_delay,        "proxy.config.cache.read_while_writer_retry.delay",               INT,    GENERIC)
+  X(CACHE_READ_WHILE_WRITER_RETRY_DELAY,            cache_read_while_writer_retry_delay,        "proxy.config.cache.read_while_writer_retry.delay",               INT,    GENERIC) \
+  X(HTTP_CACHE_READ_WHILE_WRITER_FILL,              cache_read_while_writer_fill,               "proxy.config.http.cache.read_while_writer_fill",                 INT,    GENERIC)
 
 // clang-format on

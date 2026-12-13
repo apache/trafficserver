@@ -837,6 +837,18 @@ of the object is completed::
 
     CONFIG proxy.config.cache.read_while_writer_retry.delay INT 50
 
+The client whose cache miss fills the cache normally reads straight from the
+origin, so a slow client also slows the fill, and every client reading the
+object while it is written. With
+:ts:cv:`proxy.config.http.cache.read_while_writer_fill` set to ``1``, that
+client reads from the fill like the others, and the fill runs at the origin's
+speed. The client then starts once the first fragment is written, so
+:ts:cv:`proxy.config.cache.target_fragment_size` trades its time to first byte
+against directory entries and disk writes per object. For a stream whose
+segments are one object each, a fragment smaller than a segment lets the
+client start before the whole segment has arrived. See the setting for which
+responses qualify and for its other trade-offs.
+
 
 Open Read Retry Timeout
 -----------------------
