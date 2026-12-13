@@ -367,8 +367,9 @@ CacheVC::openReadFromWriter(int event, Event *e)
   // allow reading from unclosed writer for http requests only.
   ink_assert(frag_type == CACHE_FRAG_TYPE_HTTP || write_vc->closed);
   if (!write_vc->closed && !write_vc->fragment) {
-    if (!is_read_while_writer_enabled(params) || frag_type != CACHE_FRAG_TYPE_HTTP ||
-        writer_lock_retry >= read_while_writer_max_retries(params)) {
+    // The writer's own transaction has nothing else to serve, so it waits for the first fragment however long it takes.
+    if (!f.reads_own_writer && (!is_read_while_writer_enabled(params) || frag_type != CACHE_FRAG_TYPE_HTTP ||
+                                writer_lock_retry >= read_while_writer_max_retries(params))) {
       MUTEX_RELEASE(writer_lock);
       MUTEX_RELEASE(lock);
       return openReadFromWriterFailure(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<Event *>(-err));
@@ -392,6 +393,9 @@ CacheVC::openReadFromWriter(int event, Event *e)
     vector.insert(&alternate);
     alternate.object_key_get(&key);
     write_vc->f.readers = 1;
+    if (!f.reads_own_writer) {
+      write_vc->f.has_other_readers = 1;
+    }
     ATS_PROBE6(cache_rww_reader_attach, stripe->fd, first_key.slice64(0), reinterpret_cast<intptr_t>(this),
                reinterpret_cast<intptr_t>(write_vc), cod->num_writers, write_vc->total_len);
     if (!(write_vc->f.update && write_vc->total_len == 0)) {
@@ -604,7 +608,7 @@ CacheVC::openReadReadDone(int event, Event *e)
         DDbg(dbg_ctl_cache_read_agg, "%p: key: %X ReadRead writer aborted: %" PRId64, this, first_key.slice32(1), vio.ndone);
         goto Lerror;
       }
-      if (writer_lock_retry < read_while_writer_max_retries(params)) {
+      if (f.reads_own_writer || writer_lock_retry < read_while_writer_max_retries(params)) {
         DDbg(dbg_ctl_cache_read_agg, "%p: key: %X ReadRead retrying: %" PRId64, this, first_key.slice32(1), vio.ndone);
         ATS_PROBE6(cache_rww_reader_starve, stripe->fd, reinterpret_cast<intptr_t>(this), first_key.slice64(0), vio.ndone, doc_len,
                    writer_lock_retry);
@@ -1175,7 +1179,13 @@ CacheVC::openReadStartHead(int event, Event *e)
         err = ECACHE_BAD_META_DATA;
         goto Ldone;
       }
-      if (cache_config_select_alternate) {
+      if (f.reads_own_writer) {
+        alternate_index = get_alternate_index(&vector, earliest_key);
+        if (alternate_index < 0) {
+          err = ECACHE_NO_DOC;
+          goto Ldone;
+        }
+      } else if (cache_config_select_alternate) {
         alternate_index = HttpTransactCache::SelectFromAlternates(&vector, &request, params);
         if (alternate_index < 0) {
           err = ECACHE_ALT_MISS;

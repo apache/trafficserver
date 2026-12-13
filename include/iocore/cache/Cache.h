@@ -71,6 +71,7 @@ static_assert(RAM_HIT_COMPRESS_LZ4 == CACHE_COMPRESSION_LZ4 + 1);
 static_assert(RAM_HIT_COMPRESS_ZSTD == CACHE_COMPRESSION_ZSTD + 1);
 
 struct CacheVC;
+struct CacheVConnection;
 class CacheEvacuateDocVC;
 struct CacheDisk;
 class URL;
@@ -109,6 +110,18 @@ struct CacheProcessor : public Processor {
   Action *lookup(Continuation *cont, const HttpCacheKey *key, CacheFragType frag_type = CACHE_FRAG_TYPE_HTTP);
   Action *open_read(Continuation *cont, const HttpCacheKey *key, CacheHTTPHdr *request, const HttpConfigAccessor *params,
                     CacheFragType frag_type = CACHE_FRAG_TYPE_HTTP, const CacheHostRecord *volume_host_rec = nullptr);
+  /** Open a reader on the object that @a writer is writing, for the transaction that owns @a writer.
+
+      No alternate is selected and there is no limit on waiting for the writer. If the writer has already left, the
+      reader reads the alternate the writer stored.
+
+      @param[in] writer An HTTP write VC after @c set_http_info, for a response with a body.
+      @param[in] params Must outlive the reader.
+
+      @note An empty-body replace stores its alternate under the old object's key, so a reader that arrives after
+            such a writer has left does not find it.
+   */
+  Action *open_read_from_writer(Continuation *cont, CacheVConnection *writer, const HttpConfigAccessor *params);
   Action *open_write(Continuation *cont, const HttpCacheKey *key, CacheHTTPInfo *old_info, time_t pin_in_cache = 0,
                      CacheFragType frag_type = CACHE_FRAG_TYPE_HTTP, const CacheHostRecord *volume_host_rec = nullptr);
   Action *remove(Continuation *cont, const HttpCacheKey *key, CacheFragType frag_type = CACHE_FRAG_TYPE_HTTP);
@@ -209,7 +222,7 @@ struct CacheVConnection : public VConnection {
   virtual time_t  get_pin_in_cache()         = 0;
   virtual int64_t get_object_size()          = 0;
 
-  /// Whether a read-while-writer reader has attached to this write, so ending the write early can truncate its response.
+  /// Whether a reader of another transaction has attached, so ending the write early would truncate its response.
   virtual bool has_readers() const = 0;
 
   virtual bool
