@@ -189,7 +189,7 @@ def test_unavailable_server_retry(
     ats.start()
 
     if use_strategies:
-        # Non-retryable POST getting 502 must not mark primary-502.test down
+        # Non-retryable POST getting 502 must not mark primary-post.test down
         # (parent_retry_non_retryable_post.test.yaml covers parent.config).
         post_client = services.verifier_client(
             "client-post",
