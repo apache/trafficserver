@@ -35,6 +35,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <thread>
 
 namespace
@@ -56,12 +58,13 @@ struct ConnectTestCont : public Continuation {
 };
 
 struct SocksTestConfigGuard {
-  int           socks_needed{};
-  unsigned char default_version{};
-  int           server_connect_timeout{};
-  int           per_server_connection_attempts{};
-  int           connection_attempts{};
-  int           accept_enabled{};
+  int                        socks_needed{};
+  unsigned char              default_version{};
+  int                        server_connect_timeout{};
+  int                        per_server_connection_attempts{};
+  int                        connection_attempts{};
+  int                        accept_enabled{};
+  std::optional<std::string> default_servers;
 
   SocksTestConfigGuard(int per_server_attempts, int total_attempts)
   {
@@ -72,10 +75,11 @@ struct SocksTestConfigGuard {
     per_server_connection_attempts = conf->per_server_connection_attempts;
     connection_attempts            = conf->connection_attempts;
     accept_enabled                 = conf->accept_enabled;
+    default_servers                = RecGetRecordStringAlloc("proxy.config.socks.default_servers");
 
     conf->socks_needed                   = 1;
     conf->default_version                = 5;
-    conf->server_connect_timeout         = 5;
+    conf->server_connect_timeout         = 0;
     conf->per_server_connection_attempts = per_server_attempts;
     conf->connection_attempts            = total_attempts;
     conf->accept_enabled                 = 0;
@@ -92,6 +96,10 @@ struct SocksTestConfigGuard {
     conf->per_server_connection_attempts = per_server_connection_attempts;
     conf->connection_attempts            = connection_attempts;
     conf->accept_enabled                 = accept_enabled;
+    if (default_servers) {
+      RecSetRecordString("proxy.config.socks.default_servers", default_servers->c_str(), REC_SOURCE_EXPLICIT);
+    }
+    SocksServerConfig::startup();
   }
 };
 
