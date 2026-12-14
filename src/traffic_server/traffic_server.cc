@@ -78,7 +78,7 @@ extern "C" int plock(int);
 #endif
 
 #include "Crash.h"
-#include "LegacyConfigFiles.h"
+#include "records/LegacyConfigFiles.h"
 #include "tscore/signals.h"
 #include "../iocore/net/P_Net.h"
 #if TS_USE_QUIC == 1

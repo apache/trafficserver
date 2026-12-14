@@ -123,7 +123,7 @@ void
 ConvertConfigCommand::convert_ssl_multicert()
 {
   config::SSLMultiCertParser                       parser;
-  config::ConfigResult<config::SSLMultiCertConfig> result = parser.parse_legacy_file(_input_file);
+  config::ConfigResult<config::SSLMultiCertConfig> result = parser.parse(_input_file);
 
   if (!result.ok()) {
     std::string error_msg = "Failed to parse input file '" + _input_file + "'";
