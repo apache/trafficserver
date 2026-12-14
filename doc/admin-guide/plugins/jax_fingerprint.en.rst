@@ -164,7 +164,7 @@ Each fingerprint entry supports the following keys.
     session, which the plugin needs in order to free the copy, and JA3 and JA4 are not generated
     for QUIC connections.
 
-    .. note:: This key is only supported in the configuration loaded from :file:`plugin.yaml`.
+    .. note:: This key is only supported in a configuration loaded as a global plugin, not from a remap rule.
        Log fields are global and must be registered before log formats are parsed at startup. If
        you use a remap-only setup, you must also load the plugin globally with ``log_field`` to
        register the log field.
