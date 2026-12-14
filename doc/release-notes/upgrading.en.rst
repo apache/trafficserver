@@ -301,9 +301,11 @@ Connection Reuse and TLS
   In earlier versions the limit closed idle connections only in the global
   pool, so with the per thread pools each request that needed a new origin
   connection failed while the limit was reached. Now |TS| closes the idle
-  connections over the limit, the longest idle first, and the request can open
-  its connection. An installation that sets this limit can see fewer failed
-  requests and more new origin connections when the limit is reached.
+  connections over the limit, the longest idle on each thread first, and a
+  retry of the connection can succeed. An installation that sets this limit
+  can see fewer failed requests and more new origin connections when the limit
+  is reached. With the global pool, |TS| closed each idle connection in the
+  pool, and now it closes only the connections over the limit.
 
 Origin Selection
 ~~~~~~~~~~~~~~~~
