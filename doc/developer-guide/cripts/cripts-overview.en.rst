@@ -146,7 +146,7 @@ idea with a lot of flexibility for the user.
 
 .. note::
 
-   Compile Cripts against the same OpenSSL headers as ATS. :file:`tools/cripts/compiler.sh`
+   Compile Cripts against the same OpenSSL headers as ATS. ``tools/cripts/compiler.sh``
    takes them from ``OPENSSL_INCLUDE_DIR``.
 
 .. _cripts-overview-names:
