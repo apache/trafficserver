@@ -66,6 +66,23 @@ installation does not have, is:
 * ``magick`` requires a signing key and will not load without one, and allowlists
   the ImageMagick ``convert`` operators it will run.
 
+10.2.2 carries a further set of security fixes, described under ``Security
+Hardening in 10.2.2`` in :ref:`upgrading`, which notes each fix's CVE identifier
+inline. Refer to the security advisory for this release for their severities and
+affected version ranges. The surface they add is:
+
+* A ``hex`` value for a log format's ``escape``, and ``hex`` escaping by default for
+  the peer-supplied fields ``cssn``, ``ppa``, ``pptc``, ``pptv`` and ``pptg``. See
+  :ref:`admin-logging-defining-format`.
+* An ``allowlistHeader`` entry in the ``esi`` handler configuration, which names a
+  request header that ``$(HTTP_HEADER{...})`` may expand. No header is expanded
+  without one.
+* ``plugin.regex_remap.userinfo_refused``, counting requests ``regex_remap``
+  refused because a substitution added an ``@`` to the authority of the rewritten
+  URL.
+* JSON-RPC error code ``2012`` (``RESPONSE_TRUNCATED``), reported in ``errorList``
+  when a response reaches the per-request record limit.
+
 Changes in 10.2.1
 -----------------
 
