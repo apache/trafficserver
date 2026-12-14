@@ -27,6 +27,8 @@
 #include <fstream>
 #include <string>
 
+#include <stdlib.h>
+
 #include <catch2/catch_test_macros.hpp>
 
 using namespace config;
@@ -34,17 +36,24 @@ using namespace config;
 namespace
 {
 
+/** A config file in a directory of its own, so that test cases that ctest runs in parallel never share one.
+
+  The file keeps the name it is given because RemapParser picks the format from the file name.
+*/
 class TempFile
 {
 public:
   TempFile(std::string const &filename, std::string const &content)
   {
-    _path = std::filesystem::temp_directory_path() / filename;
+    std::string dir_template = (std::filesystem::temp_directory_path() / "test_remap.XXXXXX").string();
+    REQUIRE(mkdtemp(dir_template.data()) != nullptr);
+    _dir  = dir_template;
+    _path = _dir / filename;
     std::ofstream ofs(_path);
     ofs << content;
   }
 
-  ~TempFile() { std::filesystem::remove(_path); }
+  ~TempFile() { std::filesystem::remove_all(_dir); }
 
   std::string
   path() const
@@ -53,7 +62,8 @@ public:
   }
 
 private:
-  std::filesystem::path _path;
+  std::filesystem::path _dir;  ///< Directory holding only this file.
+  std::filesystem::path _path; ///< The config file itself.
 };
 
 ConfigResult<RemapConfig>
@@ -61,7 +71,10 @@ parse_file(std::string const &content, std::string const &filename)
 {
   TempFile    file(filename, content);
   RemapParser parser;
-  return parser.parse(file.path());
+  auto        result = parser.parse(file.path());
+
+  REQUIRE_FALSE(result.file_not_found);
+  return result;
 }
 
 } // namespace
