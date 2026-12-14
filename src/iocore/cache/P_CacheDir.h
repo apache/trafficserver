@@ -355,7 +355,7 @@ private:
 // Global Functions
 
 int  dir_lookaside_probe(const CacheKey *key, StripeSM *stripe, Dir *result, EvacuationBlock **eblock);
-int  dir_lookaside_insert(EvacuationBlock *b, StripeSM *stripe, Dir *to);
+int  dir_lookaside_insert(const EvacuationBlock *b, StripeSM *stripe, const Dir *to);
 int  dir_lookaside_fixup(const CacheKey *key, StripeSM *stripe);
 void dir_lookaside_cleanup(StripeSM *stripe);
 void dir_lookaside_remove(const CacheKey *key, StripeSM *stripe);
