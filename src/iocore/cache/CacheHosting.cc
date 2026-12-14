@@ -28,6 +28,8 @@
 #include "swoc/swoc_file.h"
 
 #include "config/hosting.h"
+#include "records/LegacyConfigFiles.h"
+#include "swoc/TextView.h"
 #include "tscore/HostLookup.h"
 #include "tscore/Filenames.h"
 #include "tsutil/DbgCtl.h"
@@ -161,16 +163,13 @@ CacheHostMatcher::NewEntry(config::HostingRule const &rule, std::string &error)
 
 CacheHostTable::CacheHostTable(Cache *c, CacheType typ, ConfigContext ctx)
 {
-  ats_scoped_str config_path;
-
   type         = typ;
   cache        = c;
   matcher_name = "[CacheHosting]";
 
-  config_path = RecConfigReadConfigPath("proxy.config.cache.hosting_filename");
-  ink_release_assert(config_path);
+  std::string const config_path = resolve_legacy_config_path(ts::filename::HOSTING);
 
-  m_numEntries = this->BuildTable(config_path, ctx);
+  m_numEntries = this->BuildTable(config_path.c_str(), ctx);
 }
 
 CacheHostTable::~CacheHostTable() {}
@@ -210,7 +209,7 @@ CacheHostTable::fail_load(ConfigContext ctx, const char *config_file_path, std::
 int
 CacheHostTable::BuildTable(const char *config_file_path, ConfigContext ctx)
 {
-  CfgLoadLog(ctx, DL_Note, "%s loading ...", ts::filename::HOSTING);
+  CfgLoadLog(ctx, DL_Note, "%s loading ...", config_file_path);
 
   std::error_code ec;
   std::string     content{swoc::file::load(swoc::file::path{config_file_path}, ec)};
@@ -225,8 +224,11 @@ CacheHostTable::BuildTable(const char *config_file_path, ConfigContext ctx)
     content.clear();
   }
 
+  // A lone hosting.config, or a .config file named by the filename record, is still
+  // read in the legacy line format; check_legacy_config_files() warned about it.
+  bool const            is_legacy = swoc::TextView{config_file_path}.ends_with(".config");
   config::HostingParser parser;
-  auto const            parsed = parser.parse_content(content);
+  auto const            parsed = is_legacy ? parser.parse_legacy_content(content) : parser.parse_content(content);
 
   if (!parsed.ok()) {
     std::string reason;

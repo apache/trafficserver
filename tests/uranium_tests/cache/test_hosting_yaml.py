@@ -16,6 +16,7 @@
 
 import os
 import time
+from pathlib import Path
 
 from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceFactory, wait_for_file_lines
 
@@ -177,3 +178,61 @@ def test_invalid_hosting_yaml_stops_startup(ats_factory: ATSFactory, services: S
     ats = configure_ats(ats_factory, origin, hosting_yaml(rule_volume=9))
     ats.expect_start_failure(r"hosting\.yaml is invalid; fix it and restart traffic_server", (33, 70))
     ats.start()
+
+
+# The legacy-format equivalent of hosting_yaml(rule_volume=2).
+LEGACY_HOSTING = f"hostname={ORIGIN_HOST} volume=2\nhostname=* volume=1\n"
+DEPRECATION = "is in a deprecated format"
+CONVERT_COMMAND = "traffic_ctl config convert hosting hosting.config hosting.yaml"
+
+
+def test_hosting_legacy_file_read_alone(ats_factory: ATSFactory, services: ServiceFactory, tmp_path: Path) -> None:
+    """A lone hosting.config is read, with a deprecation warning, and its rules pick the volume.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param tmp_path: Directory holding the legacy file staged into the config directory.
+    """
+
+    origin = configure_origin(services)
+    ats = configure_ats(ats_factory, origin, "")
+    # Point ATS at a YAML file that does not exist, leaving hosting.config as the only hosting file.
+    ats.records.update({"proxy.config.cache.hosting_filename": "absent_hosting.yaml"})
+    legacy = tmp_path / "hosting.config"
+    legacy.write_text(LEGACY_HOSTING)
+    ats.copy_to_config(legacy)
+    curl = Curl(ats_factory.run_directory)
+
+    origin.start()
+    ats.start()
+
+    request(ats, curl, PATHS[0])
+    wait_for_file_lines(ats.traffic_out, rf"Cache volume selected: 2 .*hostname='{ORIGIN_HOST}'", 1, timeout=15)
+    diags = ats.diags_log.read_text(errors="replace")
+    assert f"hosting.config {DEPRECATION}" in diags
+    assert CONVERT_COMMAND in diags
+
+
+def test_hosting_record_names_legacy_file(ats_factory: ATSFactory, services: ServiceFactory, tmp_path: Path) -> None:
+    """A hosting filename record that names a .config file is read as a legacy file.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param tmp_path: Directory holding the legacy file staged into the config directory.
+    """
+
+    origin = configure_origin(services)
+    ats = configure_ats(ats_factory, origin, "")
+    ats.records.update({"proxy.config.cache.hosting_filename": "custom_hosting.config"})
+    legacy = tmp_path / "custom_hosting.config"
+    legacy.write_text(LEGACY_HOSTING)
+    ats.copy_to_config(legacy)
+    curl = Curl(ats_factory.run_directory)
+
+    origin.start()
+    ats.start()
+
+    request(ats, curl, PATHS[0])
+    wait_for_file_lines(ats.traffic_out, rf"Cache volume selected: 2 .*hostname='{ORIGIN_HOST}'", 1, timeout=15)
+    diags = ats.diags_log.read_text(errors="replace")
+    assert f"custom_hosting.config {DEPRECATION}" in diags

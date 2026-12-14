@@ -33,6 +33,7 @@
 #include "mgmt/config/ConfigContextDiags.h"
 #include "mgmt/config/ConfigRegistry.h"
 #include "tscore/Filenames.h"
+#include "records/LegacyConfigFiles.h"
 #include "tscore/InkErrno.h"
 #include "tscore/Layout.h"
 
@@ -222,7 +223,7 @@ Cache::open_done()
 
     // Caching into the wrong volumes would be silent, so an unusable hosting file stops startup.
     if (hosttable_raw->load_failed()) {
-      Emergency("%s is invalid; fix it and restart traffic_server", ts::filename::HOSTING);
+      Emergency("%s is invalid; fix it and restart traffic_server", resolve_legacy_config_path(ts::filename::HOSTING).c_str());
     }
     hosttable.reset(hosttable_raw);
 

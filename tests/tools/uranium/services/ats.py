@@ -1108,7 +1108,7 @@ class ATS:
         if "logging_yaml" in config:
             write_yaml(config_dir / "logging.yaml", config["logging_yaml"])
         if "hosting_config" in config:
-            raise ATSConfigError("hosting_config lines are no longer read; give hosting.yaml content as hosting_yaml")
+            raise ATSConfigError("the hosting_config key is not supported; give hosting.yaml content as hosting_yaml")
         if "hosting_yaml" in config:
             write_yaml(config_dir / "hosting.yaml", self.replace_placeholders(config["hosting_yaml"]))
         else:

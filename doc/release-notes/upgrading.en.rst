@@ -65,17 +65,18 @@ format. Convert an existing file with:
 top-level ``hosting`` key holding the ``default`` volumes and a list of
 ``rules`` that each match a ``hostname`` or a ``domain``. A ``hostname=*`` line
 becomes ``hosting.default``. ``proxy.config.cache.hosting_filename`` now
-defaults to ``hosting.yaml``, and |TS| refuses to start if it names a
-``.config`` file. Convert an existing file with:
+defaults to ``hosting.yaml``. A value naming a ``.config`` file is read in the
+old format. Convert an existing file with:
 
 .. code-block:: bash
 
     traffic_ctl config convert hosting hosting.config hosting.yaml
 
-Where ``hosting.config`` discarded an invalid line with a warning and loaded the
-rest, an invalid :file:`hosting.yaml`, including one naming a volume that
-:file:`storage.yaml` does not configure, now stops startup, and on
-:option:`traffic_ctl config reload` the previous assignments stay in effect.
+Where earlier releases discarded an invalid ``hosting.config`` line with a
+warning and loaded the rest, an invalid hosting file in either format,
+including one naming a volume that :file:`storage.yaml` does not configure, now
+stops startup, and on :option:`traffic_ctl config reload` the previous
+assignments stay in effect.
 
 API Changes
 -----------

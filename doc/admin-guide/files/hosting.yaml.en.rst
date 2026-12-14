@@ -38,9 +38,13 @@ After you modify :file:`hosting.yaml`, run :option:`traffic_ctl config reload`
 to apply your changes. The file name can be changed with
 ``proxy.config.cache.hosting_filename``.
 
-|TS| no longer reads the line based ``hosting.config``, and refuses to start
-while a ``hosting.config`` from an earlier release is in the configuration
-directory. Convert it with :option:`traffic_ctl config convert` and remove it::
+The line based ``hosting.config`` from earlier releases is deprecated. |TS|
+still reads it, with a warning, when ``proxy.config.cache.hosting_filename``
+names a ``.config`` file, or when ``hosting.config`` is in the configuration
+directory and :file:`hosting.yaml` is not. |TS| refuses to start when both
+``hosting.config`` and :file:`hosting.yaml` are present, since it cannot tell
+which one to read. Convert ``hosting.config`` with
+:option:`traffic_ctl config convert` and remove it::
 
     traffic_ctl config convert hosting hosting.config hosting.yaml
 
