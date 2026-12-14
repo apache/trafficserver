@@ -41,5 +41,11 @@ if(nuraft_FOUND AND NOT TARGET nuraft::nuraft)
     set(nuraft_INCLUDE_DIRS ${nuraft_INCLUDE_DIR})
     target_include_directories(nuraft::nuraft INTERFACE ${nuraft_INCLUDE_DIRS})
     target_link_libraries(nuraft::nuraft INTERFACE ${nuraft_LIBRARY})
+    # libnuraft calls OpenSSL, but not every build of it lists libssl as a
+    # dependency. Linking OpenSSL through this target keeps it after libnuraft
+    # on the link line, where linkers that default to --as-needed need it.
+    if(TARGET OpenSSL::SSL)
+      target_link_libraries(nuraft::nuraft INTERFACE OpenSSL::SSL)
+    endif()
   endif()
 endif()
