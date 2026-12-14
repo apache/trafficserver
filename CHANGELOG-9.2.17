@@ -1,0 +1,17 @@
+Changes with Apache Traffic Server 9.2.17
+  #13886 - Fix ATS crashes when reloading parent.config 9.2.x
+  #13892 - Backport Uranium tests to 9.2.x
+  #13938 - Backport Uranium review follow-ups to 9.2.x
+  #13978 - 9.2.x: Build and test with OpenSSL 4 on Fedora 45
+  #13981 - 9.2.x: Update the Uranium test Python dependencies
+  #13989 - Sync 9.2.x raw stats quickly in Uranium tests
+  #14004 - 9.2.x: Wait longer for the chunked throttle metric
+  #14024 - 9.2.x: Replace YAPF with Ruff for Python formatting
+  #14042 - 9.2.x: Wait for the plugin mutex when delivering a plugin msg
+  #14043 - 9.2.x: answer the xdebug tests' unmapped host from a local DNS server
+  #14044 - 9.2.x: Fix good_request_after_bad AuTest
+  #14048 - 9.2.x: Fix the dual cert and verify override urtests on OpenSSL 1.1.1
+  #14061 - 9.2.x: Skip event loop stats for threads not yet running
+  #14076 - 9.2.x: Bound the port parse in ats_ip_pton
+  #14079 - 9.2.x: Send queued management signals after each traffic_manager batch
+  #14381 - 9.2.17 prep
