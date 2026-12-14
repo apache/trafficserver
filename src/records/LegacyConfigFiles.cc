@@ -52,6 +52,11 @@ struct LegacyConfigFile {
 
   /// traffic_ctl command, run from the configuration directory, that converts the legacy file.
   std::string_view convert_command;
+
+  /// Whether the legacy file is read only alongside another row's legacy file for
+  /// the same replacement. Such a row is never resolved to and gets no warning of its
+  /// own, but it still conflicts with the YAML file.
+  bool is_companion = false;
 };
 
 constexpr std::array LEGACY_CONFIG_FILES{
@@ -61,6 +66,19 @@ constexpr std::array LEGACY_CONFIG_FILES{
                    .filename_record  = "proxy.config.ssl.server.multicert.filename",
                    .legacy_extension = ".config",
                    .convert_command  = "traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml",
+                   },
+  // storage.config holds the spans and volume.config the volumes; the storage loader
+  // reads volume.config when it reads storage.config.
+  LegacyConfigFile{
+                   .legacy_name     = "storage.config",
+                   .replacement     = ts::filename::STORAGE,
+                   .convert_command = "traffic_ctl config convert storage storage.config volume.config storage.yaml",
+                   },
+  LegacyConfigFile{
+                   .legacy_name     = "volume.config",
+                   .replacement     = ts::filename::STORAGE,
+                   .convert_command = "traffic_ctl config convert storage storage.config volume.config storage.yaml",
+                   .is_companion    = true,
                    },
 };
 
@@ -106,7 +124,7 @@ LegacyConfigFile const *
 find_entry(std::string_view replacement)
 {
   for (auto const &entry : LEGACY_CONFIG_FILES) {
-    if (entry.replacement == replacement) {
+    if (entry.replacement == replacement && !entry.is_companion) {
       return &entry;
     }
   }
@@ -148,7 +166,7 @@ check_legacy_config_files()
         .append("'. Then remove ")
         .append(entry.legacy_name)
         .append(".");
-    } else if (choice.is_legacy) {
+    } else if (choice.is_legacy && !entry.is_companion) {
       Warning("%s is in a deprecated format. ATS reads it in place of %s for now, but a future release will not. Convert it "
               "from %s with '%s'.",
               choice.path.c_str(), std::string{entry.replacement}.c_str(), config_dir.c_str(),

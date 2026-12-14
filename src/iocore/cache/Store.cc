@@ -25,6 +25,7 @@
 
 #include "config/storage.h"
 #include "iocore/cache/Store.h"
+#include "records/LegacyConfigFiles.h"
 #include "records/RecCore.h"
 #include "tscore/Diags.h"
 #include "tscore/ink_memory.h"
@@ -33,6 +34,7 @@
 #include "tscore/Filenames.h"
 #include "tscore/ink_file.h"
 #include "tsutil/DbgCtl.h"
+#include "swoc/TextView.h"
 
 #if defined(__linux__)
 #include <linux/major.h>
@@ -215,24 +217,66 @@ Span::~Span()
   }
 }
 
+namespace
+{
+/// Joins the annotations of @a errata into one message.
+std::string
+errata_message(swoc::Errata const &errata)
+{
+  std::string msg;
+
+  for (auto const &annotation : errata) {
+    if (!msg.empty()) {
+      msg += "; ";
+    }
+    msg += std::string(annotation.text());
+  }
+  return msg;
+}
+
+/**
+ * Read the deprecated storage.config at @a storage_path and the volume.config beside it.
+ *
+ * This gives the same configuration that traffic_ctl's storage converter writes, so a
+ * file read in place and a converted file behave alike. A missing volume.config means
+ * no volumes, as it did before storage.yaml.
+ */
+config::ConfigResult<config::StorageConfig>
+read_legacy_storage(std::string const &storage_path)
+{
+  config::StorageParser storage_parser;
+  auto                  storage_result = storage_parser.parse_legacy_file(storage_path);
+
+  if (!storage_result.ok()) {
+    return storage_result;
+  }
+
+  std::string const    volume_path = RecConfigReadConfigPath(nullptr, "volume.config");
+  config::VolumeParser volume_parser;
+  auto                 volume_result = volume_parser.parse(volume_path);
+
+  if (!volume_result.ok() && !volume_result.file_not_found) {
+    return volume_result;
+  }
+
+  config::ConfigResult<config::StorageConfig> merged;
+
+  merged.value = config::merge_legacy_storage_configs(storage_result.value, volume_result.value);
+  return merged;
+}
+} // namespace
+
 Result
 Store::read_config()
 {
-  ats_scoped_str storage_path(RecConfigReadConfigPath(nullptr, ts::filename::STORAGE));
+  std::string const storage_path = resolve_legacy_config_path(ts::filename::STORAGE);
+  bool const        is_legacy    = swoc::TextView{storage_path}.ends_with(".config");
 
-  Note("%s loading ...", ts::filename::STORAGE);
+  Note("%s loading ...", storage_path.c_str());
 
-  config::StorageParser parser;
-  auto                  parse_result = parser.parse(storage_path.get());
+  auto parse_result = is_legacy ? read_legacy_storage(storage_path) : config::StorageParser{}.parse(storage_path);
   if (!parse_result.ok()) {
-    std::string msg;
-    for (auto const &annotation : parse_result.errata) {
-      if (!msg.empty()) {
-        msg += "; ";
-      }
-      msg += std::string(annotation.text());
-    }
-    return Result::failure("failed to load %s: %s", ts::filename::STORAGE, msg.c_str());
+    return Result::failure("failed to load %s: %s", storage_path.c_str(), errata_message(parse_result.errata).c_str());
   }
 
   // Convert StorageVolumeEntry -> ConfigVol and populate config_volumes.
@@ -331,7 +375,7 @@ Store::read_config()
     }
   }
 
-  Note("%s finished loading", ts::filename::STORAGE);
+  Note("%s finished loading", storage_path.c_str());
 
   return Result::ok();
 }

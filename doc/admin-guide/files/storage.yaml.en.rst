@@ -204,9 +204,10 @@ assignment table consistent by maintaining the mapping from physical device to b
 Backwards Compatibility
 -----------------------
 
-|TS| no longer reads ``storage.config`` or ``volume.config``, and refuses to start while either is
-present in the configuration directory. Convert them with :program:`traffic_ctl` from the configuration
-directory, check the result, then remove both old files:
+``storage.config`` and ``volume.config`` are deprecated. When :file:`storage.yaml` is not in the
+configuration directory, |TS| still reads ``storage.config`` and the ``volume.config`` beside it, with a
+warning. |TS| refuses to start when :file:`storage.yaml` and either old file are both present. Convert them
+with :program:`traffic_ctl` from the configuration directory, check the result, then remove both old files:
 
 .. code-block:: bash
 

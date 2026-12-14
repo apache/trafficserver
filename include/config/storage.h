@@ -86,8 +86,9 @@ struct StorageConfig {
 /**
  * Parser for storage.yaml / storage.config configuration files.
  *
- * traffic_server reads only storage.yaml. The legacy line-based
- * storage.config reader is kept so traffic_ctl can convert old files.
+ * parse() reads storage.yaml. parse_legacy_file() reads the deprecated
+ * line-based storage.config, which traffic_server still loads when it is the
+ * only storage file present and which traffic_ctl converts to YAML.
  */
 class StorageParser
 {
@@ -104,7 +105,7 @@ public:
   ConfigResult<StorageConfig> parse(std::string const &filename);
 
   /**
-   * Parse a legacy storage.config file, for conversion to YAML.
+   * Parse a deprecated storage.config file.
    *
    * @param[in] filename Path to the legacy configuration file.
    * @return ConfigResult containing the parsed configuration or errors.
