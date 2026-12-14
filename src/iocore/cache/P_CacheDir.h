@@ -331,7 +331,7 @@ public:
   void     clean_segment(int s, StripeSM *stripe);
   /// @a stripe owns the used-entry gauges to debit; null when the caller is itself counting for them.
   void init_segment(int s, Stripe *stripe);
-  int  bucket_loop_fix(Dir *start_dir, int s, Stripe *stripe);
+  int  bucket_loop_fix(const Dir *start_dir, int s, Stripe *stripe);
   Dir *delete_entry(Dir *e, Dir *p, int s);
 
   /* Whether every non-head row of segment @a s is on at most one list, a bucket chain or the free list, with no list

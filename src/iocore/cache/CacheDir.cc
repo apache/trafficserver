@@ -218,7 +218,7 @@ Directory::init_segment(int s, Stripe *stripe)
 // break the infinite loop in directory entries
 // Note : abuse of the token bit in dir entries
 int
-Directory::bucket_loop_fix(Dir *start_dir, int s, Stripe *stripe)
+Directory::bucket_loop_fix(const Dir *start_dir, int s, Stripe *stripe)
 {
   if (!dir_bucket_loop_check(start_dir, this->get_segment(s))) {
     Warning("Dir loop exists, clearing segment %d", s);
@@ -231,9 +231,9 @@ Directory::bucket_loop_fix(Dir *start_dir, int s, Stripe *stripe)
 int
 Directory::freelist_length(int s)
 {
-  int  free = 0;
-  Dir *seg  = this->get_segment(s);
-  Dir *e    = dir_from_offset(this->header->freelist[s], seg);
+  int        free = 0;
+  const Dir *seg  = this->get_segment(s);
+  const Dir *e    = dir_from_offset(this->header->freelist[s], seg);
   // The caller owns the gauges for the count this returns.
   if (this->bucket_loop_fix(e, s, nullptr)) {
     return (DIR_DEPTH - 1) * this->buckets;
@@ -927,10 +927,10 @@ Directory::entries_used()
   uint64_t full  = 0;
   uint64_t sfull = 0;
   for (int s = 0; s < this->segments; full += sfull, s++) {
-    Dir *seg = this->get_segment(s);
-    sfull    = 0;
+    const Dir *seg = this->get_segment(s);
+    sfull          = 0;
     for (int b = 0; b < this->buckets; b++) {
-      Dir *e = dir_bucket(b, seg);
+      const Dir *e = dir_bucket(b, seg);
       // The caller owns the gauges for the count this returns.
       if (this->bucket_loop_fix(e, s, nullptr)) {
         sfull = 0;
