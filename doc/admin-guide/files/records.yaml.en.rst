@@ -4038,8 +4038,16 @@ Dynamic Content & Content Negotiation
     The URL is forgotten once a transaction with this on stores a response for it. Every
     further uncacheable response to a plain ``GET`` miss renews the memory; error (4xx and
     5xx) responses, range requests, other methods, and responses kept out of the cache by the
-    request, a plugin or a cache rule do not. ``0``, the default, turns the memory off: a
-    transaction with it off neither looks up nor records its URL. The maximum is ``86400``.
+    request, a plugin or a cache rule do not. Neither does any response to a request with
+    ``Authorization``, unless :ts:cv:`proxy.config.http.cache.ignore_authentication` is set, or
+    with ``Cookie``, unless :ts:cv:`proxy.config.http.cache.cache_responses_to_cookies` is
+    ``1``. ``0``, the default, turns the memory off: a transaction with it off neither looks up
+    nor records its URL. The maximum is ``86400``.
+
+    The memory is shared by every remap rule whose requests have the same cache key. If one
+    rule's overrides keep a response out of the cache that another rule would store, turn this
+    off for the stricter rule, or its answers make the other rule's misses skip the write lock
+    until a stored response makes the memory forget the URL.
 
     Without this, every miss takes the write lock before contacting the origin so that
     concurrent requests for the same URL wait for one origin fetch. For a URL whose responses

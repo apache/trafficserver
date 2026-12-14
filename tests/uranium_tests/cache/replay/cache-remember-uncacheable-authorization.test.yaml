@@ -50,7 +50,8 @@ urtest:
     # The two authorized /auth requests are not stored, since their response
     # has max-age only, and they teach the memo nothing. The anonymous /auth
     # request after them takes the write lock before the origin, so it is not a
-    # remember_uncacheable hit, and stores the response the last one is served.
+    # remember_uncacheable hit, and stores the response that the next anonymous
+    # request gets from the cache.
     # The two authorized no-store /auth-nostore requests are not remembered
     # either; the anonymous one after them is only the first sighting.
     - name: auth-honored
@@ -123,7 +124,7 @@ sessions:
       status: 200
 
   - client-request:
-      delay: 100ms
+      delay: 300ms
       method: GET
       url: /auth
       version: '1.1'
@@ -147,7 +148,7 @@ sessions:
     proxy-response:
       status: 200
 
-  # Takes the write lock and stores the response.
+  # In auth-honored, takes the write lock and stores the response.
   - client-request:
       delay: 100ms
       method: GET
