@@ -144,7 +144,7 @@ public:
   HttpBodySet();
   ~HttpBodySet();
 
-  int init(char *set_name, char *dir, bool *used_legacy = nullptr);
+  int init(char *set_name, char *dir);
   bool
   is_sane()
   {
@@ -239,7 +239,7 @@ private:
   ////////////////////////////
   void                          nuke_template_tables();
   std::unique_ptr<BodySetTable> load_sets_from_directory(char *set_dir);
-  HttpBodySet                  *load_body_set_from_directory(char *set_name, char *tmpl_dir, bool *used_legacy = nullptr);
+  HttpBodySet                  *load_body_set_from_directory(char *set_name, char *tmpl_dir);
 
   /////////////////////////////////////////////////
   // internal data structure concurrency control //

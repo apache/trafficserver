@@ -29,7 +29,7 @@
  * Command handler for configuration format conversion.
  *
  * Converts configuration files from legacy formats to YAML.
- * Supports: ssl_multicert, storage, plugin_config
+ * Supports: ssl_multicert, storage, plugin_config, body_factory
  */
 class ConvertConfigCommand : public CtrlCommand
 {
@@ -45,6 +45,7 @@ private:
   void convert_ssl_multicert();
   void convert_storage();
   void convert_plugin_config();
+  void convert_body_factory();
 
   std::string _input_file;
   std::string _output_file;

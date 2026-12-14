@@ -122,114 +122,6 @@ probe_metadata_file(char const *dir, char const *filename, char *path_out, size_
   return MetadataState::Regular;
 }
 
-// Parse legacy .body_factory_info; when body_set is non-null, populate its
-// fields and emit line diagnostics. Returns 1 if at least one directive was
-// set, 0 if none were set, or -1 if the file could not be opened or read.
-int
-parse_legacy_info(char const *info_path, HttpBodySet *body_set)
-{
-  int const fd = open(info_path, O_RDONLY);
-  if (fd < 0) {
-    if (body_set != nullptr) {
-      Warning("Unable to open %s (%s).  Not loading body_factory templates", info_path, strerror(errno));
-    }
-    return -1;
-  }
-
-  char buffer[1024], name[1025], value[1024];
-  int  lineno        = 0;
-  bool has_directive = false;
-
-  while (true) {
-    char *name_s, *name_e, *value_s, *value_e, *hash;
-
-    ++lineno;
-    int bytes = ink_file_fd_readline(fd, sizeof(buffer), buffer);
-    if (bytes == 0) {
-      break;
-    }
-    if (bytes < 0) {
-      int const err = bytes == -1 ? errno : -bytes;
-      if (body_set != nullptr) {
-        Warning("Failed to read %s (%s).  Not loading body_factory templates", info_path, strerror(err));
-      }
-      close(fd);
-      return -1;
-    }
-
-    // Chop anything on and after first '#' sign.
-    hash = index(buffer, '#');
-    if (hash) {
-      *hash = '\0';
-    }
-
-    name_s = buffer;
-    while (*name_s && ParseRules::is_wslfcr(*name_s)) {
-      ++name_s;
-    }
-
-    name_e = name_s;
-    while (*name_e && ParseRules::is_http_field_name(*name_e)) {
-      ++name_e;
-    }
-
-    if (name_s == name_e) {
-      continue; // blank line
-    }
-
-    value_s = name_e;
-    while (*value_s && (ParseRules::is_wslfcr(*value_s))) {
-      ++value_s;
-    }
-    if (*value_s != ':') {
-      if (body_set != nullptr) {
-        Warning("ignoring invalid body factory info line #%d in %s", lineno, info_path);
-      }
-      continue;
-    }
-    ++value_s; // skip the colon
-    while (*value_s && (ParseRules::is_wslfcr(*value_s))) {
-      ++value_s;
-    }
-    value_e = buffer + strlen(buffer);
-    while ((value_e > value_s) && ParseRules::is_wslfcr(*(value_e - 1))) {
-      --value_e;
-    }
-
-    memcpy(name, name_s, name_e - name_s);
-    name[name_e - name_s] = '\0';
-
-    memcpy(value, value_s, value_e - value_s);
-    value[value_e - value_s] = '\0';
-
-    if (strcasecmp(name, "Content-Language") == 0) {
-      has_directive = true;
-      if (body_set != nullptr) {
-        ats_free(body_set->content_language);
-        body_set->content_language = ats_strdup(value);
-      }
-    } else if (strcasecmp(name, "Content-Charset") == 0) {
-      has_directive = true;
-      if (body_set != nullptr) {
-        ats_free(body_set->content_charset);
-        body_set->content_charset = ats_strdup(value);
-      }
-    } else if (strcasecmp(name, "Content-Type") == 0) {
-      has_directive = true;
-      if (body_set != nullptr) {
-        ats_free(body_set->content_type);
-        body_set->content_type = ats_strdup(value);
-      }
-    }
-    if (has_directive && body_set == nullptr) {
-      break;
-    }
-  }
-
-  close(fd);
-  return has_directive ? 1 : 0;
-}
-
 } // end anonymous namespace
 
 char *
@@ -929,7 +821,6 @@ HttpBodyFactory::load_sets_from_directory(char *set_dir)
   // loop over each language subdirectory //
   //////////////////////////////////////////
 
-  std::vector<std::string> legacy_sets;
   while ((dirEntry = readdir(dir))) {
     int         status;
     struct stat stat_buf;
@@ -957,39 +848,20 @@ HttpBodyFactory::load_sets_from_directory(char *set_dir)
     // at this point, 'subdir' might be a valid template dir //
     ///////////////////////////////////////////////////////////
 
-    bool         used_legacy = false;
-    HttpBodySet *body_set    = load_body_set_from_directory(dirEntry->d_name, subdir, &used_legacy);
+    HttpBodySet *body_set = load_body_set_from_directory(dirEntry->d_name, subdir);
     if (body_set != nullptr) {
       Dbg(dbg_ctl_body_factory, "  %s -> %p", dirEntry->d_name, body_set);
       new_table_of_sets->emplace(dirEntry->d_name, body_set);
-      if (used_legacy) {
-        legacy_sets.emplace_back(dirEntry->d_name);
-      }
     }
   }
 
   closedir(dir);
 
-  if (!legacy_sets.empty()) {
-    std::sort(legacy_sets.begin(), legacy_sets.end());
-    std::string sets;
-    for (size_t i = 0; i < legacy_sets.size(); ++i) {
-      if (i > 0) {
-        sets += ", ";
-      }
-      sets += legacy_sets[i];
-    }
-    Warning("Body factory set(s) (%s) use deprecated %s, which will be removed in ATS 12; migrate to %s under top-level "
-            "'body_factory' key (Content-Language -> content_language, Content-Charset -> content_charset, "
-            "Content-Type -> content_type)",
-            sets.c_str(), ts::filename::BODY_FACTORY_INFO, ts::filename::BODY_FACTORY);
-  }
-
   return new_table_of_sets;
 }
 
 HttpBodySet *
-HttpBodyFactory::load_body_set_from_directory(char *set_name, char *tmpl_dir, bool *used_legacy)
+HttpBodyFactory::load_body_set_from_directory(char *set_name, char *tmpl_dir)
 {
   DIR              *dir;
   int               status;
@@ -1013,7 +885,7 @@ HttpBodyFactory::load_body_set_from_directory(char *set_name, char *tmpl_dir, bo
   /////////////////////////////////////////////////////////////////
 
   auto body_set = std::make_unique<HttpBodySet>();
-  if (body_set->init(set_name, tmpl_dir, used_legacy) < 0) {
+  if (body_set->init(set_name, tmpl_dir) < 0) {
     closedir(dir);
     return nullptr;
   }
@@ -1090,12 +962,8 @@ HttpBodySet::~HttpBodySet()
 }
 
 int
-HttpBodySet::init(char *set, char *dir, bool *used_legacy)
+HttpBodySet::init(char *set, char *dir)
 {
-  if (used_legacy != nullptr) {
-    *used_legacy = false;
-  }
-
   char                yaml_path[MAXPATHLEN + 1];
   char                legacy_path[MAXPATHLEN + 1];
   int                 yaml_err   = 0;
@@ -1104,9 +972,15 @@ HttpBodySet::init(char *set, char *dir, bool *used_legacy)
   MetadataState const legacy_state =
     probe_metadata_file(dir, ts::filename::BODY_FACTORY_INFO, legacy_path, sizeof(legacy_path), &legacy_err);
 
-  if (yaml_state == MetadataState::Missing && legacy_state == MetadataState::Missing) {
-    Warning("Missing %s or %s in %s.  Not loading body_factory templates", ts::filename::BODY_FACTORY,
-            ts::filename::BODY_FACTORY_INFO, dir);
+  if (legacy_state != MetadataState::Missing) {
+    Emergency("Legacy body factory file %s in %s is no longer supported; convert it with: "
+              "traffic_ctl config convert body_factory %s %s",
+              legacy_path, dir, legacy_path, yaml_path);
+    return -1;
+  }
+
+  if (yaml_state == MetadataState::Missing) {
+    Warning("Missing %s in %s.  Not loading body_factory templates", ts::filename::BODY_FACTORY, dir);
     return -1;
   }
 
@@ -1115,46 +989,25 @@ HttpBodySet::init(char *set, char *dir, bool *used_legacy)
     return -1;
   }
 
-  if (yaml_state == MetadataState::Regular) {
-    Dbg(dbg_ctl_body_factory, "    found '%s'", yaml_path);
-    config::BodyFactoryParser parser;
-    auto                      result    = parser.parse(yaml_path);
-    bool const                has_error = !result.ok();
-    for (auto const &note : result.errata) {
-      Warning("%.*s", static_cast<int>(note.text().size()), note.text().data());
-    }
-    if (has_error) {
-      Warning("Invalid %s in %s.  Not loading body_factory templates", ts::filename::BODY_FACTORY, dir);
-      return -1;
-    }
-    if (legacy_state != MetadataState::Missing) {
-      if (legacy_state == MetadataState::Regular && parse_legacy_info(legacy_path, nullptr) > 0) {
-        Warning("Ignoring deprecated %s because %s is present", legacy_path, yaml_path);
-      } else {
-        Note("Ignoring deprecated %s because %s is present", legacy_path, yaml_path);
-      }
-    }
-    if (result.value.content_language.has_value()) {
-      this->content_language = ats_strdup(result.value.content_language->c_str());
-    }
-    if (result.value.content_charset.has_value()) {
-      this->content_charset = ats_strdup(result.value.content_charset->c_str());
-    }
-    if (result.value.content_type.has_value()) {
-      this->content_type = ats_strdup(result.value.content_type->c_str());
-    }
-  } else {
-    if (legacy_state == MetadataState::Unusable) {
-      Warning("Unable to use %s (%s).  Not loading body_factory templates", legacy_path, strerror(legacy_err));
-      return -1;
-    }
-    Dbg(dbg_ctl_body_factory, "    found '%s'", legacy_path);
-    if (parse_legacy_info(legacy_path, this) < 0) {
-      return -1;
-    }
-    if (used_legacy != nullptr) {
-      *used_legacy = true;
-    }
+  Dbg(dbg_ctl_body_factory, "    found '%s'", yaml_path);
+  config::BodyFactoryParser parser;
+  auto                      result    = parser.parse(yaml_path);
+  bool const                has_error = !result.ok();
+  for (auto const &note : result.errata) {
+    Warning("%.*s", static_cast<int>(note.text().size()), note.text().data());
+  }
+  if (has_error) {
+    Warning("Invalid %s in %s.  Not loading body_factory templates", ts::filename::BODY_FACTORY, dir);
+    return -1;
+  }
+  if (result.value.content_language.has_value()) {
+    this->content_language = ats_strdup(result.value.content_language->c_str());
+  }
+  if (result.value.content_charset.has_value()) {
+    this->content_charset = ats_strdup(result.value.content_charset->c_str());
+  }
+  if (result.value.content_type.has_value()) {
+    this->content_type = ats_strdup(result.value.content_type->c_str());
   }
 
   this->set_name = ats_strdup(set);

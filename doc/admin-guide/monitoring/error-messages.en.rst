@@ -113,9 +113,9 @@ enables customization by values present in the transaction for which the error o
 Template Set Metadata
 ---------------------
 
-Each template set directory uses ``body_factory.yaml`` for metadata. In |TS| 11, a directory
-containing only ``.body_factory_info`` also loads. This file controls the ``Content-Type``,
-``Content-Language``, and character set of the HTTP response headers sent with error pages.
+Each template set directory uses ``body_factory.yaml`` for metadata. This file controls the
+``Content-Type``, ``Content-Language``, and character set of the HTTP response headers sent with
+error pages.
 
 The configuration uses a single ``body_factory`` mapping with case-sensitive keys:
 
@@ -162,10 +162,11 @@ is unreadable or unparseable, contains multiple YAML documents, is a bare ``---`
 non-scalar field value, or has a field value containing other control characters or leading/trailing
 whitespace.
 
-For backward compatibility during |TS| 11, directories without ``body_factory.yaml`` fall back
-to the deprecated ``.body_factory_info`` file (with a deprecation warning). If both files are
-present, ``body_factory.yaml`` takes precedence and ``.body_factory_info`` is ignored. If
-neither metadata file is present, the template set directory is skipped.
+Legacy ``.body_factory_info`` files are no longer supported in |TS| 11: if a template set
+directory contains ``.body_factory_info``, :program:`traffic_server` logs an ``Emergency`` error
+and stops rather than loading it. Convert the file with
+``traffic_ctl config convert body_factory <.body_factory_info> <body_factory.yaml>`` and remove
+``.body_factory_info``. If ``body_factory.yaml`` is missing, the template set directory is skipped.
 
 The following table lists the hard-coded Traffic Server HTTP messages,
 with corresponding HTTP response codes and customizable files.

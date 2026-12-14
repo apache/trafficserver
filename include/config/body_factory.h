@@ -63,6 +63,37 @@ public:
    * @return ConfigResult containing parsed metadata or diagnostics.
    */
   ConfigResult<BodyFactoryConfig> parse_yaml(std::string_view content, std::string_view filename = {});
+  /**
+   * Parse a legacy .body_factory_info file from disk.
+   *
+   * @param[in] filename Path to the legacy .body_factory_info file.
+   * @return ConfigResult containing parsed metadata or diagnostics.
+   */
+  ConfigResult<BodyFactoryConfig> parse_legacy(std::string const &filename);
+
+  /**
+   * Parse legacy .body_factory_info content from memory.
+   *
+   * @param[in] content Legacy .body_factory_info content to parse.
+   * @param[in] filename File name used in warning and error messages.
+   * @return ConfigResult containing parsed metadata or diagnostics.
+   */
+  ConfigResult<BodyFactoryConfig> parse_legacy_content(std::string_view content, std::string_view filename = {});
+};
+
+/**
+ * Marshaller for emitting body_factory.yaml configuration.
+ */
+class BodyFactoryMarshaller
+{
+public:
+  /**
+   * Serialize a BodyFactoryConfig into YAML format.
+   *
+   * @param[in] config Parsed body factory configuration.
+   * @return YAML representation under the top-level body_factory key.
+   */
+  std::string to_yaml(BodyFactoryConfig const &config) const;
 };
 
 } // namespace config

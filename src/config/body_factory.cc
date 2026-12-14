@@ -23,6 +23,7 @@
 
 #include "config/body_factory.h"
 
+#include <cctype>
 #include <cerrno>
 #include <exception>
 #include <optional>
@@ -33,6 +34,7 @@
 #include <yaml-cpp/eventhandler.h>
 #include <yaml-cpp/yaml.h>
 
+#include "swoc/TextView.h"
 #include "swoc/swoc_file.h"
 #include "tsutil/ts_errata.h"
 
@@ -86,6 +88,20 @@ public:
 };
 
 bool
+iequals(std::string_view a, std::string_view b)
+{
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool
 is_valid_header_value(std::string_view value)
 {
   auto const is_ows = [](unsigned char c) { return c == ' ' || c == '\t'; };
@@ -101,6 +117,26 @@ is_valid_header_value(std::string_view value)
   return true;
 }
 
+config::ConfigResult<config::BodyFactoryConfig>
+load_and_parse(std::string const &filename, char const *kind,
+               config::ConfigResult<config::BodyFactoryConfig> (config::BodyFactoryParser::*fn)(std::string_view, std::string_view),
+               config::BodyFactoryParser *parser)
+{
+  std::error_code ec;
+  std::string     content = swoc::file::load(filename, ec);
+  if (ec) {
+    config::ConfigResult<config::BodyFactoryConfig> result;
+    if (ec.value() == ENOENT) {
+      result.file_not_found = true;
+      result.errata.note(ERRATA_WARN, "Cannot open {} \"{}\" - {}", kind, filename, ec);
+    } else {
+      result.errata.note(ERRATA_ERROR, "Failed to read {} from \"{}\" - {}", kind, filename, ec);
+    }
+    return result;
+  }
+  return (parser->*fn)(content, filename);
+}
+
 } // namespace
 
 namespace config
@@ -109,20 +145,7 @@ namespace config
 ConfigResult<BodyFactoryConfig>
 BodyFactoryParser::parse(std::string const &filename)
 {
-  std::error_code ec;
-  std::string     content = swoc::file::load(filename, ec);
-  if (ec) {
-    ConfigResult<BodyFactoryConfig> result;
-    if (ec.value() == ENOENT) {
-      result.file_not_found = true;
-      result.errata.note(ERRATA_WARN, "Cannot open body factory configuration \"{}\" - {}", filename, ec);
-    } else {
-      result.errata.note(ERRATA_ERROR, "Failed to read body factory configuration from \"{}\" - {}", filename, ec);
-    }
-    return result;
-  }
-
-  return parse_yaml(content, filename);
+  return load_and_parse(filename, "body factory configuration", &BodyFactoryParser::parse_yaml, this);
 }
 
 ConfigResult<BodyFactoryConfig>
@@ -240,6 +263,78 @@ BodyFactoryParser::parse_yaml(std::string_view content, std::string_view filenam
   }
 
   return {std::move(result), std::move(errata)};
+}
+
+ConfigResult<BodyFactoryConfig>
+BodyFactoryParser::parse_legacy(std::string const &filename)
+{
+  return load_and_parse(filename, "legacy body factory configuration", &BodyFactoryParser::parse_legacy_content, this);
+}
+
+ConfigResult<BodyFactoryConfig>
+BodyFactoryParser::parse_legacy_content(std::string_view content, std::string_view filename)
+{
+  BodyFactoryConfig result;
+  swoc::Errata      errata;
+  std::string_view  fname = filename.empty() ? std::string_view{".body_factory_info"} : filename;
+  swoc::TextView    text{content};
+  int               lineno = 0;
+
+  while (!text.empty()) {
+    ++lineno;
+    swoc::TextView line = text.take_prefix_at('\n');
+    if (auto const hash = line.find('#'); hash != swoc::TextView::npos) {
+      line = line.substr(0, hash);
+    }
+    line.trim_if(&isspace);
+    if (line.empty()) {
+      continue;
+    }
+
+    auto const colon = line.find(':');
+    if (colon == swoc::TextView::npos) {
+      errata.note(ERRATA_DIAG, "Ignoring invalid body factory info line #{} in \"{}\"", lineno, fname);
+      continue;
+    }
+
+    swoc::TextView const key = line.substr(0, colon).trim_if(&isspace);
+    swoc::TextView const val = line.substr(colon + 1).trim_if(&isspace);
+    if (val.empty()) {
+      continue;
+    }
+    if (!is_valid_header_value(val)) {
+      errata.note(ERRATA_ERROR, "Invalid HTTP header value for '{}' in \"{}\"", key, fname);
+      return {std::move(result), std::move(errata)};
+    }
+
+    if (iequals(key, "Content-Language")) {
+      result.content_language = std::string{val};
+    } else if (iequals(key, "Content-Charset")) {
+      result.content_charset = std::string{val};
+    } else if (iequals(key, "Content-Type")) {
+      result.content_type = std::string{val};
+    }
+  }
+
+  return {std::move(result), std::move(errata)};
+}
+
+std::string
+BodyFactoryMarshaller::to_yaml(BodyFactoryConfig const &config) const
+{
+  YAML::Emitter out;
+  out << YAML::BeginMap << YAML::Key << KEY_BODY_FACTORY << YAML::Value << YAML::BeginMap;
+  if (config.content_language.has_value()) {
+    out << YAML::Key << KEY_CONTENT_LANGUAGE << YAML::Value << *config.content_language;
+  }
+  if (config.content_charset.has_value()) {
+    out << YAML::Key << KEY_CONTENT_CHARSET << YAML::Value << *config.content_charset;
+  }
+  if (config.content_type.has_value()) {
+    out << YAML::Key << KEY_CONTENT_TYPE << YAML::Value << *config.content_type;
+  }
+  out << YAML::EndMap << YAML::EndMap;
+  return out.c_str();
 }
 
 } // namespace config

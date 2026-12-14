@@ -305,3 +305,48 @@ TEST_CASE("BodyFactoryParser rejects malformed inputs and reports filename", "[b
     CHECK(result.file_not_found);
   }
 }
+
+TEST_CASE("BodyFactory legacy parser and YAML marshaller", "[config][body_factory]")
+{
+  config::BodyFactoryParser     parser;
+  config::BodyFactoryMarshaller marshaller;
+
+  SECTION("Parse legacy .body_factory_info and round-trip through YAML")
+  {
+    auto legacy = parser.parse_legacy_content("# comment\n"
+                                              "content-language: ko-KR\n"
+                                              "CONTENT-CHARSET: iso-2022-kr\n"
+                                              "Content-Type: text/html; charset=iso-2022-kr\n"
+                                              "Unknown-Header: ignored\n"
+                                              "malformed_line_without_colon\n");
+    REQUIRE(legacy.ok());
+    REQUIRE(legacy.value.content_language == "ko-KR");
+    REQUIRE(legacy.value.content_charset == "iso-2022-kr");
+    REQUIRE(legacy.value.content_type == "text/html; charset=iso-2022-kr");
+
+    std::string const yaml       = marshaller.to_yaml(legacy.value);
+    auto              round_trip = parser.parse_yaml(yaml);
+    REQUIRE(round_trip.ok());
+    CHECK(round_trip.value.content_language == "ko-KR");
+    CHECK(round_trip.value.content_charset == "iso-2022-kr");
+    CHECK(round_trip.value.content_type == "text/html; charset=iso-2022-kr");
+  }
+
+  SECTION("Empty or comment-only legacy file marshals to empty body_factory map")
+  {
+    auto legacy = parser.parse_legacy_content("# only comments\n\n");
+    REQUIRE(legacy.ok());
+    auto round_trip = parser.parse_yaml(marshaller.to_yaml(legacy.value));
+    REQUIRE(round_trip.ok());
+    CHECK_FALSE(round_trip.value.content_language.has_value());
+    CHECK_FALSE(round_trip.value.content_charset.has_value());
+    CHECK_FALSE(round_trip.value.content_type.has_value());
+  }
+
+  SECTION("Missing legacy file")
+  {
+    auto result = parser.parse_legacy("/nonexistent/path/.body_factory_info");
+    check_rejected(result);
+    CHECK(result.file_not_found);
+  }
+}

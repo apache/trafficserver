@@ -25,6 +25,7 @@
 #include "config/ssl_multicert.h"
 #include "config/storage.h"
 #include "config/plugin_config.h"
+#include "config/body_factory.h"
 
 #include <fstream>
 #include <iostream>
@@ -60,6 +61,14 @@ ConvertConfigCommand::ConvertConfigCommand(ts::Arguments *args) : CtrlCommand(ar
     _output_file   = convert_args[1];
     _skip_disabled = args->get("skip-disabled");
     _invoked_func  = [this]() { convert_plugin_config(); };
+  } else if (args->get("body_factory")) {
+    auto const &convert_args = args->get("body_factory");
+    if (convert_args.size() < 2) {
+      throw std::invalid_argument("body_factory requires <input_file> <output_file>");
+    }
+    _input_file   = convert_args[0];
+    _output_file  = convert_args[1];
+    _invoked_func = [this]() { convert_body_factory(); };
   } else {
     throw std::invalid_argument("Unsupported config type for conversion");
   }
@@ -178,6 +187,39 @@ ConvertConfigCommand::convert_plugin_config()
 
   config::PluginConfigMarshaller marshaller;
   std::string const              serialized = marshaller.to_yaml(result.value);
+
+  if (_output_file == "-") {
+    std::cout << serialized << '\n';
+  } else {
+    std::ofstream out(_output_file);
+    if (!out) {
+      _printer->write_output("Failed to open output file '" + _output_file + "' for writing");
+      return;
+    }
+    out << serialized << '\n';
+    out.close();
+    _printer->write_output("Converted " + _input_file + " -> " + _output_file);
+  }
+}
+
+void
+ConvertConfigCommand::convert_body_factory()
+{
+  config::BodyFactoryParser                       parser;
+  config::ConfigResult<config::BodyFactoryConfig> result = parser.parse_legacy(_input_file);
+
+  if (!result.ok()) {
+    std::string error_msg = "Failed to parse input file '" + _input_file + "'";
+    if (!result.errata.empty()) {
+      error_msg += ": ";
+      error_msg += std::string(result.errata.front().text());
+    }
+    _printer->write_output(error_msg);
+    return;
+  }
+
+  config::BodyFactoryMarshaller marshaller;
+  std::string const             serialized = marshaller.to_yaml(result.value);
 
   if (_output_file == "-") {
     std::cout << serialized << '\n';
