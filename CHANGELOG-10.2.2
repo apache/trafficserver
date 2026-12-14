@@ -1,0 +1,210 @@
+Changes with Apache Traffic Server 10.2.2
+  #13889 - Backport Uranium tests to 10.2.x
+  #13937 - Backport Uranium review follow-ups to 10.2.x
+  #13608 - Bound cache directory bucket walks in all builds
+  #13788 - Reduce noisy HTTP/2 origin logs
+  #13705 - hrw4u: remove the bare operator statement that never compiled
+  #13815 - hrw4u: require Python 3.12
+  #13813 - hrw4u: map early request headers as inbound
+  #13756 - libswoc: Validate CIDR prefix bounds
+  #13747 - Fix memory leaks after config reloads
+  #13802 - Pin selection time in NextHop failover tests
+  #13810 - hrw4u: write no configuration for a run that reported an error
+  #13834 - Fix h2_to_origin_safe_retry flakes from abrupt origin closes
+  #13806 - Reduce contention in the shared origin connection pool
+  #13847 - Fix dir entry cleanup after a failed aggregation write
+  #13852 - Set VIA result for 206 and pass-through responses
+  #13769 - Compact bloated cached response headers on update
+  #13808 - libswoc: bound Vectray fixed span by element count
+  #13858 - Fix ATS crashes when reloading parent.config
+  #13841 - Fix per-volume direntries.used undercount at startup
+  #13737 - Apply the exempt list to connections_throttle
+  #13909 - Proxy Verifier v3.2.3
+  #13900 - url_sig: fix stack buffer underflow when no URL parts are signed
+  #13905 - Coverity: bound the RSS byte count
+  #13887 - cripts: Pass every AddPlugin() option to the remap plugin
+  #13835 - fix out-of-bounds read when slicing json-escaped log fields
+  #13911 - Send 502 when origin truncates before transform runs
+  #13936 - Fix urtests for BoringSSL, RHEL-family hosts and packaged builds
+  #13590 - Make plugin API cleanup functions noexcept
+  #13684 - Regex: keep the compiled pattern until a recompile succeeds
+  #13685 - Regex: compile the copy for the JIT engine
+  #13688 - Coverity: handle uncaught-exception reports in test code
+  #13556 - lua: run __shutdown__ with every Lua state quiesced
+  #13755 - lua_global_shutdown: watch both state markers together
+  #13942 - Gate @SECLEVEL in TLS version tests on ATS's library
+  #13811 - Report the real errno when an origin connect fails immediately
+  #13516 - Fix overridable configuration testing
+  #13859 - cripts: Run the unit tests against the real TS API
+  #13945 - urtest: send @SECLEVEL to curl only when its TLS library accepts it
+  #13946 - urtest: expect the local strerror text for connect timeouts
+  #13799 - Fix TLS callback retries after paused hooks
+  #13873 - Fix the flaky h2_active_timeout check in test_http2
+  #13869 - Fix timing flake in proxy_serve_stale_dns_fail
+  #13894 - urtest: answer the xdebug tests' unmapped host from a local DNS server
+  #13891 - Give Uranium tests time for buffered logs to reach disk
+  #13915 - urtest: keep proxy_serve_stale_dns_fail's lookups off the host resolver
+  #13943 - urtest: assign CI shards by a hash of the test id
+  #13962 - Skip unit test builds in CI Uranium presets
+  #13753 - stats_over_http: Fix a stack overflow and intercept leaks
+  #13754 - stats_over_http: Remap mode and Prometheus rules
+  #13960 - Fix abort on HTTP/2 origin request bodies with stream priority on
+  #13961 - End HTTP/2 origin requests left open when no body follows
+  #13791 - stale_response: write the whole intercept body
+  #13965 - urtest: drop nc and telnet from the accept timeout test
+  #13954 - Keep the socket error when kqueue reports it on both filters
+  #13952 - Fix a net thread spin when a plugin pauses the outbound start hook
+  #13956 - Log pqssr as 1 only when the origin resumes the session
+  #13584 - Fix unsafe certificate common name extraction
+  #13691 - Normalize bare carriage returns in header line endings
+  #13976 - Fix two Uranium tests on Fedora 45
+  #13621 - Reject invalid QPACK static indexes
+  #13977 - Wait for the asserted h3 access log entry
+  #13959 - Fix config_reload_full_smoke race on early root success
+  #13885 - Fix connect.down.policy 4 null server_txn crash
+  #13991 - txn_box: release the peer certificate after reading its fields
+  #13980 - Update the Uranium test Python dependencies
+  #14011 - urtest: keep the rate_limit SNI holder's FIFO until exit
+  #14023 - 10.2.x: Replace YAPF with Ruff for Python formatting
+  #14033 - 10.2.x: Replace cmake-format with cmakefmt
+  #13519 - Make QUIC connection ID creation explicit
+  #13554 - Contention-aware per-event send budget for QUICStream
+  #13631 - HTTP/3: reject an unknown ALPN instead of aborting
+  #13632 - HTTP/3: add Http3StreamDataVIOAdaptor unit tests
+  #13628 - QPACK: look up stream references without inserting
+  #13629 - HTTP/3: bound the DATA payload copy to the frame
+  #13627 - Preserve full width of SETTINGS frame identifiers
+  #13635 - HTTP/3: compare stream ids at full width in HQSession lookup
+  #13768 - cache: reject a Doc longer than the bytes read
+  #13844 - Serialize SSL_SECRET hooks during parallel cert loading
+  #13935 - Bound the port parse in ats_ip_pton
+  #13636 - QPACK: free arena strings in reverse allocation order
+  #13924 - qpack: stop dropping header fields that do not fit in one buffer block
+  #14001 - QPACK: cancel pending decode results when a transaction goes away
+  #13606 - Release coalesced connect reservations before retries
+  #13641 - Credit discarded H2 DATA to the connection window
+  #13923 - Clear cache directory segments with corrupt links on load
+  #14026 - Fix test_QPACK build after decode() lost its thread arg
+  #13926 - Keep the MIME field free list sorted by slot
+  #14002 - Keep the stats_over_http reset body in the intercept
+  #14027 - Free OpenSSL QUIC stream objects once HTTP/3 deletes the stream
+  #13992 - Remove unread remap rule hit counting
+  #14005 - Pin configs per event thread instead of refcounting per use
+  #14007 - Wait for the plugin mutex when delivering a plugin msg
+  #13998 - Finish origin handshakes a PERMISSIVE verify hook rejects
+  #14039 - stats_over_http: Fix GCC 11 -Wstringop-overread in the records[] filter
+  #14040 - Fix the GCC 12 release build of test_thread_safety
+  #14041 - Build the coverage preset without cripts
+  #14012 - urtest: skip stats_over_http continuation counts under malloc
+  #13997 - Add per-thread caches for 4K-32K IOBuffer blocks
+  #13957 - Avoid connection tracker locks on client accept
+  #14035 - QUIC: one OpenSSL QUIC listener per net thread
+  #14051 - Reset HTTP/2 origin streams that ATS gives up on
+  #14052 - Retire an HTTP/2 origin session after a stream times out
+  #14057 - Do not destroy a locked mutex in DbgCtl
+  #13974 - Bind the session id context after a paused ClientHello
+  #13809 - List every ClientHello extension type on OpenSSL
+  #14059 - Skip event loop stats for threads not yet running
+  #14068 - Require the same SNI after a HelloRetryRequest
+  #14056 - Make the Throttler suppressed count atomic
+  #14069 - Fix the Uranium tests that fail on every nightly quiche build
+  #14070 - Fix test_tls_sni_groups and http2_flow_control in the coverage nightly
+  #13013 - Fix ASAN-detected plugin bugs across five components
+  #13838 - Fix jax_fingerprint --log-field crash and TSLogStringUnmarshal length
+  #14075 - Fix GCC 11 and 12 release build warnings in test_TLSSNISupport
+  #14091 - esi: match HTTP_HEADER variable names case-insensitively
+  #13993 - Fix remap plugin context save racing across threads
+  #14054 - Fix BRAVO reader/writer memory ordering
+  #13846 - Close TLS connections that plugins reject
+  #14065 - Make unregistered-protocol warning actionable
+  #14083 - stek_share: Check for a state machine and raft instance cleared by reset()
+  #14037 - cripts: Test the server request and client response headers
+  #14046 - cripts: Avoid exception from File::Path::Rebase
+  #14045 - cripts: report the client address the core reports
+  #14034 - Let OpenSSL grow HTTP/3 send buffers, with stream and connection limits
+  #14013 - Stop logging bodyless HTTP/2 origin responses as closes
+  #14150 - Run urtests in the Fedora 45 CI image
+  #14009 - http3: enforce the advertised field section size
+  #14124 - libswoc: erase ranges that start before the first range
+  #14118 - Take the stripe lock once per cache memory hit
+  #13971 - Keep the transform cache write on tunnel done
+  #14158 - Write the final HTTP/2 frames before closing the session
+  #13999 - Lease the remap table per thread instead of per txn
+  #14000 - Defer counter increments per event thread
+  #14073 - Fix Uranium tests that fail in the curl Unix socket mode
+  #14159 - urtest: Share one set of services across both test styles
+  #13919 - Run TLS ClientHello hooks for OpenSSL QUIC connections
+  #14129 - Set up OCSP stapling for a replaced server certificate
+  #14019 - Fix QPACK blocked-decode resumption
+  header_rewrite: build set-redirect body per request, escape it, guard reason lookup
+  uri_signing: fix JWS verification order and algorithm pinning
+  ja4_fingerprint: validate ALPN extension length before copy
+  logging: compute magnitude in uint64_t in unmarshal_itoa
+  head: cover the reject_head_with_content opt-out with an ad-hoc client
+  Fix Lua host lookup lock issue
+  Fix host parsing issue in Lua fetch implementation
+  wasm: Use mutex to serialize entry
+  ESI: Fix misaligned store detected by UBSan for packing
+  Fix WASM plugin certificate management to prevent refcount underflow
+  Fix webp degraded response labels
+  Guard STEK share payload lengths
+  lua remap instance free
+  Lua: Fix issue with ts.log.object_write() functionality
+  Handle unmatched query-filter pairs
+  ESI: allowlist HTTP_HEADER variables
+  eventsystem: snapshot event fields before releasing the mutex
+  Compute OCSP response DER length before encoding into stapling cache
+  Enforce H2 flow control while shrinking
+  X509HostnameValidator: fail closed on a non-matching SAN
+  Avoid stale UA txn in connect entries
+  ESI: Perform length checks on input data unpacking node
+  wasm: guard the TLS property getters against unavailable handles
+  slice: Range add overflow and bounds checks
+  Rec lookup regex match limit
+  cachekey: reject regex replacement strings ending in a bare $
+  EventIO: test modify and refresh after a concurrent stop
+  mp4: size the rewritten query from the request, not a fixed buffer
+  tsapi: add regression test for outbound address reuse across keep-alive
+  Fix remap plugin argument buffer size
+  Rec lookup scaled step cap and JSONRPC request element limits
+  Convert head override and h2 shrinking window tests to urtest
+  Convert Lua plugin regression tests to urtest
+  Convert webp, txn_box and tsapi regression tests to urtest
+  Convert ESI, slice and mp4 regression tests to urtest
+  Convert traffic_ctl, remap and jsonrpc limit tests to urtest
+  Classify 0.0.0.0/8 and IPv4-mapped redirect targets
+  cachekey: Encode host bytes in canonical-prefix to prevent key collisions
+  authproxy: Only exempt its own auth subrequests from authorization
+  prefetch: guard CMCD nor parser against empty values
+  authproxy: strip client headers matching forward-header-prefix
+  rate_limit: Fix unbounded ip-rep buckets with no size
+  Fix TSActionCancel corrupting the HttpSM for TSHttpSchedule
+  Disable certificate compression when no algorithms are configured
+  Cripts: Don't skip the field after a destroyed one in TSMimeHdrFieldNext
+  Validate HTTP/2 and HTTP/3 field names and values in the validator
+  core: Use LocalBuffer for input-sized host and IP copies
+  stale_response: bound intercept header base16 decode
+  Log: Escape PROXY protocol fields by default
+  txn_box: don't abort on tuples in interpolated strings
+  http: reject requests that repeat the chunked transfer coding
+  Cripts: Skip certificate IP SANs that are not 4 or 16 bytes
+  Cripts: Copy the value when one header is assigned another
+  Fix the documented restricted_api default in jsonrpc.yaml
+  remap ACL: Use the next subject if PLUGIN has no address
+  regex_remap: block userinfo injection via substituted captures
+  Log: Escape the client SNI field by default
+  wasm: Read upstream properties from the server connection
+  cache_range_requests: Fix crash on bare ident tag
+  TLS: Apply SNI client CA after a paused cert hook
+  slice: Fix crash in global conditional slicing
+  Cripts: Use the transaction's server connection for server.connection
+  hdrs: Confirm WKS name bytes, not just FNV hash and length
+  HttpSM: fall back to request URL when no original cache-lookup URL exists
+  cachekey: Encode capture-prefix-uri host bytes under canonical-prefix
+  urtest: accept the ERROR lines three tests produce on purpose
+  Cripts: Various fixes and memory safety issues
+  Match +unix remap rules only for unix socket clients
+  ip_allow: Deny case variants of denied methods and close method ACL gaps
+  Format with Ruff and cmakefmt
+  doc: record the 10.2.2 security fixes in the release notes
+  #13643 - Replace YAPF with Ruff for Python formatting
