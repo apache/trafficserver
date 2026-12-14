@@ -78,7 +78,7 @@ For :code:`volumes` the keys are
 | Key              | Type        | Meaning                                                                                                 |
 +==================+=============+=========================================================================================================+
 | id               | integer     | Id of the volume. Range is [1-255]. This id can be referred                                             |
-|                  |             | from :file:`hosting.config`. Each volume must have a distinct id; volume number 0 is reserved           |
+|                  |             | from :file:`hosting.yaml`. Each volume must have a distinct id; volume number 0 is reserved             |
 |                  |             | for internal use.                                                                                       |
 +------------------+-------------+---------------------------------------------------------------------------------------------------------+
 | size             | bytes       | Target size of the entire volume. This can be an absolute                                               |

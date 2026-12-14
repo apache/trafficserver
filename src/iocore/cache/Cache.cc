@@ -219,6 +219,11 @@ Cache::open_done()
 
   {
     CacheHostTable *hosttable_raw = new CacheHostTable(this, scheme);
+
+    // Caching into the wrong volumes would be silent, so an unusable hosting file stops startup.
+    if (hosttable_raw->load_failed()) {
+      Emergency("%s is invalid; fix it and restart traffic_server", ts::filename::HOSTING);
+    }
     hosttable.reset(hosttable_raw);
 
     auto *ppt = &this->hosttable;
@@ -234,7 +239,13 @@ Cache::open_done()
           type  = ht->getType();
           cache = ht->getCache();
         }
-        ppt->reset(new CacheHostTable(cache, type, ctx));
+        auto table = std::make_unique<CacheHostTable>(cache, type, ctx);
+
+        // The table already reported why it failed; the previous table stays in use.
+        if (table->load_failed()) {
+          return;
+        }
+        ppt->reset(table.release());
         CfgLoadComplete(ctx, "%s finished loading", ts::filename::HOSTING);
       },
       config::ConfigSource::FileOnly,           // no RPC content source. Legacy for now.
@@ -797,7 +808,7 @@ Cache::key_to_stripe(const CacheKey *key, std::string_view hostname, const Cache
     remap_selection = true;
     Dbg(dbg_ctl_cache_hosting, "@volume directive: using volume hash table for stripe selection");
   }
-  // Priority 2: Normal hostname-based volume selection (from hosting.config)
+  // Priority 2: Normal hostname-based volume selection (from hosting.yaml)
   if (!selected_stripe && hosttable->getNumEntries() > 0 && !hostname.empty()) {
     CacheHostResult res;
 

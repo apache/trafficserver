@@ -139,7 +139,7 @@ def test_ip_allow_reload_triggered(ats_factory: ATSFactory, services: ServiceFac
     reload(expect_ip_allow=True)
     change_mtime(_active_file)
     reload(expect_ip_allow=True)
-    change_mtime(_ats.config_directory / "hosting.config")
+    change_mtime(_ats.config_directory / "hosting.yaml")
     reload(expect_ip_allow=False)
     assert status() == "200"
     shutil.copyfile(_deny_file, _active_file)
