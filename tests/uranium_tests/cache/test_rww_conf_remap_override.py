@@ -28,6 +28,9 @@ HOST = "rww.example.com"
 REQUEST_RECEIVED = "Received request"
 FIRST_RESPONSE = "X-Response: first-origin"
 SECOND_RESPONSE = "X-Response: second-origin"
+OK_STATUS = "HTTP/1.1 200 "
+# Long enough that a second request refused the write still finds it open after its open read retries.
+FIRST_DELAY = 2
 
 ENABLE_RWW = "proxy.config.cache.enable_read_while_writer=1"
 # A positive background fill threshold keeps read-while-writer off, so a rule that wants it must clear the global 0.5.
@@ -43,25 +46,22 @@ GOES_TO_ORIGIN = False  # The second request cannot wait and fetches its own cop
 class OverrideCase:
     description: str  # What the case exercises.
     overrides: tuple[str, ...]  # conf_remap parameters on the rule.
-    first_delay: float  # Seconds the origin holds the first response.
     is_waiting_for_fill: bool  # Whether the second request is served the first request's response.
 
 
 OVERRIDE_CASES = [
-    OverrideCase("override on waits for the fill", (ENABLE_RWW, CLEAR_BACKGROUND_FILL), 1, WAITS_FOR_FILL),
-    OverrideCase("global setting goes to the origin", (CLEAR_BACKGROUND_FILL,), 1, GOES_TO_ORIGIN),
+    OverrideCase("override on waits for the fill", (ENABLE_RWW, CLEAR_BACKGROUND_FILL), WAITS_FOR_FILL),
+    OverrideCase("global setting goes to the origin", (CLEAR_BACKGROUND_FILL,), GOES_TO_ORIGIN),
     OverrideCase(
         "no retries goes to the origin",
         (ENABLE_RWW, CLEAR_BACKGROUND_FILL, "proxy.config.cache.read_while_writer.max_retries=0"),
-        1,
         GOES_TO_ORIGIN,
     ),
-    OverrideCase("inherited background fill keeps it off", (ENABLE_RWW,), 1, GOES_TO_ORIGIN),
+    OverrideCase("inherited background fill keeps it off", (ENABLE_RWW,), GOES_TO_ORIGIN),
     # Three retries at the default 50 ms delay give up long before the 2 s first response.
     OverrideCase(
         "default retry delay runs out",
         (ENABLE_RWW, CLEAR_BACKGROUND_FILL, "proxy.config.cache.read_while_writer.max_retries=3", *ONLY_RWW_RETRIES),
-        2,
         GOES_TO_ORIGIN,
     ),
     # The same three retries at 1 s outlast the 2 s first response.
@@ -74,7 +74,6 @@ OVERRIDE_CASES = [
             *ONLY_RWW_RETRIES,
             "proxy.config.cache.read_while_writer_retry.delay=1000",
         ),
-        2,
         WAITS_FOR_FILL,
     ),
 ]
@@ -143,7 +142,7 @@ def test_rww_follows_conf_remap(ats_factory: ATSFactory, services: ServiceFactor
     :param case: The rule's overrides and what they imply for the second request.
     """
     origin_port = services.allocate_port()
-    origin = configure_origin(services, origin_port, case.first_delay)
+    origin = configure_origin(services, origin_port, FIRST_DELAY)
     ats = configure_ats(ats_factory, origin_port, case.overrides)
     first = configure_client(services, "first", ats)
     second = configure_client(services, "second", ats)
@@ -158,9 +157,11 @@ def test_rww_follows_conf_remap(ats_factory: ATSFactory, services: ServiceFactor
     second_result = second.wait(timeout=20)
     assert second_result.returncode == 0, second_result.output
     expected = FIRST_RESPONSE if case.is_waiting_for_fill else SECOND_RESPONSE
+    assert OK_STATUS in second_result.output, second_result.output
     assert expected in second_result.output, second_result.output
     first_result = first.wait(timeout=20)
     assert first_result.returncode == 0, first_result.output
+    assert OK_STATUS in first_result.output, first_result.output
     assert FIRST_RESPONSE in first_result.output, first_result.output
     expected_origin_requests = 1 if case.is_waiting_for_fill else 2
     assert origin.output.count(REQUEST_RECEIVED) == expected_origin_requests, origin.output
