@@ -24,18 +24,13 @@
 
 #pragma once
 
-#include "iocore/eventsystem/EventSystem.h"
-#include "iocore/net/NetVConnection.h"
 #include "iocore/net/NetVCOptions.h"
-
-#include <tscore/ink_inet.h>
 
 extern "C" {
 #include <sys/socket.h>
 }
 
 #include <chrono>
-#include <future>
 #include <iosfwd>
 
 namespace inknet_test
@@ -57,40 +52,8 @@ enum class ConnectResult { handshake_completed, handshake_failed, timed_out };
 
 std::ostream &operator<<(std::ostream &os, ConnectResult result);
 
-// Connects with sslNetProcessor.connect_re() from an ET_NET thread and reports whether the TLS handshake completed.
-// Once connect() starts it, the client owns itself and is reclaimed on its event thread before it reports.
-class ConnectClient : public Continuation
-{
-public:
-  NetVCOptions opts;
-
-  ConnectClient(sockaddr const *dest);
-
-  // The client must not be used after this returns.
-  ConnectResult connect();
-
-private:
-  int start(int event, void *data);
-  int handle(int event, void *data);
-  int reclaim(int event, void *data);
-
-  // The handshake needs both directions: the write sends the ClientHello and the read receives the reply.
-  // The write completes only after the handshake succeeds.
-  void start_handshake(NetVConnection *vc);
-
-  void        finish(ConnectResult result);
-  void        release_connection();
-  static void free_buffer(MIOBuffer *&buf);
-
-  IpEndpoint                  _dest;
-  Event                      *_deadline        = nullptr;
-  Action                     *_pending_connect = nullptr;
-  bool                        _connect_answered{false};
-  NetVConnection             *_vc        = nullptr;
-  MIOBuffer                  *_write_buf = nullptr;
-  MIOBuffer                  *_read_buf  = nullptr;
-  bool                        _reported{false};
-  ConnectResult               _result{ConnectResult::timed_out};
-  std::promise<ConnectResult> _done;
-};
+// Connects to destination with sslNetProcessor.connect_re() from an ET_NET thread, under opts, and reports whether the
+// TLS handshake completed. Nothing of the attempt is left on the event thread when this returns a result other than
+// timed_out.
+ConnectResult connect_tls(sockaddr const *destination, NetVCOptions const &opts);
 } // namespace inknet_test

@@ -44,7 +44,7 @@ extern "C" {
 
 namespace
 {
-using inknet_test::ConnectClient;
+using inknet_test::connect_tls;
 using inknet_test::ConnectResult;
 using inknet_test::handshake_active_timeout;
 using inknet_test::TLSTestServer;
@@ -150,10 +150,10 @@ namespace
 ConnectResult
 connect_with_name_check(sockaddr const *destination, YamlSNIConfig::Policy policy)
 {
-  auto *client                        = new ConnectClient(destination);
-  client->opts.verifyServerPolicy     = policy;
-  client->opts.verifyServerProperties = YamlSNIConfig::Property::NAME_MASK;
-  return client->connect();
+  NetVCOptions opts;
+  opts.verifyServerPolicy     = policy;
+  opts.verifyServerProperties = YamlSNIConfig::Property::NAME_MASK;
+  return connect_tls(destination, opts);
 }
 
 swoc::IPEndpoint

@@ -24,17 +24,68 @@
 
 #include "ConnectClient.h"
 
+#include "iocore/eventsystem/EventSystem.h"
 #include "iocore/net/Net.h"
 #include "iocore/net/NetProcessor.h"
+#include "iocore/net/NetVConnection.h"
 
+#include <tscore/ink_inet.h>
+
+#include <future>
 #include <ostream>
 #include <utility>
 
 namespace inknet_test
 {
-ConnectClient::ConnectClient(sockaddr const *dest) : Continuation(new_ProxyMutex())
+namespace
+{
+  // Makes one connection attempt for connect_tls(). Once connect() starts it, the client owns itself and is reclaimed on
+  // its event thread before it reports, so it exists only on the heap and only until then.
+  class ConnectClient : public Continuation
+  {
+  public:
+    ConnectClient(sockaddr const *dest, NetVCOptions const &opts);
+
+    // The client must not be used after this returns.
+    ConnectResult connect();
+
+  private:
+    int start(int event, void *data);
+    int handle(int event, void *data);
+    int reclaim(int event, void *data);
+
+    // The handshake needs both directions: the write sends the ClientHello and the read receives the reply.
+    // The write completes only after the handshake succeeds.
+    void start_handshake(NetVConnection *vc);
+
+    void        finish(ConnectResult result);
+    void        release_connection();
+    static void free_buffer(MIOBuffer *&buf);
+
+    IpEndpoint                  _dest;
+    NetVCOptions                _opts;
+    Event                      *_deadline        = nullptr;
+    Action                     *_pending_connect = nullptr;
+    bool                        _connect_answered{false};
+    NetVConnection             *_vc        = nullptr;
+    MIOBuffer                  *_write_buf = nullptr;
+    MIOBuffer                  *_read_buf  = nullptr;
+    bool                        _reported{false};
+    ConnectResult               _result{ConnectResult::timed_out};
+    std::promise<ConnectResult> _done;
+  };
+} // namespace
+
+ConnectResult
+connect_tls(sockaddr const *destination, NetVCOptions const &opts)
+{
+  return (new ConnectClient(destination, opts))->connect();
+}
+
+ConnectClient::ConnectClient(sockaddr const *dest, NetVCOptions const &opts) : Continuation(new_ProxyMutex())
 {
   _dest.assign(dest);
+  _opts = opts;
   SET_HANDLER(&ConnectClient::start);
 }
 
@@ -55,7 +106,7 @@ ConnectClient::start(int /* event */, void * /* data */)
   SET_HANDLER(&ConnectClient::handle);
   _deadline = this_ethread()->schedule_in(this, HRTIME_SECONDS(connect_deadline.count()));
 
-  Action *connecting = sslNetProcessor.connect_re(this, &_dest.sa, opts);
+  Action *connecting = sslNetProcessor.connect_re(this, &_dest.sa, _opts);
   if (connecting == nullptr) {
     finish(ConnectResult::handshake_failed);
   } else if (connecting != ACTION_RESULT_DONE && !_connect_answered) {
