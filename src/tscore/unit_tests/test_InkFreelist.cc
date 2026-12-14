@@ -297,7 +297,8 @@ prepare_for_expected_abort()
 void
 cap_address_space(std::size_t headroom)
 {
-  rlim_t const cap{get_mapped_bytes() + headroom};
+  // rlim_t is signed on FreeBSD, so brace-initializing it from a size_t narrows.
+  rlim_t const cap{static_cast<rlim_t>(get_mapped_bytes() + headroom)};
   rlimit const limit{cap, cap};
   if (setrlimit(RLIMIT_AS, &limit) != 0) {
     throw std::system_error(errno, std::generic_category(), "setrlimit(RLIMIT_AS)");
