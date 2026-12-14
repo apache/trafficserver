@@ -20,10 +20,12 @@ whose file changed and closes the old copy once nothing references it,
 normally when the old remap table is released. glibc keeps a closed copy
 mapped if a thread registered a destructor for one of its thread locals,
 such as per thread match state, or if it defines a GCC unique symbol.
+musl never unmaps a library it loaded, so there only the close is checked.
 """
 
 from pathlib import Path
 import os
+import platform
 import shutil
 import sys
 import time
@@ -52,6 +54,8 @@ txn_box:
 REQUEST_COUNT = 8
 # Long enough that matching the deep expression exhausts PCRE2's default JIT stack.
 DEEP_PATH = "/deep/" + "a" * 10000
+# Only glibc unmaps a library once it is closed; musl keeps every library mapped for the life of the process.
+UNMAPS_CLOSED_LIBRARIES = platform.libc_ver()[0] == "glibc"
 
 
 def configure_origin(services: ServiceFactory) -> OriginServer:
@@ -175,7 +179,7 @@ def unloaded(since: dict[Path, int]) -> bool:
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/<pid>/maps")
 def test_txn_box_remap_reload_unload(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
-    """The txn_box copy replaced by a remap reload is unmapped once its remap table is released.
+    """The txn_box copy replaced by a remap reload is closed, and on glibc unmapped, once its remap table is released.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
@@ -203,8 +207,9 @@ def test_txn_box_remap_reload_unload(ats_factory: ATSFactory, services: ServiceF
 
     deadline = time.monotonic() + 30
     after = mapped_copies(ats)
-    while (after & before or not unloaded(since)) and time.monotonic() < deadline:
+    while ((UNMAPS_CLOSED_LIBRARIES and after & before) or not unloaded(since)) and time.monotonic() < deadline:
         time.sleep(0.5)
         after = mapped_copies(ats)
     assert unloaded(since), f"the old txn_box copy was never closed; mapped: {after}"
-    assert len(after) == 1 and not after & before, f"closed, but still mapped. Before reload: {before}, after reload: {after}"
+    if UNMAPS_CLOSED_LIBRARIES:
+        assert len(after) == 1 and not after & before, f"closed, but still mapped. Before reload: {before}, after reload: {after}"
