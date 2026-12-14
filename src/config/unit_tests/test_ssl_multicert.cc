@@ -25,8 +25,6 @@
 
 #include <utility>
 
-#include "swoc/TextView.h"
-
 #include "config_test_temp_file.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -38,17 +36,12 @@ namespace
 {
 using config::testing::TempFile;
 
-// Parse content via a temp file, using the legacy reader for a ".config" file
-// name and the YAML reader otherwise.
+// Helper to parse content via temp file.
 ConfigResult<SSLMultiCertConfig>
 parse_content(std::string const &content, std::string const &filename)
 {
   TempFile           file(filename, content);
   SSLMultiCertParser parser;
-
-  if (swoc::TextView{filename}.ends_with(".config")) {
-    return parser.parse_legacy_file(file.path());
-  }
   return parser.parse(file.path());
 }
 } // namespace
@@ -137,28 +130,21 @@ TEST_CASE("SSLMultiCertParser parses YAML config format", "[ssl_multicert][parse
   }
 }
 
-TEST_CASE("SSLMultiCertParser::parse reads only YAML", "[ssl_multicert][parser][yaml]")
+TEST_CASE("SSLMultiCertParser auto-detects format from filename", "[ssl_multicert][parser][detection]")
 {
-  // traffic_server must not accept a legacy file, even one named in records.yaml.
-  auto [description, filename] = GENERATE(table<char const *, char const *>({
-    {"legacy content in a .yaml file",      "ssl_multicert.yaml"},
-    {"legacy content without an extension", "ssl_multicert"     },
+  auto [description, content, filename] = GENERATE(table<char const *, char const *, char const *>({
+    {"YAML from .yaml extension",          YAML_CONFIG,   "config.yaml"         },
+    {"YAML from .yml extension",           YAML_CONFIG,   "config.yml"          },
+    {"legacy from .config extension",      LEGACY_CONFIG, "ssl_multicert.config"},
+    {"YAML from content (no extension)",   YAML_CONFIG,   "config"              },
+    {"legacy from content (no extension)", LEGACY_CONFIG, "config"              },
   }));
 
   CAPTURE(description, filename);
 
-  TempFile           file(filename, LEGACY_CONFIG);
-  SSLMultiCertParser parser;
-  auto               result = parser.parse(file.path());
-  CHECK_FALSE(result.ok());
-}
-
-TEST_CASE("SSLMultiCertParser::parse_legacy_file returns error for missing file", "[ssl_multicert][parser][file]")
-{
-  SSLMultiCertParser parser;
-
-  auto result = parser.parse_legacy_file("/nonexistent/path/to/ssl_multicert.config");
-  CHECK_FALSE(result.ok());
+  auto result = parse_content(content, filename);
+  REQUIRE(result.ok());
+  CHECK(result.value.size() == 3);
 }
 
 TEST_CASE("SSLMultiCertParser returns empty config for empty input", "[ssl_multicert][parser][edge]")
