@@ -23,17 +23,14 @@
   limitations under the License.
  */
 
-#include "iocore/net/Net.h"
-#include "iocore/net/NetProcessor.h"
 #include "iocore/net/NetVConnection.h"
-#include "iocore/net/NetVCOptions.h"
 #include "iocore/net/YamlSNIConfig.h"
 
+#include "ConnectClient.h"
 #include "TLSTestServer.h"
 
 #include <tscore/ink_inet.h>
 #include <tscore/ink_memory.h>
-#include <iocore/eventsystem/EventSystem.h>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -43,16 +40,13 @@ extern "C" {
 #include <sys/socket.h>
 }
 
-#include <chrono>
-#include <future>
-#include <ostream>
 #include <string_view>
-#include <utility>
 
 namespace
 {
-using namespace std::chrono_literals;
-
+using inknet_test::ConnectClient;
+using inknet_test::ConnectResult;
+using inknet_test::handshake_active_timeout;
 using inknet_test::TLSTestServer;
 
 // 127.0.0.1, the address the test server listens on.
@@ -67,26 +61,9 @@ constexpr std::string_view loopback_v4_mapped{"\x00\x00\x00\x00\x00\x00\x00\x00\
 // For a certificate without a subjectAltName.
 constexpr std::string_view no_ip_san{};
 
-// An active rather than an inactivity timeout, because the handshake replaces the connection's inactivity timeout
-// with the configured handshake timeout.
-constexpr auto handshake_active_timeout = 5s;
-
-// Bounds the whole attempt on the client's event thread, including a connect that never answers. When it expires the
-// client cancels the connect or closes the connection there.
-constexpr auto connect_deadline = 10s;
-static_assert(handshake_active_timeout < connect_deadline);
-
-// The test stops waiting for a result only if the client's event thread fails to report within its own deadline.
-constexpr auto result_wait_timeout = 15s;
-static_assert(connect_deadline < result_wait_timeout);
-
 // The client's timeout comes before the server's, so that a stalled handshake is reported as a timeout and not as the
 // rejection that the server's disconnect would look like.
 static_assert(handshake_active_timeout < inknet_test::server_wait_timeout);
-
-enum class ConnectResult { handshake_completed, handshake_failed, timed_out };
-
-std::ostream &operator<<(std::ostream &os, ConnectResult result);
 
 // Connects without SNI, checking only the server's name, and acting on a mismatch according to policy.
 ConnectResult connect_with_name_check(sockaddr const *destination, YamlSNIConfig::Policy policy);
@@ -98,42 +75,6 @@ swoc::IPEndpoint make_ipv4_mapped(sockaddr const *v4);
 // there a mapped-destination case would fail on the connect before verification is reached.
 bool can_connect_ipv4_mapped();
 
-// Connects with sslNetProcessor.connect_re() from an ET_NET thread and reports whether the TLS handshake completed.
-// Once connect() starts it, the client owns itself and is reclaimed on its event thread before it reports.
-class ConnectClient : public Continuation
-{
-public:
-  NetVCOptions opts;
-
-  ConnectClient(sockaddr const *dest);
-
-  // The client must not be used after this returns.
-  ConnectResult connect();
-
-private:
-  int start(int event, void *data);
-  int handle(int event, void *data);
-  int reclaim(int event, void *data);
-
-  // The handshake needs both directions: the write sends the ClientHello and the read receives the reply.
-  // The write completes only after the handshake succeeds.
-  void start_handshake(NetVConnection *vc);
-
-  void        finish(ConnectResult result);
-  void        release_connection();
-  static void free_buffer(MIOBuffer *&buf);
-
-  IpEndpoint                  _dest;
-  Event                      *_deadline        = nullptr;
-  Action                     *_pending_connect = nullptr;
-  bool                        _connect_answered{false};
-  NetVConnection             *_vc        = nullptr;
-  MIOBuffer                  *_write_buf = nullptr;
-  MIOBuffer                  *_read_buf  = nullptr;
-  bool                        _reported{false};
-  ConnectResult               _result{ConnectResult::timed_out};
-  std::promise<ConnectResult> _done;
-};
 } // namespace
 
 // Each rejection case has a permissive twin with the same certificate and destination. The twin's handshake completes,
@@ -215,142 +156,6 @@ connect_with_name_check(sockaddr const *destination, YamlSNIConfig::Policy polic
   return client->connect();
 }
 
-ConnectClient::ConnectClient(sockaddr const *dest) : Continuation(new_ProxyMutex())
-{
-  _dest.assign(dest);
-  SET_HANDLER(&ConnectClient::start);
-}
-
-ConnectResult
-ConnectClient::connect()
-{
-  auto result = _done.get_future();
-  eventProcessor.schedule_imm(this, ET_NET);
-  if (result.wait_for(result_wait_timeout) != std::future_status::ready) {
-    return ConnectResult::timed_out;
-  }
-  return result.get();
-}
-
-int
-ConnectClient::start(int /* event */, void * /* data */)
-{
-  SET_HANDLER(&ConnectClient::handle);
-  _deadline = this_ethread()->schedule_in(this, HRTIME_SECONDS(connect_deadline.count()));
-
-  Action *connecting = sslNetProcessor.connect_re(this, &_dest.sa, opts);
-  if (connecting == nullptr) {
-    finish(ConnectResult::handshake_failed);
-  } else if (connecting != ACTION_RESULT_DONE && !_connect_answered) {
-    _pending_connect = connecting;
-  }
-  return EVENT_DONE;
-}
-
-int
-ConnectClient::handle(int event, void *data)
-{
-  switch (event) {
-  case EVENT_INTERVAL:
-    _deadline = nullptr;
-    finish(ConnectResult::timed_out);
-    break;
-  case NET_EVENT_OPEN:
-    _connect_answered = true;
-    _pending_connect  = nullptr;
-    start_handshake(static_cast<NetVConnection *>(data));
-    break;
-  case NET_EVENT_OPEN_FAILED:
-    _connect_answered = true;
-    _pending_connect  = nullptr;
-    finish(ConnectResult::handshake_failed);
-    break;
-  case VC_EVENT_READ_READY:
-  case VC_EVENT_WRITE_READY:
-    break;
-  case VC_EVENT_WRITE_COMPLETE:
-    finish(ConnectResult::handshake_completed);
-    break;
-  // A stalled handshake is not a rejection, so a test expecting one does not pass on a hang.
-  case VC_EVENT_INACTIVITY_TIMEOUT:
-  case VC_EVENT_ACTIVE_TIMEOUT:
-    finish(ConnectResult::timed_out);
-    break;
-  default:
-    finish(ConnectResult::handshake_failed);
-    break;
-  }
-  return EVENT_CONT;
-}
-
-void
-ConnectClient::start_handshake(NetVConnection *vc)
-{
-  _vc = vc;
-  _vc->set_active_timeout(HRTIME_SECONDS(handshake_active_timeout.count()));
-  _read_buf = new_MIOBuffer(BUFFER_SIZE_INDEX_4K);
-  _vc->do_io_read(this, INT64_MAX, _read_buf);
-  _write_buf = new_MIOBuffer(BUFFER_SIZE_INDEX_4K);
-  _write_buf->write("x", 1);
-  _vc->do_io_write(this, 1, _write_buf->alloc_reader());
-}
-
-void
-ConnectClient::finish(ConnectResult result)
-{
-  if (_reported) {
-    return;
-  }
-  _reported = true;
-  if (_deadline != nullptr) {
-    _deadline->cancel();
-    _deadline = nullptr;
-  }
-  if (_pending_connect != nullptr) {
-    _pending_connect->cancel();
-    _pending_connect = nullptr;
-  }
-  release_connection();
-  _result = result;
-
-  // Deleted from a later event, after the callback that reported has unwound.
-  SET_HANDLER(&ConnectClient::reclaim);
-  this_ethread()->schedule_imm(this);
-}
-
-int
-ConnectClient::reclaim(int /* event */, void * /* data */)
-{
-  // The result is published only after the client is deleted, so a test that has its result has nothing left
-  // pending on the network thread when the test run shuts that thread down.
-  auto done   = std::move(_done);
-  auto result = _result;
-
-  delete this;
-  done.set_value(result);
-  return EVENT_DONE;
-}
-
-void
-ConnectClient::release_connection()
-{
-  if (_vc != nullptr) {
-    _vc->do_io_close();
-    _vc = nullptr;
-  }
-  free_buffer(_write_buf);
-  free_buffer(_read_buf);
-}
-
-void
-ConnectClient::free_buffer(MIOBuffer *&buf)
-{
-  if (buf != nullptr) {
-    free_MIOBuffer(buf);
-    buf = nullptr;
-  }
-}
-
 swoc::IPEndpoint
 make_ipv4_mapped(sockaddr const *v4)
 {
@@ -381,19 +186,5 @@ can_connect_ipv4_mapped()
   ats_scoped_fd          client{socket(AF_INET6, SOCK_STREAM, 0)};
 
   return client.isValid() && connect(client, &mapped.sa, sizeof(sockaddr_in6)) == 0;
-}
-
-std::ostream &
-operator<<(std::ostream &os, ConnectResult result)
-{
-  switch (result) {
-  case ConnectResult::handshake_completed:
-    return os << "handshake_completed";
-  case ConnectResult::handshake_failed:
-    return os << "handshake_failed";
-  case ConnectResult::timed_out:
-    return os << "timed_out";
-  }
-  return os;
 }
 } // namespace
