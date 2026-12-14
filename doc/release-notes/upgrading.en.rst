@@ -41,18 +41,21 @@ full handshake instead. See :ref:`admin-mtls` for details.
 Configuration Files Moved to YAML
 ---------------------------------
 
-The configuration files below have been replaced by YAML files, and |TS| no
-longer reads the old ones. Because an upgrade installs the stock YAML file next
-to the old file, |TS| refuses to start while an old file is still in the
-configuration directory, logging the :program:`traffic_ctl` command that
-converts it. Run that command from the configuration directory, check the
-result, and remove the old file.
+The configuration files below have been replaced by YAML files. The old
+formats are deprecated: |TS| still reads an old file when it is the only one
+present, logging a warning with the :program:`traffic_ctl` command that
+converts it, but a future release will not. Because an upgrade can install the
+stock YAML file next to an old file, |TS| refuses to start when both are
+present, since it cannot tell which one holds the intended configuration. The
+message names each pair and its convert command. Run that command from the
+configuration directory if the old file is the one to keep, check the result,
+and remove the old file.
 
 ``ssl_multicert.config`` has been replaced by :file:`ssl_multicert.yaml`, which
 has a top-level ``ssl_multicert`` key holding a sequence of certificate entries.
 :ts:cv:`proxy.config.ssl.server.multicert.filename` now defaults to
-``ssl_multicert.yaml``, and |TS| refuses to start if it names a ``.config``
-file. Convert an existing file with:
+``ssl_multicert.yaml``. A value naming a ``.config`` file is read in the old
+format. Convert an existing file with:
 
 .. code-block:: bash
 
