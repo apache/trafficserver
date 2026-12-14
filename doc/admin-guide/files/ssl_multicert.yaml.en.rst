@@ -324,8 +324,11 @@ key ``verify_client_rpk_ca``, alongside their X.509 counterparts.
 Migration from ssl_multicert.config
 ===================================
 
-The ``traffic_ctl`` command can be used to convert pre-11.x ``ssl_multicert.config``
-files to the new YAML format:
+|TS| no longer reads ``ssl_multicert.config``, and refuses to start while one is
+present in the configuration directory or while
+:ts:cv:`proxy.config.ssl.server.multicert.filename` names a ``.config`` file.
+Use ``traffic_ctl`` to convert a pre-11.x ``ssl_multicert.config`` file to the
+new YAML format, then remove the old file:
 
 .. code-block:: bash
 

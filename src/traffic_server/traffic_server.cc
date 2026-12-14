@@ -78,6 +78,7 @@ extern "C" int plock(int);
 #endif
 
 #include "Crash.h"
+#include "LegacyConfigFiles.h"
 #include "tscore/signals.h"
 #include "../iocore/net/P_Net.h"
 #if TS_USE_QUIC == 1
@@ -2198,6 +2199,8 @@ main(int /* argc ATS_UNUSED */, const char **argv)
   }
 
   DebugCapabilities(dbg_ctl_privileges); // Can do this now, logging is up.
+
+  check_legacy_config_files();
 
 // Check if we should do mlockall()
 #if defined(MCL_FUTURE)
