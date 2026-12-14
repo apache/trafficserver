@@ -46,10 +46,10 @@ struct LegacyConfigFile {
 
   /// Record that names the replacement file, or empty if the name is fixed. A
   /// record that still names a legacy-format file is refused too.
-  std::string_view filename_record;
+  std::string_view filename_record = {};
 
   /// The legacy file extension a filename_record value is refused for.
-  std::string_view legacy_extension;
+  std::string_view legacy_extension = {};
 
   /// traffic_ctl command, run from the configuration directory, that converts the old file.
   std::string_view convert_command;
