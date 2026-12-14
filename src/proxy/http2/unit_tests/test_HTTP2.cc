@@ -22,6 +22,7 @@
 */
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 
@@ -30,6 +31,8 @@
 
 #include "tsutil/PostScript.h"
 
+#include <algorithm>
+#include <cstring>
 #include <string>
 
 TEST_CASE("Convert HTTPHdr", "[HTTP2]")
@@ -353,6 +356,59 @@ TEST_CASE("The header blocks limit is double the header list size", "[HTTP2]")
   CHECK(http2_max_header_blocks_length(UINT32_MAX / 2) == UINT32_MAX - 1);
   CHECK(http2_max_header_blocks_length(UINT32_MAX / 2 + 1) == UINT32_MAX);
   CHECK(http2_max_header_blocks_length(UINT32_MAX) == UINT32_MAX);
+}
+
+namespace
+{
+constexpr bool GOAWAY_PARSED   = true;  ///< The payload holds the Last-Stream-ID and error code.
+constexpr bool GOAWAY_REJECTED = false; ///< The payload is too short to hold them.
+
+/// One GOAWAY payload length and the result http2_parse_goaway owes its caller for it.
+struct GoawayLengthCase {
+  char const *description; ///< What the case exercises.
+  size_t      payload_len; ///< Octets of GOAWAY payload the peer sent.
+  bool        was_parsed;  ///< Whether the payload is long enough to be parsed.
+};
+} // namespace
+
+// Http2ConnectionState::rcv_goaway_frame passes http2_parse_goaway the number of payload
+// octets its frame reader actually produced. That reader is the whole connection read
+// buffer, so for a payload shorter than HTTP2_GOAWAY_LEN the tail of the handler's stack
+// buffer holds either uninitialized bytes or the bytes of the frame the peer pipelined
+// behind the GOAWAY, and parsing them yields a Last-Stream-ID and error code the peer
+// never sent.
+TEST_CASE("A GOAWAY payload shorter than its fixed fields is not parsed", "[HTTP2]")
+{
+  auto const test = GENERATE(values<GoawayLengthCase>({
+    {"empty payload",            0,  GOAWAY_REJECTED},
+    {"Last-Stream-ID truncated", 3,  GOAWAY_REJECTED},
+    {"error code absent",        4,  GOAWAY_REJECTED},
+    {"error code truncated",     7,  GOAWAY_REJECTED},
+    {"fixed fields only",        8,  GOAWAY_PARSED  },
+    {"fixed fields plus debug",  16, GOAWAY_PARSED  },
+  }));
+  CAPTURE(test.description, test.payload_len);
+
+  // Fill the whole buffer with a byte no case sends, so a parse that reaches past the
+  // payload reports a Last-Stream-ID and error code built from it.
+  constexpr uint8_t BEYOND_PAYLOAD = 0x7f;
+  uint8_t           buf[2 * HTTP2_GOAWAY_LEN];
+  std::memset(buf, BEYOND_PAYLOAD, sizeof(buf));
+
+  uint8_t const fixed_fields[HTTP2_GOAWAY_LEN] = {0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x0b};
+  std::memcpy(buf, fixed_fields, std::min(test.payload_len, sizeof(fixed_fields)));
+
+  Http2Goaway goaway;
+  CHECK(http2_parse_goaway(make_iovec(buf, test.payload_len), goaway) == test.was_parsed);
+
+  if (test.was_parsed) {
+    CHECK(goaway.last_streamid == 7);
+    CHECK(goaway.error_code == Http2ErrorCode::HTTP2_ERROR_ENHANCE_YOUR_CALM);
+  } else {
+    // A rejected payload leaves the caller's Http2Goaway untouched.
+    CHECK(goaway.last_streamid == 0);
+    CHECK(goaway.error_code == Http2ErrorCode::HTTP2_ERROR_NO_ERROR);
+  }
 }
 
 namespace
