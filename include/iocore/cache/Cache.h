@@ -208,6 +208,10 @@ struct CacheVConnection : public VConnection {
   virtual bool    set_pin_in_cache(time_t t) = 0;
   virtual time_t  get_pin_in_cache()         = 0;
   virtual int64_t get_object_size()          = 0;
+
+  /// Whether a read-while-writer reader has attached to this write, so ending the write early can truncate its response.
+  virtual bool has_readers() const = 0;
+
   virtual bool
   is_compressed_in_ram() const
   {

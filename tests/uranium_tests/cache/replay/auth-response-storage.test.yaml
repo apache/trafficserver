@@ -1,0 +1,367 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# This replay file tests RFC 9111 Section 3.5: a shared cache does not store a
+# response to a request with Authorization, unless the response has public,
+# s-maxage or must-revalidate. proxy-revalidate alone does not allow it.
+#
+# This replay file assumes that caching is enabled and
+# proxy.config.http.cache.ignore_authentication is set to 0 (current default).
+#
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'Test that a response to a request with Authorization is stored only if a directive allows it'
+
+  server:
+    name: 'server-auth-storage'
+
+  client:
+    name: 'client-auth-storage'
+
+  ats:
+    name: 'ts-auth-storage'
+
+    process_config:
+      enable_cache: true
+
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http'
+
+    remap_config:
+      - from: "/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+
+sessions:
+  # max-age only: the response must not be stored.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /auth/max-age
+          headers:
+            fields:
+              - [uuid, max-age-fill]
+              - [Host, example.com]
+              - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300"]
+
+        proxy-response:
+          status: 200
+
+      # A request without Authorization. ATS did not store the response, so
+      # the request goes to the origin.
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /auth/max-age
+          headers:
+            fields:
+              - [uuid, max-age-no-auth]
+              - [Host, example.com]
+
+        proxy-request:
+          headers:
+            fields:
+              - [uuid, {value: max-age-no-auth, as: equal}]
+
+        server-response:
+          status: 404
+          reason: "Not Found"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 404
+
+
+  # public: the response can be stored and served.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /auth/public
+          headers:
+            fields:
+              - [uuid, public-fill]
+              - [Host, example.com]
+              - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "public, max-age=300"]
+
+        proxy-response:
+          status: 200
+
+      # A request without Authorization.
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /auth/public
+          headers:
+            fields:
+              - [uuid, public-no-auth]
+              - [Host, example.com]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+
+
+  # s-maxage: the response can be stored and served.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /auth/s-maxage
+          headers:
+            fields:
+              - [uuid, s-maxage-fill]
+              - [Host, example.com]
+              - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "s-maxage=300"]
+
+        proxy-response:
+          status: 200
+
+      # A request without Authorization.
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /auth/s-maxage
+          headers:
+            fields:
+              - [uuid, s-maxage-no-auth]
+              - [Host, example.com]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+
+
+  # must-revalidate: the response can be stored and served while it is fresh.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /auth/must-revalidate
+          headers:
+            fields:
+              - [uuid, must-revalidate-fill]
+              - [Host, example.com]
+              - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300, must-revalidate"]
+
+        proxy-response:
+          status: 200
+
+      # A request without Authorization.
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /auth/must-revalidate
+          headers:
+            fields:
+              - [uuid, must-revalidate-no-auth]
+              - [Host, example.com]
+
+        proxy-request:
+          expect: absent
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
+
+
+  # proxy-revalidate only: the response must not be stored.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /auth/proxy-revalidate
+          headers:
+            fields:
+              - [uuid, proxy-revalidate-fill]
+              - [Host, example.com]
+              - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "max-age=300, proxy-revalidate"]
+
+        proxy-response:
+          status: 200
+
+      # A request without Authorization. ATS did not store the response, so
+      # the request goes to the origin.
+      - client-request:
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /auth/proxy-revalidate
+          headers:
+            fields:
+              - [uuid, proxy-revalidate-no-auth]
+              - [Host, example.com]
+
+        proxy-request:
+          headers:
+            fields:
+              - [uuid, {value: proxy-revalidate-no-auth, as: equal}]
+
+        server-response:
+          status: 404
+          reason: "Not Found"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 404
+
+
+  # A 304 without Cache-Control keeps a stored response that public allowed.
+  - transactions:
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /auth/revalidate
+          headers:
+            fields:
+              - [uuid, revalidate-fill]
+              - [Host, example.com]
+              - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 16]
+              - [Cache-Control, "public, max-age=2"]
+              - [ETag, '"stored"']
+
+        proxy-response:
+          status: 200
+
+      # The stored response is stale, so ATS revalidates it.
+      - client-request:
+          delay: 3s
+          method: "GET"
+          version: "1.1"
+          url: /auth/revalidate
+          headers:
+            fields:
+              - [uuid, revalidate-304]
+              - [Host, example.com]
+              - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+        proxy-request:
+          headers:
+            fields:
+              - [If-None-Match, {value: '"stored"', as: equal}]
+
+        server-response:
+          status: 304
+          reason: "Not Modified"
+          headers:
+            fields:
+              - [ETag, '"stored"']
+
+        proxy-response:
+          status: 200
+
+      # The 304 made the stored response fresh, so ATS serves it and the
+      # request does not go to the origin.
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /auth/revalidate
+          headers:
+            fields:
+              - [uuid, revalidate-hit]
+              - [Host, example.com]
+
+        server-response:
+          status: 400
+          reason: "Bad Request"
+          headers:
+            fields:
+              - [Content-Length, 0]
+
+        proxy-response:
+          status: 200
