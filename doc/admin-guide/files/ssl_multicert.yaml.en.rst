@@ -324,11 +324,13 @@ key ``verify_client_rpk_ca``, alongside their X.509 counterparts.
 Migration from ssl_multicert.config
 ===================================
 
-|TS| no longer reads ``ssl_multicert.config``, and refuses to start while one is
-present in the configuration directory or while
-:ts:cv:`proxy.config.ssl.server.multicert.filename` names a ``.config`` file.
-Use ``traffic_ctl`` to convert a pre-11.x ``ssl_multicert.config`` file to the
-new YAML format, then remove the old file:
+``ssl_multicert.config`` is deprecated. |TS| still reads it, with a warning,
+when :ts:cv:`proxy.config.ssl.server.multicert.filename` names a ``.config``
+file or when ``ssl_multicert.config`` is in the configuration directory and the
+YAML file is not. |TS| refuses to start when ``ssl_multicert.config`` and
+``ssl_multicert.yaml`` are both present. Use ``traffic_ctl`` to convert a
+pre-11.x ``ssl_multicert.config`` file to the new YAML format, then remove the
+old file:
 
 .. code-block:: bash
 

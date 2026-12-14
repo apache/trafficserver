@@ -32,11 +32,11 @@ specific mapping rules.
 Missing File and plugin.config
 ==============================
 
-If :file:`plugin.yaml` is not found, |TS| starts with no global plugins.
-|TS| no longer reads the legacy :file:`plugin.config` format, and refuses
-to start while a :file:`plugin.config` is present in the configuration
-directory. Convert it with
-``traffic_ctl config convert plugin_config plugin.config plugin.yaml``,
+If :file:`plugin.yaml` is not found, |TS| reads the deprecated
+:file:`plugin.config` instead and logs a warning with the command that
+converts it. If both files exist, |TS| refuses to start, since it cannot
+tell which one lists the intended plugins. Convert a :file:`plugin.config`
+with ``traffic_ctl config convert plugin_config plugin.config plugin.yaml``,
 then remove it.
 
 Format

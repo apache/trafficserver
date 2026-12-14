@@ -30,7 +30,9 @@
 #include <vector>
 #include "tscore/ink_platform.h"
 #include "tscore/ink_file.h"
+#include "tscore/ParseRules.h"
 #include "records/RecCore.h"
+#include "records/LegacyConfigFiles.h"
 #include "tscore/Layout.h"
 #include "proxy/Plugin.h"
 #include "proxy/http/remap/RemapPluginInfo.h"
@@ -333,6 +335,120 @@ not_found:
   return nullptr;
 }
 
+/**
+ * Load the global plugins listed in a legacy-format plugin.config.
+ *
+ * @param[in] path The plugin.config file to read.
+ * @param[in] validateOnly Whether to only check that each plugin loads, without initializing it.
+ * @return Whether the file was read and every plugin in it loaded.
+ */
+static bool
+plugin_init(char const *path, bool validateOnly)
+{
+  char  line[1024], *p;
+  char *argv[MAX_PLUGIN_ARGS + 1]; // a full line still leaves room for the terminating nullptr
+  char *vars[MAX_PLUGIN_ARGS];
+  int   argc;
+  int   fd;
+  int   i;
+  bool  retVal     = true;
+  int   load_index = 0;
+
+  plugin_dir_init();
+
+  s_plugin_load_summary.source = ts::filename::PLUGIN;
+  s_plugin_load_summary.entries.clear();
+
+  Note("%s loading ...", ts::filename::PLUGIN);
+  fd = open(path, O_RDONLY);
+  if (fd < 0) {
+    Warning("%s failed to load: %d, %s", ts::filename::PLUGIN, errno, strerror(errno));
+    return false;
+  }
+
+  while (ink_file_fd_readline(fd, sizeof(line) - 1, line) > 0) {
+    argc = 0;
+    p    = line;
+
+    // strip leading white space and test for comment or blank line
+    while (*p && ParseRules::is_wslfcr(*p)) {
+      ++p;
+    }
+    if ((*p == '\0') || (*p == '#')) {
+      continue;
+    }
+
+    // not comment or blank, so rip line into tokens
+    while (true) {
+      while (*p && ParseRules::is_wslfcr(*p)) {
+        ++p;
+      }
+      if ((*p == '\0') || (*p == '#')) {
+        break; // EOL
+      }
+
+      // Check the limit only when another token follows, so the trailing whitespace or # comment of a line with
+      // exactly MAX_PLUGIN_ARGS tokens does not trip it.
+      if (argc >= MAX_PLUGIN_ARGS) {
+        Warning("Exceeded max number of args (%d) for plugin: [%s]", MAX_PLUGIN_ARGS, argc > 0 ? argv[0] : "???");
+        break;
+      }
+
+      if (*p == '\"') {
+        p += 1;
+
+        argv[argc++] = p;
+
+        while (*p && (*p != '\"')) {
+          p += 1;
+        }
+        if (*p == '\0') {
+          break;
+        }
+        *p++ = '\0';
+      } else {
+        argv[argc++] = p;
+
+        while (*p && !ParseRules::is_wslfcr(*p) && (*p != '#')) {
+          p += 1;
+        }
+        if ((*p == '\0') || (*p == '#')) {
+          break;
+        }
+        *p++ = '\0';
+      }
+    }
+
+    for (i = 0; i < argc; i++) {
+      vars[i] = plugin_expand(argv[i], ts::filename::PLUGIN);
+      if (vars[i]) {
+        argv[i] = vars[i];
+      }
+    }
+
+    argv[argc] = nullptr;
+
+    ++load_index;
+    std::string plugin_name = (argc > 0) ? argv[0] : "unknown";
+
+    retVal = single_plugin_init(argc, argv, validateOnly);
+
+    s_plugin_load_summary.entries.push_back({std::move(plugin_name), -1, true, retVal, load_index});
+
+    for (i = 0; i < argc; i++) {
+      ats_free(vars[i]);
+    }
+  }
+
+  close(fd);
+  if (retVal) {
+    Note("%s finished loading", ts::filename::PLUGIN);
+  } else {
+    Error("%s failed to load", ts::filename::PLUGIN);
+  }
+  return retVal;
+}
+
 config::ConfigResult<PluginYAMLEntries>
 parse_plugin_yaml(const char *yaml_path)
 {
@@ -520,18 +636,22 @@ plugin_yaml_init(bool validateOnly)
     cleanup_inline_configs();
   }
 
-  s_plugin_load_summary.source = ts::filename::PLUGIN_YAML;
-  s_plugin_load_summary.entries.clear();
-
   yaml_path = RecConfigReadConfigPath(nullptr, ts::filename::PLUGIN_YAML);
+
+  std::string const path = resolve_legacy_config_path(ts::filename::PLUGIN_YAML);
+
+  if (path != yaml_path.get()) {
+    return plugin_init(path.c_str(), validateOnly);
+  }
   if (access(yaml_path, R_OK) != 0) {
     if (errno != ENOENT) {
       Error("%s: %s", ts::filename::PLUGIN_YAML, strerror(errno));
       return false;
     }
-    // Running without global plugins is a valid configuration.
-    Note("%s not found, no global plugins loaded", ts::filename::PLUGIN_YAML);
-    return true;
+    // With neither file present, report the missing plugin.config as releases before plugin.yaml did.
+    ats_scoped_str legacy_path{RecConfigReadConfigPath(nullptr, ts::filename::PLUGIN)};
+
+    return plugin_init(legacy_path.get(), validateOnly);
   }
 
   Note("%s loading ...", ts::filename::PLUGIN_YAML);
@@ -541,6 +661,9 @@ plugin_yaml_init(bool validateOnly)
     Error("%s: %s", ts::filename::PLUGIN_YAML, std::string(result.errata.front().text()).c_str());
     return false;
   }
+
+  s_plugin_load_summary.source = ts::filename::PLUGIN_YAML;
+  s_plugin_load_summary.entries.clear();
 
   bool retVal   = true;
   int  index    = 0;

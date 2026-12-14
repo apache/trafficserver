@@ -62,8 +62,8 @@ Configuration Files
    Configures parent proxies in hierarchical caching layouts. Deprecated in `TS` 10.1, and replaced with strategies.yaml in 11.
 
 :doc:`plugin.config.en`
-   The pre-11.0 global plugin configuration, no longer read by |TS|.
-   Convert it to :doc:`plugin.yaml.en`.
+   The deprecated global plugin configuration, read only when
+   :doc:`plugin.yaml.en` is absent. Convert it to :doc:`plugin.yaml.en`.
 
 :doc:`plugin.yaml.en`
    Control runtime loadable plugins available to |TS|, as well as their

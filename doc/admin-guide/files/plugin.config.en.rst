@@ -25,10 +25,12 @@ plugin.config
 
 .. warning::
 
-   |TS| no longer reads :file:`plugin.config`. Global plugins are configured
-   in :file:`plugin.yaml`, and |TS| refuses to start while a
-   :file:`plugin.config` is present in the configuration directory. This page
-   describes the old format so existing files can be converted.
+   :file:`plugin.config` is deprecated in favor of :file:`plugin.yaml`.
+   |TS| still reads :file:`plugin.config` when it is the only global plugin
+   file, logging a warning with the command that converts it, but a future
+   release will not. |TS| refuses to start when :file:`plugin.config` and
+   :file:`plugin.yaml` are both present in the configuration directory,
+   since it cannot tell which one lists the intended plugins.
 
    See :doc:`plugin.yaml.en` for the full reference.
 
@@ -49,8 +51,8 @@ plugin.config
 Description
 ===========
 
-The :file:`plugin.config` file listed the run-time loadable plugins available to
-|TS| before 11.0, as well as their configuration.  Plugins listed in this file are referred
+The :file:`plugin.config` file controls run-time loadable plugins available to
+|TS|, as well as their configuration.  Plugins listed in this file are referred
 to as *global plugins* because they are always loaded and have global effect.
 This is in contrast to plugins specified in :file:`remap.config`, whose effects
 are limited to the specific mapping rules to which they are applied.
