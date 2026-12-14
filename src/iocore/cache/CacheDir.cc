@@ -773,9 +773,9 @@ dir_lookaside_probe(const CacheKey *key, StripeSM *stripe, Dir *result, Evacuati
 }
 
 int
-dir_lookaside_insert(EvacuationBlock *eblock, StripeSM *stripe, Dir *to)
+dir_lookaside_insert(const EvacuationBlock *eblock, StripeSM *stripe, const Dir *to)
 {
-  CacheKey *key = &eblock->evac_frags.earliest_key;
+  const CacheKey *key = &eblock->evac_frags.earliest_key;
   DDbg(dbg_ctl_dir_lookaside, "insert %X %X, offset %" PRId64 " phase %d", key->slice32(0), key->slice32(1), dir_offset(to),
        dir_phase(to));
   ink_assert(stripe->mutex->thread_holding == this_ethread());
