@@ -293,9 +293,11 @@ Behavior
 
 - A directive value of the wrong type, such as ``max-age="60"``, does not make
   the targeted header invalid. Traffic Server does not use that value, and the
-  other directives of the header apply. A ``max-age`` or ``s-maxage`` of the
-  wrong type counts as 0, so the response is stale. A restriction such as
-  ``no-store`` applies, and ``public`` is ignored.
+  other directives of the header apply. A ``max-age`` of the wrong type counts
+  as 0, so the response is stale. An ``s-maxage``, ``must-revalidate`` or
+  ``proxy-revalidate`` of the wrong type counts as ``no-cache``, and does not
+  permit the reuse of a response for a request with ``Authorization``. A
+  restriction such as ``no-store`` applies, and ``public`` is ignored.
 
 - If no targeted header is present and valid, Traffic Server falls back to the
   standard ``Cache-Control`` header.

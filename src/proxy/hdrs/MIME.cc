@@ -3910,9 +3910,12 @@ skip_cc_argument(const char *c, const char *e)
  * A targeted field is a Structured Field Dictionary (RFC 9213, Section 2.1). The cache must ignore
  * the field if it is empty or if it does not parse. A directive value of the wrong type, such as
  * max-age="60", does not make the field invalid: the cache does not use that value, and the other
- * directives of the field apply. A wrong type cannot make the response more cacheable:
- *   - max-age and s-maxage count as 0, so the response is stale (RFC 9111, Section 4.2.1).
- *   - A directive that restricts the cache, such as no-store, applies.
+ * directives of the field apply. A wrong type cannot make the response more cacheable, and it
+ * cannot permit the reuse of a response for a request with Authorization (RFC 9111, Section 3.5):
+ *   - max-age counts as 0, so the response is stale (RFC 9111, Section 4.2.1).
+ *   - s-maxage, must-revalidate and proxy-revalidate count as no-cache. Thus the cache validates
+ *     the response before each reuse, but the directive gives no permission.
+ *   - A directive that only restricts the cache, such as no-store, applies.
  *   - public is ignored.
  *
  * @param[in] field The first line of the field.
@@ -3955,8 +3958,10 @@ cook_targeted_cache_control(const MIMEField *field, MIMECookedCacheControl &cc)
       auto const secs     = is_valid ? static_cast<int32_t>(std::min<int64_t>(member.integer, INT_MAX)) : 0;
       if (token_wks == MIME_VALUE_MAX_AGE.c_str()) {
         cc.m_secs_max_age = secs;
-      } else {
+      } else if (is_valid) {
         cc.m_secs_s_maxage = secs;
+      } else {
+        mask = MIME_COOKED_MASK_CC_NO_CACHE;
       }
     } else if (member.type == structured_fields::Type::Boolean) {
       if (!member.boolean) {
@@ -3964,6 +3969,8 @@ cook_targeted_cache_control(const MIMEField *field, MIMECookedCacheControl &cc)
       }
     } else if (mask & MIME_COOKED_MASK_CC_PUBLIC) {
       continue;
+    } else if (mask & (MIME_COOKED_MASK_CC_MUST_REVALIDATE | MIME_COOKED_MASK_CC_PROXY_REVALIDATE)) {
+      mask = MIME_COOKED_MASK_CC_NO_CACHE;
     }
     cc.m_mask |= mask;
   }

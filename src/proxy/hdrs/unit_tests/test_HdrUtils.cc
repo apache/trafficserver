@@ -775,6 +775,21 @@ TEST_CASE("Targeted Cache-Control Cooking", "[proxy][hdrutils]")
      MIME_COOKED_MASK_CC_NO_STORE | MIME_COOKED_MASK_CC_MAX_AGE,
      0},
 
+    {"an s-maxage of the wrong type counts as no-cache",
+     "CDN-Cache-Control: s-maxage=\"60\", max-age=600\r\nCache-Control: public\r\n\r\n",
+     MIME_COOKED_MASK_CC_NO_CACHE | MIME_COOKED_MASK_CC_MAX_AGE,
+     600},
+
+    {"a must-revalidate of the wrong type counts as no-cache",
+     "CDN-Cache-Control: must-revalidate=5, max-age=60\r\nCache-Control: public\r\n\r\n",
+     MIME_COOKED_MASK_CC_NO_CACHE | MIME_COOKED_MASK_CC_MAX_AGE,
+     60},
+
+    {"a proxy-revalidate of the wrong type counts as no-cache",
+     "CDN-Cache-Control: proxy-revalidate=\"yes\"\r\nCache-Control: public\r\n\r\n",
+     MIME_COOKED_MASK_CC_NO_CACHE,
+     0},
+
     {"a restriction with a value of the wrong type applies",
      "CDN-Cache-Control: private=5\r\nCache-Control: public, max-age=3600\r\n\r\n",
      MIME_COOKED_MASK_CC_PRIVATE,
