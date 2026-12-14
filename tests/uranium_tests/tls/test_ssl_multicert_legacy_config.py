@@ -19,6 +19,7 @@ An upgrade installs the stock, empty ssl_multicert.yaml next to the operator's
 old file, so starting anyway would serve TLS with no certificates.
 """
 
+import re
 from pathlib import Path
 
 from tools.uranium.services import ATSFactory
@@ -27,7 +28,7 @@ CONVERT_COMMAND = "traffic_ctl config convert ssl_multicert ssl_multicert.config
 LEGACY_LINE = "dest_ip=* ssl_cert_name=server.pem ssl_key_name=server.key\n"
 
 
-def test_legacy_file_in_config_dir(ats_factory: ATSFactory, tmp_path: Path) -> None:
+def test_ssl_multicert_legacy_file_in_config_dir(ats_factory: ATSFactory, tmp_path: Path) -> None:
     """A leftover ssl_multicert.config stops startup and names the convert command.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
@@ -38,7 +39,10 @@ def test_legacy_file_in_config_dir(ats_factory: ATSFactory, tmp_path: Path) -> N
 
     ats = ats_factory.create("ts", enable_tls=True, disable_log_checks=True)
     ats.copy_to_config(legacy)
-    ats.expect_start_failure("EMERGENCY: Found 1 legacy configuration file", return_code=33)
+    # The Emergency is all the console shows, so it must name the convert command.
+    ats.expect_start_failure(
+        r"EMERGENCY: Refusing to start .* found 1 legacy configuration file.*" + re.escape(CONVERT_COMMAND), return_code=33
+    )
     ats.start()
 
     diags = ats.diags_log.read_text(errors="replace")
@@ -47,14 +51,16 @@ def test_legacy_file_in_config_dir(ats_factory: ATSFactory, tmp_path: Path) -> N
     assert "Traffic Server is fully initialized" not in diags
 
 
-def test_record_names_legacy_file(ats_factory: ATSFactory) -> None:
+def test_ssl_multicert_record_names_legacy_file(ats_factory: ATSFactory) -> None:
     """A multicert filename record that names a .config file stops startup.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     """
     ats = ats_factory.create("ts", enable_tls=True, disable_log_checks=True)
     ats.records.update({"proxy.config.ssl.server.multicert.filename": "custom_multicert.config"})
-    ats.expect_start_failure("EMERGENCY: Found 1 legacy configuration file", return_code=33)
+    ats.expect_start_failure(
+        r"EMERGENCY: Refusing to start .* found 1 legacy configuration file.*custom_multicert\.config", return_code=33
+    )
     ats.start()
 
     diags = ats.diags_log.read_text(errors="replace")
