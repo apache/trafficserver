@@ -54,6 +54,13 @@ static_assert(std::is_same_v<decltype(dir_bucket_row(std::declval<Dir *>(), 0)),
 static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_segment(0)), Dir *>);
 static_assert(std::is_same_v<decltype(std::declval<Directory &>().get_entry(0)), Dir *>);
 
+// insert(), overwrite() and remove() only read the entries they are handed.
+static_assert(std::is_same_v<decltype(std::declval<Directory &>().insert(nullptr, nullptr, std::declval<const Dir *>())), int>);
+static_assert(std::is_same_v<decltype(std::declval<Directory &>().overwrite(nullptr, nullptr, std::declval<const Dir *>(),
+                                                                            std::declval<const Dir *>())),
+                             int>);
+static_assert(std::is_same_v<decltype(std::declval<Directory &>().remove(nullptr, nullptr, std::declval<const Dir *>())), int>);
+
 DbgCtl dbg_ctl_cache_dir_test{"cache_dir_test"};
 
 unsigned int regress_rand_seed = 0;

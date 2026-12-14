@@ -316,9 +316,9 @@ public:
   int max_bucket_depth() const;
 
   int  probe(const CacheKey *, const StripeSM *, Dir *, const Dir **) const;
-  int  insert(const CacheKey *key, StripeSM *stripe, Dir *to_part);
-  int  overwrite(const CacheKey *key, StripeSM *stripe, Dir *to_part, Dir *overwrite, bool must_overwrite = true);
-  int  remove(const CacheKey *key, StripeSM *stripe, Dir *del);
+  int  insert(const CacheKey *key, StripeSM *stripe, const Dir *to_part);
+  int  overwrite(const CacheKey *key, StripeSM *stripe, const Dir *to_part, const Dir *overwrite, bool must_overwrite = true);
+  int  remove(const CacheKey *key, StripeSM *stripe, const Dir *del);
   void free_entry(Dir *e, int s);
   int  check() const;
   /// check() for one segment, so a caller already walking segments need not stream the whole directory a second time.

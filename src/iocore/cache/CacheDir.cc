@@ -546,7 +546,7 @@ Lagain:
 }
 
 int
-Directory::insert(const CacheKey *key, StripeSM *stripe, Dir *to_part)
+Directory::insert(const CacheKey *key, StripeSM *stripe, const Dir *to_part)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
   int s  = key->slice32(0) % this->segments, l;
@@ -624,7 +624,7 @@ Lfill:
 }
 
 int
-Directory::overwrite(const CacheKey *key, StripeSM *stripe, Dir *dir, Dir *overwrite, bool must_overwrite)
+Directory::overwrite(const CacheKey *key, StripeSM *stripe, const Dir *dir, const Dir *overwrite, bool must_overwrite)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
   int          s   = key->slice32(0) % this->segments, l;
@@ -710,7 +710,7 @@ Lfill:
 }
 
 int
-Directory::remove(const CacheKey *key, StripeSM *stripe, Dir *del)
+Directory::remove(const CacheKey *key, StripeSM *stripe, const Dir *del)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
   int  s   = key->slice32(0) % this->segments;
