@@ -48,7 +48,12 @@ target_link_libraries(
     ts::overridable_txn_vars
 )
 add_catch2_test(NAME uri_signing_test COMMAND uri_signing_test)
+# cjose leaks the header it parses when cjose_jws_import rejects a token. The
+# default fast unwinder cuts those stacks off inside jansson, before the
+# libcjose frame the suppression matches, so unwind them in full.
 set_tests_properties(
   uri_signing_test
-  PROPERTIES ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/uri_signing_test_leak_suppression.txt"
+  PROPERTIES
+    ENVIRONMENT
+    "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/uri_signing_test_leak_suppression.txt:fast_unwind_on_malloc=0"
 )
