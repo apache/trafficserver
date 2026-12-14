@@ -13,39 +13,91 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""Traffic Server reads global plugins only from plugin.yaml.
+"""Startup handling of the deprecated plugin.config.
 
-An upgrade installs the stock plugin.yaml next to the operator's
-plugin.config, so starting anyway would silently run without the
-operator's plugins.
+A plugin.config is still read, with a deprecation warning, when it is the
+only global plugin file. When it sits next to a plugin.yaml, as after an
+upgrade that installs the stock plugin.yaml, Traffic Server refuses to start
+rather than guess which file lists the operator's plugins.
 """
 
 import re
 from pathlib import Path
 
-from tools.uranium.services import ATSFactory
+from tools.uranium.services import ATS, ATSFactory, Curl
 
 CONVERT_COMMAND = "traffic_ctl config convert plugin_config plugin.config plugin.yaml"
+DEPRECATION = "plugin.config is in a deprecated format"
+XDEBUG_LINE = "xdebug.so --enable=x-cache"
 
 
-def test_legacy_plugin_config_stops_startup(ats_factory: ATSFactory, tmp_path: Path) -> None:
-    """A leftover plugin.config stops startup and names the convert command.
+def assert_xdebug_loaded(ats: ATS, curl: Curl, path: str) -> None:
+    """Require the global xdebug plugin to add its X-Cache header to a response.
+
+    :param ats: Running ATS process to query.
+    :param curl: Curl command helper.
+    :param path: Unique request path, so the response is a cache miss.
+    """
+
+    url = f"http://127.0.0.1:{ats.http_port}/cache/10/{path}"
+    result = curl.run_for(ats, f"--verbose --output /dev/null --header 'X-Debug: x-cache' '{url}'")
+    assert result.returncode == 0, result.output
+    assert "< X-Cache: miss" in result.output, result.output
+
+
+def test_plugin_config_and_yaml_conflict(ats_factory: ATSFactory, tmp_path: Path) -> None:
+    """plugin.config next to plugin.yaml stops startup and names the convert command.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param tmp_path: Directory holding the legacy file staged into the config directory.
     """
+
     legacy = tmp_path / "plugin.config"
-    legacy.write_text("xdebug.so --enable=x-cache\n")
+    legacy.write_text(f"{XDEBUG_LINE}\n")
 
     ats = ats_factory.create("ts", disable_log_checks=True)
     ats.copy_to_config(legacy)
     # The Emergency is all the console shows, so it must name the convert command.
     ats.expect_start_failure(
-        r"EMERGENCY: Refusing to start .* found 1 legacy configuration file.*" + re.escape(CONVERT_COMMAND), return_code=33
+        r"EMERGENCY: Refusing to start: found 1 configuration file.*plugin\.yaml both exist.*" + re.escape(CONVERT_COMMAND),
+        return_code=33,
     )
     ats.start()
 
     diags = ats.diags_log.read_text(errors="replace")
-    assert "plugin.config is no longer read" in diags
-    assert CONVERT_COMMAND in diags
     assert "Traffic Server is fully initialized" not in diags
+
+
+def test_plugin_config_read_alone(ats_factory: ATSFactory, curl: Curl) -> None:
+    """A lone plugin.config loads its plugins and logs a deprecation warning with the convert command.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param curl: Curl command helper.
+    """
+
+    ats = ats_factory.create("ts")
+    ats.use_legacy_plugin_config()
+    ats.plugin_config.add_line(XDEBUG_LINE)
+    ats.remap_config.add_line("map / http://127.0.0.1/ @plugin=generator.so")
+    ats.start()
+
+    assert_xdebug_loaded(ats, curl, "plugin-config-alone")
+    diags = ats.diags_log.read_text(errors="replace")
+    assert DEPRECATION in diags
+    assert CONVERT_COMMAND in diags
+
+
+def test_plugin_yaml_read_alone(ats_factory: ATSFactory, curl: Curl) -> None:
+    """A lone plugin.yaml loads its plugins without a deprecation warning.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param curl: Curl command helper.
+    """
+
+    ats = ats_factory.create("ts")
+    ats.plugin_config.add_line(XDEBUG_LINE)
+    ats.remap_config.add_line("map / http://127.0.0.1/ @plugin=generator.so")
+    ats.start()
+
+    assert_xdebug_loaded(ats, curl, "plugin-yaml-alone")
+    assert "deprecated format" not in ats.diags_log.read_text(errors="replace")

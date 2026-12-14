@@ -37,7 +37,7 @@ import yaml
 
 from ..process import ManagedProcess, return_codes
 from ..utils import tcp_open
-from .ats_config import ATSConfigError, merge_flat_records, plugin_yaml_document, write_yaml
+from .ats_config import ATSConfigError, format_plugin_entry, merge_flat_records, plugin_yaml_document, write_yaml
 from .context import CommandResult, ProceduralContext
 
 
@@ -573,6 +573,15 @@ class ATS:
         copies = self._config.setdefault("copy_to_config_dir", [])
         copies.extend({"source": str(path), "destination": Path(path).name} for path in paths)
 
+    def use_legacy_plugin_config(self) -> None:
+        """Write :attr:`plugin_config` to a legacy plugin.config and write no plugin.yaml.
+
+        With only plugin.config present, ATS reads that deprecated format, which
+        tests of its parsing and of its deprecation warning need.
+        """
+
+        self._config["legacy_plugin_config"] = True
+
     def copy_to_ssl(self, *paths: str | Path) -> None:
         """Copy certificate material into ATS's SSL directory on start.
 
@@ -1090,7 +1099,11 @@ class ATS:
 
         config_dir = paths["config"]
         plugin_entries = [self.replace_placeholders(entry) for entry in config.get("plugin_config", [])]
-        write_yaml(config_dir / "plugin.yaml", plugin_yaml_document(plugin_entries))
+        if config.get("legacy_plugin_config"):
+            lines = [format_plugin_entry(entry) for entry in plugin_entries]
+            (config_dir / "plugin.config").write_text("\n".join(lines) + ("\n" if lines else ""))
+        else:
+            write_yaml(config_dir / "plugin.yaml", plugin_yaml_document(plugin_entries))
         for plugin_value in config.get("copy_custom_plugin", []):
             source = self._context.runtime.resolve_artifact(self._test_directory, str(plugin_value))
             if not source.is_file():
