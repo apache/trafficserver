@@ -354,6 +354,45 @@ TEST_CASE("MIOBuffer accessors on a writerless buffer", "[iocore]")
   free_MIOBuffer(miob);
 }
 
+TEST_CASE("MIOBufferAccessor::reader_for(IOBufferReader *) with a null reader", "[iocore]")
+{
+  MIOBuffer      *miob   = new_MIOBuffer(BUFFER_SIZE_INDEX_4K);
+  IOBufferReader *reader = miob->alloc_reader();
+
+  SECTION("clears an accessor that has a reader")
+  {
+    MIOBufferAccessor accessor;
+    accessor.reader_for(reader);
+    REQUIRE(accessor.reader() == reader);
+    REQUIRE(accessor.writer() == miob);
+
+    accessor.reader_for(static_cast<IOBufferReader *>(nullptr));
+    CHECK(accessor.reader() == nullptr);
+    CHECK(accessor.writer() == nullptr);
+  }
+
+  SECTION("leaves an empty accessor empty")
+  {
+    MIOBufferAccessor accessor;
+    accessor.reader_for(static_cast<IOBufferReader *>(nullptr));
+    CHECK(accessor.reader() == nullptr);
+    CHECK(accessor.writer() == nullptr);
+  }
+
+  SECTION("clears a VIO's reader")
+  {
+    VIO vio(VIO::WRITE);
+    vio.set_reader(reader);
+    REQUIRE(vio.get_reader() == reader);
+
+    vio.set_reader(nullptr);
+    CHECK(vio.get_reader() == nullptr);
+    CHECK(vio.get_writer() == nullptr);
+  }
+
+  free_MIOBuffer(miob);
+}
+
 TEST_CASE("IOBufferBlock::set clamps _end to block storage", "[iocore]")
 {
   // IOBufferBlock::set must not let _end land beyond _buf_end when the

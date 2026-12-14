@@ -29,6 +29,7 @@ add_library(
     Net.cc
     NetEvent.cc
     NetHandler.cc
+    NetRunQueue.cc
     NetVCOptions.cc
     NetAcceptEventIO.cc
     NetVConnection.cc
@@ -147,6 +148,7 @@ if(BUILD_TESTING)
     test_net
     libinknet_stub.cc
     NetVCTest.cc
+    unit_tests/test_BoringSSLUtils.cc
     unit_tests/test_ConnectionTracker.cc
     unit_tests/test_EventIOMigration.cc
     unit_tests/test_NetHandler.cc

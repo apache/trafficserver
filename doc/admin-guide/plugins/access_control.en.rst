@@ -238,7 +238,8 @@ Query-Param-Style Named Claim format
    * ``tid`` for `token id`_, `optional`
    * ``ver`` for `version`_, `optional`, defaults to ``ver=1`` if not specified.
    * ``scope`` for `scope`_, `optional`
-      * An absent or empty scope is unrestricted.
+      * An absent, empty, or root (``/``) scope is unrestricted and does not normalize or reject the
+        request path.
       * Otherwise, when ``--enforce-scope`` is enabled, it is a path-prefix restriction matched against normalized
         path segments, including the segment boundary.
       * Scope is matched against the origin-side (post-remap rewritten) request path rather than the
@@ -246,10 +247,10 @@ Query-Param-Style Named Claim format
         must be scoped to ``/internal/...``.
       * For example, ``/reports`` matches ``/reports/2026`` but not
         ``/reports2``.
-      * Request paths containing dot segments (such as ``.``, ``..``, or matrix parameters
-        like ``.;``, ``..;``, whether raw or percent-encoded), backslashes (``\``),
-        percent-encoded slashes (``%2F``), double-encoded percent signs (``%25``), or control
-        characters are rejected outright.
+      * For non-root scopes (when ``--enforce-scope`` is enabled), request paths containing dot segments
+        (such as ``.``, ``..``, or matrix parameters like ``.;``, ``..;``, whether raw or percent-encoded),
+        backslashes (``\``), percent-encoded slashes (``%2F``), double-encoded percent signs (``%25``),
+        or control characters are rejected outright.
       * When ``--reject-invalid-token-requests=true`` is configured, out-of-scope and rejected
         request paths return the configured ``--invalid-scope-status-code``; otherwise, the
         request is forwarded to the origin without extracting the subject header.

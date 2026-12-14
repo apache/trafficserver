@@ -40,10 +40,22 @@
     Dbg(dbg_ctl_http_cache, "[%" PRId64 "] [%s, %s]", master_sm->sm_id, #state_name, HttpDebugNames::get_event_name(event)); \
   }
 
+extern int cache_config_max_doc_size;
+
 namespace
 {
 DbgCtl dbg_ctl_http_cache{"http_cache"};
 } // end anonymous namespace
+
+// Background fill and max_doc_size conflict with read-while-writer; validate_rww applies the same rules to the global setting.
+int8_t
+HttpCacheSM::HttpConfigAccessorImpl::get_read_while_writer() const
+{
+  if (_params == nullptr || _params->background_fill_threshold > 0.0 || cache_config_max_doc_size > 0) {
+    return 0;
+  }
+  return _params->cache_enable_read_while_writer;
+}
 
 ////
 // HttpCacheAction
@@ -373,7 +385,7 @@ HttpCacheSM::open_read(const HttpCacheKey *key, URL *url, HTTPHdr *hdr, const Ov
   cache_key         = *key;
   lookup_url        = url;
   read_request_hdr  = hdr;
-  http_params       = params;
+  http_params       = HttpConfigAccessorImpl(params);
   read_pin_in_cache = pin_in_cache;
   ink_assert(pending_action == nullptr);
   SET_HANDLER(&HttpCacheSM::state_cache_open_read);

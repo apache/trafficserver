@@ -216,6 +216,13 @@ public:
   Action   *connect_re(Continuation *c);
   void      kill_no_connect();
 
+  /// The continuation that receives NET_EVENT_ACCEPT for this core.
+  Continuation *
+  acceptor() const
+  {
+    return connect_to;
+  }
+
   /// Set the active address.
   void set_active_addr(in_addr_t ip,  ///< IPv4 address in host order.
                        int       port ///< IP Port in host order.

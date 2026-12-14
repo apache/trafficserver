@@ -24,4 +24,25 @@ then
   ignore_unexpected_eof='-ignore_unexpected_eof'
 fi
 printf "This is a reply" | nc -l "$1"  > test.out &
+# Wait for nc to listen, or ATS's forward_route connection to it is refused. A
+# probe connection would use up nc's one accept, so look for the listening
+# socket. The tests resolve localhost to 127.0.0.1, so only IPv4 listeners
+# count: /proc/net/tcp on Linux, lsof on macOS. With neither, the client starts
+# at once. After 50 polls, about five seconds (nearer eight with lsof), it
+# starts anyway.
+nc_port=$1
+if [ -r /proc/net/tcp ]; then
+  port=$(printf ':%04X ' "$1")
+  nc_listening() { grep -q "^ *[0-9]*: [0-9A-F]*${port}[0-9A-F]*:0000 0A " /proc/net/tcp; }
+elif command -v lsof > /dev/null; then
+  nc_listening() { lsof -nP -i4TCP:"$nc_port" -sTCP:LISTEN > /dev/null 2>&1; }
+else
+  nc_listening() { true; }
+fi
+listening=''
+for _ in $(seq 50); do
+  nc_listening && listening=1 && break
+  sleep 0.1
+done
+[ -n "$listening" ] || echo "nc is not listening on port $1" >&2
 echo "This is a test" | openssl s_client -servername bar.com -connect "localhost:$2" -ign_eof ${ignore_unexpected_eof}

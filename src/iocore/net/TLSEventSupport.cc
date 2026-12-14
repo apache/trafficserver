@@ -479,6 +479,12 @@ TLSEventSupport::finished_cert_hooks() const
 }
 
 bool
+TLSEventSupport::is_handshake_rejected() const
+{
+  return this->_is_handshake_rejected();
+}
+
+bool
 TLSEventSupport::is_invoked_state() const
 {
   return sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CERT_INVOKE ||

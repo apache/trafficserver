@@ -312,7 +312,7 @@ QUICPacketHandlerIn::_recv_packet(int /* event ATS_UNUSED */, UDPPacket *udp_pac
     vc->submit_time = ink_get_hrtime();
     vc->thread      = eth;
     vc->mutex       = new_ProxyMutex();
-    vc->action_     = *this->action_;
+    vc->action_     = this->action_->continuation;
     vc->set_is_transparent(this->opt.f_inbound_transparent);
     vc->set_context(NET_VCONNECTION_IN);
     vc->options.ip_proto  = NetVCOptions::USE_UDP;

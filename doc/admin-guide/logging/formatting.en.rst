@@ -699,6 +699,10 @@ SSL / Encryption
 .. _cthbt:
 .. _cthb:
 .. _pqssl:
+.. _pqssr:
+.. _pqssv:
+.. _pqssc:
+.. _pqssg:
 .. _pscert:
 
 Fields which expose the use, or lack thereof, of specific SSL and encryption
@@ -768,6 +772,17 @@ pqssr  Proxy Request  0 if the connection from |TS| to the origin did a full TLS
                       the origin session cache (see
                       :ts:cv:`proxy.config.ssl.origin_session_cache.enabled`),
                       avoiding a full TLS handshake.
+pqssv  Proxy Request  SSL version used to communicate with the origin, such as
+                      ``TLSv1.3``. Set for both new and reused origin
+                      connections. ``-`` if the origin connection is not TLS.
+pqssc  Proxy Request  SSL Cipher used by |TS| to communicate with the origin.
+                      Set for both new and reused origin connections. ``-`` if
+                      the origin connection is not TLS.
+pqssg  Proxy Request  SSL Group used by |TS| to communicate with the origin,
+                      such as ``X25519MLKEM768``. Set for both new and reused
+                      origin connections. ``-`` if the origin connection is not
+                      TLS or no group was negotiated. The same TLS library
+                      requirements as cqssg_ apply.
 pscert Proxy Request  1 if origin requested certificate from |TS| during TLS
                       handshake but no client certificate was defined. 2 if origin
                       requested certificate from |TS| during TLS handshake and a

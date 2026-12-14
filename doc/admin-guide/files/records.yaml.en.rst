@@ -2485,10 +2485,21 @@ Origin Server Connect Attempts
    Limits the number of socket connections across all origin servers to the
    value specified. To disable, set to zero (``0``).
 
-   This value is used in determining when and if to prune active origin
+   This value is used in determining when and if to prune idle origin
    sessions. Without this value set, connections to origins can consume all the
    way up to :ts:cv:`proxy.config.net.connections_throttle` connections, which
    in turn can starve incoming requests from available connections.
+
+   When a request needs a new origin connection and the limit is reached, |TS|
+   closes idle keep-alive connections in the session pools. This applies to
+   each pool type of :ts:cv:`proxy.config.http.server_session_sharing.pool`.
+   |TS| closes only the number of connections over the limit, and it closes
+   the connections that were idle for the longest time first. If no idle
+   connection is available, the request fails.
+
+   The limit counts HTTP/1 connections to origins. HTTP/2 connections to
+   origins do not count toward the limit, and |TS| does not close them to make
+   room.
 
 .. ts:cv:: CONFIG proxy.config.http.per_server.connection.max INT 0
    :reloadable:
@@ -3085,6 +3096,7 @@ Cache Control
 
 .. ts:cv:: CONFIG proxy.config.cache.enable_read_while_writer INT 1
    :reloadable:
+   :overridable:
 
    Specifies when to enable the ability to read a cached object while another
    connection is completing the write to cache for that same object. The goal
@@ -3103,11 +3115,18 @@ Cache Control
    The ``2`` option is useful to avoid delaying requests which can not easily
    be satisfied by the partially written response.
 
+   When overridden per transaction, :ts:cv:`proxy.config.http.background_fill_completed_threshold`
+   must be ``0.0`` for the transaction and :ts:cv:`proxy.config.cache.max_doc_size`
+   must be ``0``, otherwise read while writing stays disabled.
+   The transaction writing the object finishes the background fill once a
+   reader has attached to it, whatever its own threshold.
+
    Several other configuration values need to be set for this to be
    usable. See :ref:`admin-configuration-reducing-origin-requests`.
 
 .. ts:cv:: CONFIG proxy.config.cache.read_while_writer.max_retries INT 10
    :reloadable:
+   :overridable:
 
    Specifies how many retries trafficserver attempts to trigger read_while_writer on failing
    to obtain the write VC mutex or until the first fragment is downloaded for the
@@ -3116,6 +3135,7 @@ Cache Control
 
 .. ts:cv:: CONFIG proxy.config.cache.read_while_writer_retry.delay INT 50
    :reloadable:
+   :overridable:
 
    Specifies the delay in msec, trafficserver waits to reattempt read_while_writer
    on failing to obtain the write VC mutex or until the first fragment is downloaded
@@ -3157,6 +3177,47 @@ Cache Control
    :overridable:
 
    Enables (``1``) or disables (``0``) caching of HTTP POST requests.
+
+.. ts:cv:: CONFIG proxy.config.http.cache.query_method INT 0
+   :reloadable:
+   :overridable:
+
+   Enables (``1``) or disables (``0``) caching of HTTP QUERY requests.
+
+   The content of a QUERY request is part of the resource it identifies. Thus
+   the cache key includes a digest of the request content and of the
+   ``Content-Type`` and ``Content-Encoding`` request fields. |TS| holds the full
+   request content in memory before the cache lookup, as
+   :ts:cv:`proxy.config.http.request_buffer_enabled` does.
+
+   |TS| sends a QUERY request to the origin and does not use the cache when one
+   of these conditions is true:
+
+   - The request has no ``Content-Length``, for example because the content is
+     chunked.
+   - The content is empty.
+   - The request has no ``Content-Type``.
+   - The content is larger than :ts:cv:`proxy.config.http.post_copy_size`.
+   - :ts:cv:`proxy.config.http.post_copy_size` is ``0``.
+
+   When :ts:cv:`proxy.config.http.request_buffer_enabled` is ``1``, a request
+   with content larger than :ts:cv:`proxy.config.http.post_copy_size` fails.
+   This applies to each method that has content, not only to QUERY.
+
+   |TS| caches a QUERY response only when it has explicit freshness
+   information. This is ``max-age`` or ``s-maxage`` in ``Cache-Control``, an
+   ``Expires`` field, or a ``ttl-in-cache`` rule in :file:`cache.config`. |TS|
+   does not apply heuristic freshness to a QUERY response.
+
+   A ``PURGE`` request, or a request with an unsafe method such as ``POST``,
+   does not remove the cached QUERY responses for the same URL. To invalidate
+   them, change :ts:cv:`proxy.config.http.cache.generation` for the remap rule
+   of the URL. A change of the global value invalidates all the cached objects,
+   not only the QUERY responses.
+
+   When a cached QUERY response is stale, |TS| sends a conditional QUERY to the
+   origin with the validators of the cached response. A ``304`` response gives
+   the cached response a new lifetime.
 
 .. ts:cv:: CONFIG proxy.config.http.cache.generation INT -1
    :reloadable:
@@ -5991,7 +6052,7 @@ HTTP/2 Configuration
    were initialized, including for streams opened after the reload. Close and
    reopen a connection to use the new policy.
 
-.. ts:cv:: CONFIG proxy.config.http2.flow_control.policy_out INT 0
+.. ts:cv:: CONFIG proxy.config.http2.flow_control.policy_out INT 1
    :reloadable:
 
    Specifies the mechanism |TS| uses to maintain flow control via the HTTP/2

@@ -175,6 +175,31 @@ SSL/TLS
    The total number of outbound SSL/TLS handshakes successfully performed since
    statistics collection began.
 
+.. ts:stat:: global proxy.process.ssl.origin_server_total_sslv3 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated SSLv3.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_tlsv1 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated TLSv1.0.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_tlsv11 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated TLSv1.1.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_tlsv12 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated TLSv1.2.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_tlsv13 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated TLSv1.3.
+
 .. ts:stat:: global proxy.process.ssl.total_ticket_keys_renewed integer
    :type: counter
 

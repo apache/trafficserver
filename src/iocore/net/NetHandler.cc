@@ -42,14 +42,13 @@ DbgCtl dbg_ctl_v_net_queue{"v_net_queue"};
 
 } // end anonymous namespace
 
-std::atomic<int32_t>  NetHandler::additional_accepts{0};
-std::atomic<uint32_t> NetHandler::per_client_max_connections_in{0};
-
 // NetHandler method definitions
 
-NetHandler::NetHandler() : Continuation(nullptr)
+NetHandler::NetHandler(EThread *thread) : Continuation(new_ProxyMutex()), thread(thread), config(global_config)
 {
   SET_HANDLER(&NetHandler::mainNetEvent);
+  timer_wheel.init(ink_get_hrtime());
+  configure_per_thread_values();
 }
 
 int
@@ -71,7 +70,7 @@ NetHandler::startIO(NetEvent *ne)
   }
 
   if (ne->read.triggered == 1) {
-    read_ready_list.enqueue(ne);
+    run_queue.read_ready_list.enqueue(ne);
   }
   ne->nh = this;
   return res;
@@ -84,16 +83,7 @@ NetHandler::stopIO(NetEvent *ne)
 
   ne->ep.stop();
 
-  read_ready_list.remove(ne);
-  write_ready_list.remove(ne);
-  if (ne->read.in_enabled_list) {
-    read_enable_list.remove(ne);
-    ne->read.in_enabled_list = 0;
-  }
-  if (ne->write.in_enabled_list) {
-    write_enable_list.remove(ne);
-    ne->write.in_enabled_list = 0;
-  }
+  run_queue.remove(ne);
   if (ne->handoff.load() & NetEvent::HANDOFF_QUEUED) {
     handoff_list.remove(ne);
     ne->handoff.store(0);
@@ -219,11 +209,7 @@ NetHandler::close_from_foreign_thread(NetEvent *ne, int closed_value)
   if (!(prev & NetEvent::HANDOFF_QUEUED)) {
     handoff_list.push(ne);
   }
-  if (likely(thread)) {
-    thread->tail_cb->signalActivity();
-  } else if (trigger_event) {
-    trigger_event->ethread->tail_cb->signalActivity();
-  }
+  thread->tail_cb->signalActivity();
 }
 
 int
@@ -244,12 +230,6 @@ NetHandler::update_nethandler_config(const char *str, RecDataT, RecData data, vo
   } else if (name == "proxy.config.net.inactivity_cop_budget"sv) {
     updated_index = Config::Index::INACTIVITY_COP_BUDGET;
     Dbg(dbg_ctl_net_queue, "proxy.config.net.inactivity_cop_budget updated to %" PRId64, data.rec_int);
-  } else if (name == "proxy.config.net.additional_accepts"sv) {
-    NetHandler::additional_accepts.store(data.rec_int, std::memory_order_relaxed);
-    Dbg(dbg_ctl_net_queue, "proxy.config.net.additional_accepts updated to %" PRId64, data.rec_int);
-  } else if (name == "proxy.config.net.per_client.max_connections_in"sv) {
-    NetHandler::per_client_max_connections_in.store(data.rec_int, std::memory_order_relaxed);
-    Dbg(dbg_ctl_net_queue, "proxy.config.net.per_client.max_connections_in updated to %" PRId64, data.rec_int);
   }
 
   if (updated_index) {
@@ -284,31 +264,14 @@ NetHandler::init_for_process()
   global_config.default_inactivity_timeout = RecGetRecordInt("proxy.config.net.default_inactivity_timeout").value_or(0);
   global_config.inactivity_cop_budget      = RecGetRecordInt("proxy.config.net.inactivity_cop_budget").value_or(4096);
 
-  // Atomic configurations.
-  {
-    int32_t val = 0;
-    val         = RecGetRecordInt("proxy.config.net.additional_accepts").value_or(0);
-    additional_accepts.store(val, std::memory_order_relaxed);
-  }
-  {
-    uint32_t val = 0;
-    val          = RecGetRecordInt("proxy.config.net.per_client.max_connections_in").value_or(0);
-    per_client_max_connections_in.store(val, std::memory_order_relaxed);
-  }
-
   RecRegisterConfigUpdateCb("proxy.config.net.max_connections_in", update_nethandler_config, nullptr);
   RecRegisterConfigUpdateCb("proxy.config.net.max_requests_in", update_nethandler_config, nullptr);
   RecRegisterConfigUpdateCb("proxy.config.net.default_inactivity_timeout", update_nethandler_config, nullptr);
   RecRegisterConfigUpdateCb("proxy.config.net.inactivity_cop_budget", update_nethandler_config, nullptr);
-  RecRegisterConfigUpdateCb("proxy.config.net.additional_accepts", update_nethandler_config, nullptr);
-  RecRegisterConfigUpdateCb("proxy.config.net.per_client.max_connections_in", update_nethandler_config, nullptr);
 
   Dbg(dbg_ctl_net_queue, "proxy.config.net.max_connections_in updated to %d", global_config.max_connections_in);
   Dbg(dbg_ctl_net_queue, "proxy.config.net.max_requests_in updated to %d", global_config.max_requests_in);
   Dbg(dbg_ctl_net_queue, "proxy.config.net.default_inactivity_timeout updated to %d", global_config.default_inactivity_timeout);
-  Dbg(dbg_ctl_net_queue, "proxy.config.net.additional_accepts updated to %d", additional_accepts.load(std::memory_order_relaxed));
-  Dbg(dbg_ctl_net_queue, "proxy.config.net.per_client.max_connections_in updated to %d",
-      per_client_max_connections_in.load(std::memory_order_relaxed));
 }
 
 //
@@ -344,35 +307,8 @@ NetHandler::free_netevent(NetEvent *ne)
 void
 NetHandler::process_enabled_list()
 {
-  NetEvent *ne = nullptr;
-
   process_handoffs();
-
-  SListM(NetEvent, NetState, read, enable_link) rq(read_enable_list.popall());
-  while ((ne = rq.pop())) {
-    // A closed NetEvent is only passing through to be freed, and a migrated one
-    // has already had ep.stop() clear its event loop.
-    if (!ne->closed) {
-      ne->ep.modify(EVENTIO_READ);
-      ne->ep.refresh(EVENTIO_READ);
-    }
-    ne->read.in_enabled_list = 0;
-    if ((ne->read.enabled && ne->read.triggered) || ne->closed) {
-      read_ready_list.in_or_enqueue(ne);
-    }
-  }
-
-  SListM(NetEvent, NetState, write, enable_link) wq(write_enable_list.popall());
-  while ((ne = wq.pop())) {
-    if (!ne->closed) {
-      ne->ep.modify(EVENTIO_WRITE);
-      ne->ep.refresh(EVENTIO_WRITE);
-    }
-    ne->write.in_enabled_list = 0;
-    if ((ne->write.enabled && ne->write.triggered) || ne->closed) {
-      write_ready_list.in_or_enqueue(ne);
-    }
-  }
+  run_queue.drain_enable_lists();
 }
 
 //
@@ -383,9 +319,8 @@ NetHandler::process_ready_list()
 {
   NetEvent *ne = nullptr;
 
-#if defined(USE_EDGE_TRIGGER)
   // NetEvent *
-  while ((ne = read_ready_list.dequeue())) {
+  while ((ne = run_queue.read_ready_list.dequeue())) {
     // Initialize the thread-local continuation flags
     set_cont_flags(ne->get_control_flags());
     if (ne->closed) {
@@ -393,39 +328,19 @@ NetHandler::process_ready_list()
     } else if (ne->read.enabled && ne->read.triggered) {
       ne->net_read_io(this);
     } else if (!ne->read.enabled) {
-      read_ready_list.remove(ne);
+      run_queue.read_ready_list.remove(ne);
     }
   }
-  while ((ne = write_ready_list.dequeue())) {
+  while ((ne = run_queue.write_ready_list.dequeue())) {
     set_cont_flags(ne->get_control_flags());
     if (ne->closed) {
       free_netevent(ne);
     } else if (ne->write.enabled && ne->write.triggered) {
       ne->net_write_io(this);
     } else if (!ne->write.enabled) {
-      write_ready_list.remove(ne);
+      run_queue.write_ready_list.remove(ne);
     }
   }
-#else  /* !USE_EDGE_TRIGGER */
-  while ((ne = read_ready_list.dequeue())) {
-    set_cont_flags(ne->get_control_flags());
-    if (ne->closed)
-      free_netevent(ne);
-    else if (ne->read.enabled && ne->read.triggered)
-      ne->net_read_io(this, this->thread);
-    else if (!ne->read.enabled)
-      ne->ep.modify(-EVENTIO_READ);
-  }
-  while ((ne = write_ready_list.dequeue())) {
-    set_cont_flags(ne->get_control_flags());
-    if (ne->closed)
-      free_netevent(ne);
-    else if (ne->write.enabled && ne->write.triggered)
-      write_to_net(this, ne, this->thread);
-    else if (!ne->write.enabled)
-      ne->ep.modify(-EVENTIO_WRITE);
-  }
-#endif /* !USE_EDGE_TRIGGER */
 }
 
 //
@@ -446,7 +361,7 @@ NetHandler::mainNetEvent(int event, Event *e)
     }
     return EVENT_CONT;
   } else {
-    ink_assert(trigger_event == e && (event == EVENT_INTERVAL || event == EVENT_POLL));
+    ink_assert(event == EVENT_INTERVAL || event == EVENT_POLL);
     return this->waitForActivity(-1);
   }
 }
@@ -746,18 +661,4 @@ NetHandler::remove_from_active_queue(NetEvent *ne)
     active_queue.remove(ne);
     --active_queue_size;
   }
-}
-
-int
-NetHandler::get_additional_accepts()
-{
-  int config_value = additional_accepts.load(std::memory_order_relaxed) + 1;
-  return (config_value > 0 ? config_value : INT32_MAX - 1);
-}
-
-int
-NetHandler::get_per_client_max_connections_in()
-{
-  int config_value = per_client_max_connections_in.load(std::memory_order_relaxed);
-  return std::max(config_value, 0);
 }

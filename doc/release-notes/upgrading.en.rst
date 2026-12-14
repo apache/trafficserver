@@ -38,6 +38,26 @@ caches by hostname, which includes browsers and curl, are unaffected. Sessions
 issued by a previous release may not resume after the upgrade and complete a
 full handshake instead. See :ref:`admin-mtls` for details.
 
+Configuration Files Moved to YAML
+---------------------------------
+
+The configuration files below have been replaced by YAML files, and |TS| no
+longer reads the old ones. Because an upgrade installs the stock YAML file next
+to the old file, |TS| refuses to start while an old file is still in the
+configuration directory, logging the :program:`traffic_ctl` command that
+converts it. Run that command from the configuration directory, check the
+result, and remove the old file.
+
+``ssl_multicert.config`` has been replaced by :file:`ssl_multicert.yaml`, which
+has a top-level ``ssl_multicert`` key holding a sequence of certificate entries.
+:ts:cv:`proxy.config.ssl.server.multicert.filename` now defaults to
+``ssl_multicert.yaml``, and |TS| refuses to start if it names a ``.config``
+file. Convert an existing file with:
+
+.. code-block:: bash
+
+    traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml
+
 API Changes
 -----------
 
@@ -109,9 +129,10 @@ resolve strategies once during ``TSRemapNewInstance`` with the new
 traffic_ctl Changes
 -------------------
 
-:program:`traffic_ctl` grades a server error by the severity of its annotations, see
-:option:`traffic_ctl --error-level`. An annotation without a severity counts as an error, so with
-the default level, ``error``, the exit status only changes in these cases:
+:program:`traffic_ctl` grades a server error by the severity of its annotations, and the outcome of
+a configuration reload by its state and log entries, see :option:`traffic_ctl --error-level`. An
+annotation without a severity counts as an error, and so does a reload that ended ``fail`` or
+``timeout``, so with the default level, ``error``, the exit status only changes in these cases:
 
 * ``traffic_ctl server drain`` on a server that is already draining, and ``traffic_ctl server drain
   --undo`` on one that is not, report a warning and exit ``0``. They used to exit ``2``. Pass
@@ -121,6 +142,10 @@ the default level, ``error``, the exit status only changes in these cases:
 * ``traffic_ctl server debug enable --append`` sets nothing when the request that reads the current
   tags fails, and exits ``2``, or ``75`` when the error is below the level. It used to set the new
   tags on their own, replacing the current ones.
+* ``traffic_ctl config status`` exits ``2`` when the newest reload it shows ended ``fail`` or
+  ``timeout``. It used to exit ``0`` for every reload it showed. It and ``traffic_ctl config reload
+  --monitor`` also exit ``2`` for a reload that reports ``success`` while one of its sub-tasks
+  ended ``fail`` or ``timeout``, which |TS| itself does not report.
 
 Annotations that carry a severity are printed with it, for example ``- [3000] Warn: Server already
 draining.``, and a JSONRPC error ``data`` entry carries a ``severity`` field when its handler sets
@@ -289,6 +314,16 @@ Connection Reuse and TLS
 * The outbound ``server_name`` SNI policy is validated before use, and the bytes
   it names are owned across a configuration reload rather than referenced into a
   freed configuration.
+
+* :ts:cv:`proxy.config.http.server_max_connections` now closes idle origin
+  connections in the per thread pools, which is the default pool type
+  (:ts:cv:`proxy.config.http.server_session_sharing.pool` set to ``thread``).
+  In earlier versions the limit closed idle connections only in the global
+  pool, so with the per thread pools each request that needed a new origin
+  connection failed while the limit was reached. Now |TS| closes the idle
+  connections over the limit, the longest idle first, and the request can open
+  its connection. An installation that sets this limit can see fewer failed
+  requests and more new origin connections when the limit is reached.
 
 Origin Selection
 ~~~~~~~~~~~~~~~~
@@ -686,18 +721,6 @@ The following :file:`records.yaml` changes have been made:
   :ts:cv:`proxy.config.ssl.client.cert.filename` per remap rule or from a plugin will see
   outbound sessions pool per certificate, and so more outbound handshakes.  Set ``ip,host``
   explicitly to select what ``both`` selected before.
-
-The ``ssl_multicert.config`` file has been replaced with
-:file:`ssl_multicert.yaml`. The new file uses YAML format with a top-level
-``ssl_multicert`` key containing a sequence of certificate entries. Use
-``traffic_ctl config convert ssl_multicert`` to convert existing
-configuration files:
-
-.. code-block:: bash
-
-    traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml
-
-See :file:`ssl_multicert.yaml` for the new format documentation.
 
 The following changes have been made to the :file:`sni.yaml` file:
 

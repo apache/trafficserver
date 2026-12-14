@@ -154,6 +154,39 @@ action: tunnel (optional)
   If set to ``tunnel``, Traffic Server will not participate in the
   TLS handshake and will blind tunnel the connection instead.
 
+TLS certificate algorithm support
+==================================
+
+An ML-DSA X.509 certificate and private key use the same ``ssl_cert_name``
+and ``ssl_key_name`` fields as other certificates. No ML-DSA-specific key is
+required in :file:`ssl_multicert.yaml` or :file:`sni.yaml`. ML-DSA
+authentication is available only when the TLS library supports the ML-DSA
+TLS 1.3 signature schemes. Upstream OpenSSL provides this support starting
+with version 3.5.0; the minimum OpenSSL version accepted by Traffic Server is
+lower, so an accepted TLS library version does not by itself guarantee ML-DSA
+support. For other TLS libraries, verify support for their specific build.
+
+An ML-DSA certificate can be configured alongside a classic certificate for
+the same host. As with other certificate algorithms, the files must have
+matching subject names and subject alternative names, and the key files must
+be listed in the same order as the certificate files:
+
+.. code-block:: yaml
+
+    ssl_multicert:
+      - dest_ip: "*"
+        ssl_cert_name: mldsa.pem,rsa.pem
+        ssl_key_name: mldsa.key,rsa.key
+
+The TLS library must support the selected certificate's signature scheme,
+and the client must offer a compatible scheme during the handshake.
+
+Merkle Tree Certificates (MTC) are a separate certificate format. The current
+`MTC Internet-Draft <https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs/>`_
+describes additional certificate validation and TLS certificate-selection
+signaling. The fields documented here configure X.509 certificates and do not
+implement MTC proof validation or MTC-aware certificate selection.
+
 Certificate Selection
 =====================
 
@@ -291,8 +324,11 @@ key ``verify_client_rpk_ca``, alongside their X.509 counterparts.
 Migration from ssl_multicert.config
 ===================================
 
-The ``traffic_ctl`` command can be used to convert pre-11.x ``ssl_multicert.config``
-files to the new YAML format:
+|TS| no longer reads ``ssl_multicert.config``, and refuses to start while one is
+present in the configuration directory or while
+:ts:cv:`proxy.config.ssl.server.multicert.filename` names a ``.config`` file.
+Use ``traffic_ctl`` to convert a pre-11.x ``ssl_multicert.config`` file to the
+new YAML format, then remove the old file:
 
 .. code-block:: bash
 

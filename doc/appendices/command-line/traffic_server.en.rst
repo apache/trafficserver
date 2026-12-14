@@ -119,6 +119,13 @@ also the minimum. This may need to be increased if running plugins that create m
 
 .. option:: -n COUNT, --net_threads COUNT
 
+The number of net threads to start from, in place of the number of processors. The
+``PROXY_NET_THREADS`` environment variable sets it too; when both are set, the value on the
+command line takes precedence. With
+:ts:cv:`proxy.config.exec_thread.autoconfig.enabled` on (the default), the count is multiplied by
+:ts:cv:`proxy.config.exec_thread.autoconfig.scale`. With it off, this option is ignored and
+:ts:cv:`proxy.config.exec_thread.limit` sets the number of threads.
+
 .. option:: -k, --clear_hostdb
 
 .. option:: -K, --clear_cache

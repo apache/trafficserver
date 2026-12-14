@@ -69,6 +69,9 @@ using OctetStringPtr  = std::unique_ptr<ASN1_OCTET_STRING, decltype(&ASN1_OCTET_
 using GeneralNamePtr  = std::unique_ptr<GENERAL_NAME, decltype(&GENERAL_NAME_free)>;
 using GeneralNamesPtr = std::unique_ptr<GENERAL_NAMES, decltype(&GENERAL_NAMES_free)>;
 
+// 127.0.0.1, the address the test server listens on.
+constexpr std::string_view loopback_v4{"\x7f\x00\x00\x01", 4};
+
 // 127.0.0.2, an address the test server does not listen on.
 constexpr std::string_view other_loopback_v4{"\x7f\x00\x00\x02", 4};
 
@@ -199,6 +202,24 @@ TEST_CASE("Name verification without SNI completes the handshake for a common na
   TLSTestServer server{"127.0.0.1", no_ip_san};
 
   REQUIRE(connect_with_name_check(server.get_addr(), YamlSNIConfig::Policy::ENFORCED) == ConnectResult::handshake_completed);
+}
+
+TEST_CASE("Name verification without SNI completes the handshake for an IP SAN matching the destination address")
+{
+  TLSTestServer server{"unrelated.example", loopback_v4};
+
+  REQUIRE(connect_with_name_check(server.get_addr(), YamlSNIConfig::Policy::ENFORCED) == ConnectResult::handshake_completed);
+}
+
+TEST_CASE("Name verification without SNI completes the handshake for an IPv4 IP SAN matching an IPv4-mapped IPv6 destination")
+{
+  if (!can_connect_ipv4_mapped()) {
+    SKIP("IPv4-mapped IPv6 connections are unavailable");
+  }
+  TLSTestServer    server{"unrelated.example", loopback_v4};
+  swoc::IPEndpoint destination = make_ipv4_mapped(server.get_addr());
+
+  REQUIRE(connect_with_name_check(&destination.sa, YamlSNIConfig::Policy::ENFORCED) == ConnectResult::handshake_completed);
 }
 
 TEST_CASE("Name verification without SNI rejects an IP SAN for a different address")

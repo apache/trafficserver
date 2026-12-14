@@ -147,8 +147,14 @@ public:
   bool get_is_internal() const;
   bool get_server_connection_is_ssl() const;
   bool get_server_ssl_reused() const;
-  int  get_server_connection_provided_cert() const;
-  int  get_client_provided_cert() const;
+
+  // ===== Origin TLS info =====
+  const char *get_server_sec_protocol() const;
+  const char *get_server_cipher_suite() const;
+  const char *get_server_security_group() const;
+
+  int get_server_connection_provided_cert() const;
+  int get_client_provided_cert() const;
 
   // ===== Server transaction count =====
   int64_t get_server_transact_count() const;

@@ -73,11 +73,8 @@ initialize_thread_for_net(EThread *thread)
 {
   NetHandler *nh = get_NetHandler(thread);
 
-  new (reinterpret_cast<ink_dummy_for_new *>(nh)) NetHandler();
+  new (reinterpret_cast<ink_dummy_for_new *>(nh)) NetHandler(thread);
   new (reinterpret_cast<ink_dummy_for_new *>(get_PollCont(thread))) PollCont(thread->mutex, nh);
-  nh->mutex  = new_ProxyMutex();
-  nh->thread = thread;
-  nh->timer_wheel.init(ink_get_hrtime());
 
   PollCont       *pc = get_PollCont(thread);
   PollDescriptor *pd = pc->pollDescriptor;
@@ -86,8 +83,6 @@ initialize_thread_for_net(EThread *thread)
   int            cop_freq      = 1;
 
   cop_freq = RecGetRecordInt("proxy.config.net.inactivity_check_frequency").value_or(0);
-  memcpy(&nh->config, &NetHandler::global_config, sizeof(NetHandler::global_config));
-  nh->configure_per_thread_values();
   thread->schedule_every(inactivityCop, HRTIME_SECONDS(cop_freq));
 
   thread->set_tail_handler(nh);

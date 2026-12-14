@@ -2831,6 +2831,48 @@ LogAccess::marshal_proxy_req_ssl_reused(char *buf)
   return INK_MIN_ALIGN;
 }
 
+int
+LogAccess::marshal_proxy_req_security_protocol(char *buf)
+{
+  const char *sec_proto = m_data->get_server_sec_protocol();
+  const char *proto     = sec_proto ? sec_proto : DEFAULT_STR;
+  int         round_len = LogAccess::padded_strlen(proto);
+
+  if (buf) {
+    marshal_str(buf, proto, round_len);
+  }
+
+  return round_len;
+}
+
+int
+LogAccess::marshal_proxy_req_cipher_suite(char *buf)
+{
+  const char *cipher_suite = m_data->get_server_cipher_suite();
+  const char *cipher       = cipher_suite ? cipher_suite : DEFAULT_STR;
+  int         round_len    = LogAccess::padded_strlen(cipher);
+
+  if (buf) {
+    marshal_str(buf, cipher, round_len);
+  }
+
+  return round_len;
+}
+
+int
+LogAccess::marshal_proxy_req_security_group(char *buf)
+{
+  const char *sec_group = m_data->get_server_security_group();
+  const char *group     = sec_group ? sec_group : DEFAULT_STR;
+  int         round_len = LogAccess::padded_strlen(group);
+
+  if (buf) {
+    marshal_str(buf, group, round_len);
+  }
+
+  return round_len;
+}
+
 /*-------------------------------------------------------------------------
   -------------------------------------------------------------------------*/
 

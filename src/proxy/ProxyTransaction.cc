@@ -293,6 +293,12 @@ ProxyTransaction::set_expect_receive_trailer()
 {
 }
 
+int64_t
+ProxyTransaction::get_received_trailer_length() const
+{
+  return 0;
+}
+
 bool
 ProxyTransaction::allow_half_open() const
 {

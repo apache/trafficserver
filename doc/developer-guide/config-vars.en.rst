@@ -25,7 +25,7 @@
 
 .. |RecordsConfig.cc| replace:: ``RecordsConfig.cc``
 
-.. _RecordsConfig.cc: https://github.com/apache/trafficserver/blob/master/mgmt/RecordsConfig.cc
+.. _RecordsConfig.cc: https://github.com/apache/trafficserver/blob/master/src/records/RecordsConfig.cc
 
 .. |apidefs.h.in| replace:: ``apidefs.h.in``
 
@@ -45,7 +45,7 @@
 
 .. |ts_lua_http_config.cc| replace:: ``ts_lua_http_config.cc``
 
-.. _ts_lua_http_config.cc: https://github.com/apache/trafficserver/blob/master/plugins/experimental/ts_lua/ts_lua_http_config.cc
+.. _ts_lua_http_config.cc: https://github.com/apache/trafficserver/blob/master/plugins/lua/ts_lua_http_config.cc
 
 .. |TSHttpOverridableConfig.en.rst| replace:: ``TSHttpOverridableConfig.en.rst``
 
@@ -120,7 +120,7 @@ update:``RecUpdateT``
    ``RECU_DYNAMIC``
       This can be updated via command line tools.
 
-   ``RECD_RESTART_TS``
+   ``RECU_RESTART_TS``
       The :program:`traffic_server` process must be restarted for a new value to take effect.
 
 

@@ -56,34 +56,32 @@ using SSLMultiCertConfig = std::vector<SSLMultiCertEntry>;
 /**
  * Parser for ssl_multicert configuration files.
  *
- * Supports both YAML (.yaml) and legacy (.config) formats with automatic
- * format detection.
+ * traffic_server reads only ssl_multicert.yaml. The legacy ssl_multicert.config
+ * reader is kept so traffic_ctl can convert old files.
  */
 class SSLMultiCertParser
 {
 public:
   /**
-   * Parse an ssl_multicert configuration file.
+   * Parse an ssl_multicert.yaml file.
    *
-   * The format is auto-detected based on file extension and content.
+   * The file is parsed as YAML whatever its name, so a legacy file is reported
+   * as a parse error rather than silently accepted.
    *
    * @param[in] filename Path to the configuration file.
    * @return ConfigResult containing the parsed entries or errors.
    */
   ConfigResult<SSLMultiCertConfig> parse(std::string const &filename);
 
-private:
-  enum class Format { YAML, Legacy };
-
   /**
-   * Detect the configuration format from content and filename.
+   * Parse a legacy ssl_multicert.config file, for conversion to YAML.
    *
-   * @param[in] content The configuration content.
-   * @param[in] filename The filename (used for extension-based detection).
-   * @return The detected format.
+   * @param[in] filename Path to the legacy configuration file.
+   * @return ConfigResult containing the parsed entries or errors.
    */
-  Format detect_format(std::string_view content, std::string const &filename);
+  ConfigResult<SSLMultiCertConfig> parse_legacy_file(std::string const &filename);
 
+private:
   /**
    * Parse YAML-formatted configuration content.
    *

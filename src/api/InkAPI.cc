@@ -45,6 +45,7 @@
 #include "tscore/PluginUserArgs.h"
 #include "tscore/Layout.h"
 #include "tscore/Diags.h"
+#include "tscore/ScopedOpenSSL.h"
 #include "tsutil/Metrics.h"
 
 #include "api/InkAPIInternal.h"
@@ -4015,6 +4016,9 @@ TSContScheduleEveryOnPool(TSCont contp, TSHRTime every, TSThreadPool tp)
   /* ensure we are on a EThread */
   sdk_assert(sdk_sanity_check_null_ptr((void *)this_ethread()) == TS_SUCCESS);
 
+  /* a non-positive period would schedule a polling event or a one-shot event */
+  sdk_assert(every > 0);
+
   FORCE_PLUGIN_SCOPED_MUTEX(contp);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
@@ -4057,6 +4061,9 @@ TSContScheduleEveryOnThread(TSCont contp, TSHRTime every, TSEventThread ethread)
 
   sdk_assert(sdk_sanity_check_iocore_structure(contp) == TS_SUCCESS);
 
+  /* a non-positive period would schedule a polling event or a one-shot event */
+  sdk_assert(every > 0);
+
   FORCE_PLUGIN_SCOPED_MUTEX(contp);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
@@ -4085,6 +4092,7 @@ TSContScheduleEveryOnEntirePool(TSCont contp, TSHRTime every, TSThreadPool tp)
   /* ensure we are on a EThread */
   sdk_assert(sdk_sanity_check_null_ptr((void *)this_ethread()) == TS_SUCCESS);
 
+  /* negative periods are internal (poll events) and not a supported interface */
   sdk_assert(every != 0);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
@@ -6637,6 +6645,25 @@ TSTransformOutputVConnGet(TSVConn connp)
   return data;
 }
 
+// Only one intercept takes effect on a transaction. The continuation of an earlier intercept gets
+// TS_EVENT_NET_ACCEPT_FAILED, except when it is also the continuation of this intercept: then that event would
+// arrive while the continuation serves the response, so the earlier core stays. Only the core that this call
+// replaces is examined: a continuation that an earlier call replaced must not come back in a later call.
+static void
+set_plugin_tunnel(HttpSM *http_sm, TSCont contp, TSHttpTxn txnp, HttpPluginTunnel_t type)
+{
+  auto *acceptor = reinterpret_cast<INKContInternal *>(contp);
+
+  http_sm->plugin_tunnel_type = type;
+  if (http_sm->plugin_tunnel != nullptr) {
+    if (http_sm->plugin_tunnel->acceptor() == acceptor) {
+      return;
+    }
+    http_sm->plugin_tunnel->kill_no_connect();
+  }
+  http_sm->plugin_tunnel = PluginVCCore::alloc(acceptor, TSPluginVCIOBufferIndexGet(txnp), TSPluginVCIOBufferWaterMarkGet(txnp));
+}
+
 void
 TSHttpTxnServerIntercept(TSCont contp, TSHttpTxn txnp)
 {
@@ -6645,11 +6672,7 @@ TSHttpTxnServerIntercept(TSCont contp, TSHttpTxn txnp)
   sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
   sdk_assert(sdk_sanity_check_continuation(contp) == TS_SUCCESS);
 
-  TSIOBufferSizeIndex buffer_index      = TSPluginVCIOBufferIndexGet(txnp);
-  TSIOBufferWaterMark buffer_water_mark = TSPluginVCIOBufferWaterMarkGet(txnp);
-
-  http_sm->plugin_tunnel_type = HttpPluginTunnel_t::AS_SERVER;
-  http_sm->plugin_tunnel      = PluginVCCore::alloc(reinterpret_cast<INKContInternal *>(contp), buffer_index, buffer_water_mark);
+  set_plugin_tunnel(http_sm, contp, txnp, HttpPluginTunnel_t::AS_SERVER);
 }
 
 void
@@ -6660,11 +6683,7 @@ TSHttpTxnIntercept(TSCont contp, TSHttpTxn txnp)
   sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
   sdk_assert(sdk_sanity_check_continuation(contp) == TS_SUCCESS);
 
-  TSIOBufferSizeIndex buffer_index      = TSPluginVCIOBufferIndexGet(txnp);
-  TSIOBufferWaterMark buffer_water_mark = TSPluginVCIOBufferWaterMarkGet(txnp);
-
-  http_sm->plugin_tunnel_type = HttpPluginTunnel_t::AS_INTERCEPT;
-  http_sm->plugin_tunnel      = PluginVCCore::alloc(reinterpret_cast<INKContInternal *>(contp), buffer_index, buffer_water_mark);
+  set_plugin_tunnel(http_sm, contp, txnp, HttpPluginTunnel_t::AS_INTERCEPT);
 }
 
 TSIOBufferSizeIndex
@@ -8867,7 +8886,9 @@ TSSslServerContextCreate(TSSslX509 cert, const char *certname, const char *rsp_f
     ret = reinterpret_cast<TSSslContext>(SSLCreateServerContext(config, nullptr));
     if (ret && SSLConfigParams::ssl_ocsp_enabled && cert && certname) {
       if (SSL_CTX_set_tlsext_status_cb(reinterpret_cast<SSL_CTX *>(ret), ssl_callback_ocsp_stapling)) {
-        if (!ssl_stapling_init_cert(reinterpret_cast<SSL_CTX *>(ret), reinterpret_cast<X509 *>(cert), certname, rsp_file)) {
+        // The context holds no chain for the plugin's certificate, so its issuer can only come from the certificate store.
+        if (!ssl_stapling_init_cert(reinterpret_cast<SSL_CTX *>(ret), reinterpret_cast<X509 *>(cert), nullptr, certname,
+                                    rsp_file)) {
           Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", certname);
         }
       }

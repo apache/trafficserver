@@ -78,6 +78,7 @@ extern "C" int plock(int);
 #endif
 
 #include "Crash.h"
+#include "LegacyConfigFiles.h"
 #include "tscore/signals.h"
 #include "../iocore/net/P_Net.h"
 #if TS_USE_QUIC == 1
@@ -2199,6 +2200,8 @@ main(int /* argc ATS_UNUSED */, const char **argv)
 
   DebugCapabilities(dbg_ctl_privileges); // Can do this now, logging is up.
 
+  check_legacy_config_files();
+
 // Check if we should do mlockall()
 #if defined(MCL_FUTURE)
   int mlock_flags = 0;
@@ -2287,8 +2290,13 @@ main(int /* argc ATS_UNUSED */, const char **argv)
   SET_INTERVAL(RecProcess, "proxy.config.raw_stat_sync_interval_ms", raw_stat_sync_interval_ms);
   SET_INTERVAL(RecProcess, "proxy.config.remote_sync_interval_ms", remote_sync_interval_ms);
 
-  num_of_net_threads = ink_number_of_processors();
-  Dbg(dbg_ctl_threads, "number of processors: %d", num_of_net_threads);
+  // -n / --net_threads / PROXY_NET_THREADS gives the initial count; without it, it is the number of processors.
+  if (num_of_net_threads <= 0) {
+    num_of_net_threads = ink_number_of_processors();
+    Dbg(dbg_ctl_threads, "number of processors: %d", num_of_net_threads);
+  } else {
+    Dbg(dbg_ctl_threads, "number of net threads from the command line: %d", num_of_net_threads);
+  }
   num_of_net_threads = adjust_num_of_net_threads(num_of_net_threads);
 
   size_t stacksize;
@@ -2508,8 +2516,10 @@ main(int /* argc ATS_UNUSED */, const char **argv)
 
     udpNet.register_event_type();
     if (num_of_udp_threads) {
-      udpNet.start(num_of_udp_threads, stacksize);
+      // The last ET_UDP thread to start runs the callback, so it must be in
+      // place before the threads are spawned or main() waits for them forever.
       eventProcessor.thread_group[ET_UDP]._afterStartCallback = init_HttpProxyServer;
+      udpNet.start(num_of_udp_threads, stacksize);
     }
 
     // Initialize Response Body Factory

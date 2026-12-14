@@ -25,6 +25,19 @@ SSL Cipher
 The following statistics provide individual counters for the number of client
 requests which were satisfied using the given SSL cipher.
 
+Each ``proxy.process.ssl.cipher.origin_server.<cipher>`` counter counts
+successful outbound handshakes with origin servers that negotiated that cipher.
+When |TS| is built against OpenSSL, the origin counters are registered at
+startup from the ciphers that :ts:cv:`proxy.config.ssl.client.cipher_suite`
+and :ts:cv:`proxy.config.ssl.client.TLSv1_3.cipher_suites` allow, and an origin
+handshake whose cipher is not among them is counted under
+:ts:stat:`proxy.process.ssl.cipher.origin_server.OTHER`. When built against
+BoringSSL, both the inbound and the origin counters are registered for every
+cipher name the library knows.
+
+.. ts:stat:: global proxy.process.ssl.cipher.origin_server.OTHER integer
+   :type: counter
+
 .. ts:stat:: global proxy.process.ssl.cipher.user_agent.AES128-GCM-SHA256 integer
    :type: counter
 
