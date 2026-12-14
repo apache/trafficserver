@@ -207,8 +207,10 @@ QUICNetProcessor::connect_re(Continuation *cont, sockaddr const *remote_addr, Ne
     if (lock.is_locked()) {
       MUTEX_TRY_LOCK(lock2, get_NetHandler(t)->mutex, t);
       if (lock2.is_locked()) {
-        vc->connectUp(t, NO_FD);
-        return ACTION_RESULT_DONE;
+        if (vc->connectUp(t, NO_FD) < 0) {
+          return ACTION_RESULT_DONE;
+        }
+        return &vc->action_;
       }
     }
   }
@@ -220,7 +222,7 @@ QUICNetProcessor::connect_re(Continuation *cont, sockaddr const *remote_addr, Ne
     eventProcessor.schedule_imm(vc, opt.etype);
   }
 
-  return ACTION_RESULT_DONE;
+  return &vc->action_;
 }
 
 Action *

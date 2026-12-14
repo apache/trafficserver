@@ -279,8 +279,10 @@ QUICNetVConnection::_start_application()
       } else {
         this->endpoint()->handleEvent(NET_EVENT_ACCEPT, this);
       }
-    } else {
+    } else if (!this->action_.cancelled) {
       this->action_.continuation->handleEvent(NET_EVENT_OPEN, this);
+    } else {
+      this->close_quic_connection(nullptr);
     }
   }
 }

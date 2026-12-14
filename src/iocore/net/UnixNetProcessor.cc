@@ -246,13 +246,19 @@ UnixNetProcessor::connect_re(Continuation *cont, sockaddr const *target, NetVCOp
   if (lock.is_locked()) {
     MUTEX_TRY_LOCK(lock2, get_NetHandler(t)->mutex, t);
     if (lock2.is_locked()) {
-      int ret;
-      ret = vc->connectUp(t, NO_FD);
-      if ((using_socks) && (ret == CONNECT_SUCCESS)) {
-        return &socksEntry->action_;
-      } else {
-        return ACTION_RESULT_DONE;
+      bool socks_entry_freed = false;
+      if (using_socks) {
+        socksEntry->freed_ = &socks_entry_freed;
       }
+      vc->connectUp(t, NO_FD);
+      if (using_socks) {
+        if (socks_entry_freed) {
+          return ACTION_RESULT_DONE;
+        }
+        socksEntry->freed_ = nullptr;
+        return &socksEntry->action_;
+      }
+      return ACTION_RESULT_DONE;
     }
   }
 

@@ -178,6 +178,10 @@ SocksEntry::free()
   free_MIOBuffer(buf);
   action_ = nullptr;
   mutex   = nullptr;
+  if (freed_ != nullptr) {
+    *freed_ = true;
+    freed_  = nullptr;
+  }
   socksAllocator.free(this);
 }
 

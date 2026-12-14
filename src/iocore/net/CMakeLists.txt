@@ -150,6 +150,7 @@ if(BUILD_TESTING)
     NetVCTest.cc
     unit_tests/test_BoringSSLUtils.cc
     unit_tests/test_ConnectionTracker.cc
+    unit_tests/test_ConnectReAction.cc
     unit_tests/test_EventIOMigration.cc
     unit_tests/test_NetHandler.cc
     unit_tests/test_ProxyProtocol.cc
