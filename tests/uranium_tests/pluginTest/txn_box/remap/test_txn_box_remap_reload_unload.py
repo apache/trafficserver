@@ -54,7 +54,7 @@ txn_box:
 REQUEST_COUNT = 8
 # Long enough that matching the deep expression exhausts PCRE2's default JIT stack.
 DEEP_PATH = "/deep/" + "a" * 10000
-# Only glibc unmaps a library once it is closed; musl keeps every library mapped for the life of the process.
+# musl's dlclose never unmaps a library, so check that the old copy is unmapped only on glibc.
 UNMAPS_CLOSED_LIBRARIES = platform.libc_ver()[0] == "glibc"
 
 
