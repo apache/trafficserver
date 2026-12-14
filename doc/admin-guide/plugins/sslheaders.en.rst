@@ -28,7 +28,7 @@ Plugin Options
 --------------
 
 The following options may be specified when loading the plugin in
-:file:`plugin.config` or :file:`remap.config`:
+:file:`plugin.yaml` or :file:`remap.config`:
 
 --attach=WHICH  This option specifies which HTTP request the SSL headers are
                 attached to.
@@ -86,6 +86,13 @@ would be::
 In this example, we have set :ts:cv:`proxy.config.ssl.client.certification_level`
 to request SSL client certificates. We can then configure ``sslheaders``
 to populate the client certificate subject globally by adding it
-to :file:`plugin.config`::
+to :file:`plugin.yaml`:
 
-  sslheaders.so SSL-Client-ID=client.subject SSL-Client-NotBefore=client.notbefore SSL-Client-NotAfter-client.notafter
+.. code-block:: yaml
+
+   plugins:
+     - path: sslheaders.so
+       params:
+         - SSL-Client-ID=client.subject
+         - SSL-Client-NotBefore=client.notbefore
+         - SSL-Client-NotAfter-client.notafter

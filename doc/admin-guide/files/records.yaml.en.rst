@@ -6672,7 +6672,7 @@ Plug-in Configuration
 .. ts:cv:: CONFIG proxy.config.plugin.dynamic_reload_mode INT 1
 
    Enables (``1``) or disables (``0``) the dynamic reload feature for remap
-   plugins (`remap.config`). Global plugins (`plugin.config`) do not have dynamic reload feature yet.
+   plugins (`remap.config`). Global plugins (:file:`plugin.yaml`) do not have dynamic reload feature yet.
 
 .. ts:cv:: CONFIG proxy.config.plugin.compiler_path STRING ""
 

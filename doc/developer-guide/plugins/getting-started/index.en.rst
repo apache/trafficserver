@@ -170,9 +170,9 @@ You can find basic examples for many plugins in the SDK sample code:
 Plugin Loading
 --------------
 
-When Traffic Server is first started, it consults the ``plugin.config``
+When Traffic Server is first started, it consults the :file:`plugin.yaml`
 file to determine the names of all shared plugin libraries that need to
-be loaded. The ``plugin.config`` file also defines arguments that are to
+be loaded. The :file:`plugin.yaml` file also defines arguments that are to
 be passed to each plugin's initialization function, ``TSPluginInit``.
 The :file:`records.yaml` file defines the path to each plugin shared
 library, as described in :ref:`specify-the-plugins-location`.
@@ -182,35 +182,47 @@ library, as described in :ref:`specify-the-plugins-location`.
 Plugin Configuration
 --------------------
 
-The sample ``plugin.config`` file below contains a comment line, a blank
-line, and two plugin configurations:
+The sample :file:`plugin.yaml` file below contains a comment line and two
+plugin entries:
 
-::
+.. code-block:: yaml
 
-    # This is a comment line.
+   # This is a comment line.
+   plugins:
+     - path: my-plugin.so
+       params:
+         - junk.example.com
+         - trash.example.org
+         - garbage.example.edu
 
-    my-plugin.so junk.example.com trash.example.org garbage.example.edu
-    some-plugin.so arg1 arg2 $proxy.config.http.cache.on
+     - path: some-plugin.so
+       params:
+         - arg1
+         - arg2
+         - $proxy.config.http.cache.on
 
-Each plugin configuration in the ``plugin.config`` file resembles a UNIX
-or DOS shell command; each line in ``plugin.config`` cannot exceed 1023
-characters.
+Each entry in the ``plugins`` sequence names a plugin shared library with
+``path`` and lists the arguments to pass to it in ``params``.
 
-The first plugin configuration is for a plugin named ``my-plugin.so``.
-It contains three arguments that are to be passed to that plugin's
-initialization routine. The second configuration is for a plugin named
-``some-plugin.so``; it contains three arguments. The last argument,
-*``$proxy.config.http.cache.on``*, is actually a configuration variable.
-Traffic Server will look up the specified configuration variable and
-substitute its value.
+The first entry is for a plugin named ``my-plugin.so``. It contains three
+arguments that are to be passed to that plugin's initialization routine.
+The second entry is for a plugin named ``some-plugin.so``; it contains
+three arguments. The last argument, ``$proxy.config.http.cache.on``, is
+actually a configuration variable. Traffic Server will look up the
+specified configuration variable and substitute its value.
 
 Plugins with global variables should not appear more than once in
-``plugin.config``. For example, if you enter:
+:file:`plugin.yaml`. For example, if you enter:
 
-::
+.. code-block:: yaml
 
-    add_header.so header1
-    add_header.so header2
+   plugins:
+     - path: add_header.so
+       params:
+         - header1
+     - path: add_header.so
+       params:
+         - header2
 
 then the second global variable, ``header2``, will be used for both
 instances. A simple workaround is to give different names to different
@@ -223,20 +235,30 @@ instances of the same plugin. For example:
 
 These entries will produce the desired result below:
 
-::
+.. code-block:: yaml
 
-    add_header1.so header1
-    add_header2.so header2
+   plugins:
+     - path: add_header1.so
+       params:
+         - header1
+     - path: add_header2.so
+       params:
+         - header2
 
 Configuration File Rules
 ------------------------
 
--  Comment lines begin with **#** and continue to the end of the line.
-
--  Blank lines are ignored.
+-  :file:`plugin.yaml` is a YAML file, so comments begin with **#** and
+   continue to the end of the line.
 
 -  Plugins are loaded and initialized by Traffic Server in the order
-   they appear in the ``plugin.config`` file.
+   they appear in the ``plugins`` sequence, unless an entry sets
+   ``load_order``.
+
+-  An entry with ``enabled: false`` is not loaded.
+
+See :file:`plugin.yaml` for the full format, including the ``enabled``,
+``load_order`` and ``config`` fields.
 
 Plugin Initialization
 ---------------------
@@ -249,10 +271,10 @@ information and register hooks for event notification.
 The ``TSPluginInit`` function has two arguments:
 
 -  The ``argc`` argument represents the number of arguments defined in
-   the ``plugin.config`` file for that particular plugin
+   the ``params`` of that plugin's :file:`plugin.yaml` entry
 
 -  The ``argv`` argument is an array of pointers to the actual arguments
-   defined in the ``plugin.config`` file for that plugin
+   defined in the ``params`` of that plugin's :file:`plugin.yaml` entry
 
 See :func:`TSPluginInit` for details about ``TSPluginInit``.
 

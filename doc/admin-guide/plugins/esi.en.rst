@@ -69,14 +69,15 @@ are no special steps necessary for it to be built and installed.
 Enabling ESI
 ============
 
-1. First, enable the ESI plugin by adding an entry for it in :file:`plugin.config`. Here is an example of such an entry
+1. First, enable the ESI plugin by adding an entry for it in :file:`plugin.yaml`. Here is an example of such an entry
    without passing any optional arguments to ESI:
 
-::
+.. code-block:: yaml
 
-    esi.so
+   plugins:
+     - path: esi.so
 
-2. There are optional arguments that can be passed to the above ``esi.so`` entry:
+2. There are optional arguments that can be passed as ``params`` of the above ``esi.so`` entry:
 
 - ``--private-response`` will add private cache control and expires headers to the processed ESI document.
 - ``--packed-node-support`` will enable the support for using the packed node feature, which will improve the
@@ -134,9 +135,13 @@ Enabling ESI
 3. ``HTTP_COOKIE`` variable support is turned off by default. It can be turned on with ``-f <handler_config>`` or
    ``-handler <handler_config>``. For example:
 
-::
+.. code-block:: yaml
 
-    esi.so -f handler.conf
+   plugins:
+     - path: esi.so
+       params:
+         - -f
+         - handler.conf
 
 The ``handler.conf`` file then contains the list of allowed cookie names. For example, to allow the ``A`` and ``LOGIN``
 cookies, the file will look like the following:

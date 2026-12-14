@@ -334,17 +334,19 @@ Cache key elements separator
 How to run the plugin
 =====================
 
-The plugin can run as a global plugin (a single global instance configured using `plugin.config`) or as per-remap plugin (a separate instance configured per remap rule in `remap.config`).
+The plugin can run as a global plugin (a single global instance configured using :file:`plugin.yaml`) or as per-remap plugin (a separate instance configured per remap rule in `remap.config`).
 
 Global instance
 ^^^^^^^^^^^^^^^
 
 ::
 
-  $ cat plugin.config
-  cachekey.so \
-      --include-params=a,b,c \
-      --sort-params=true
+  $ cat plugin.yaml
+  plugins:
+    - path: cachekey.so
+      params:
+        - --include-params=a,b,c
+        - --sort-params=true
 
 
 Per-remap instance
@@ -501,8 +503,9 @@ The following is an example of how the above sample keys were generated (``Sampl
   ^Twitter.*
   ^Facebo.*
 
-  $ cat etc/trafficserver/plugin.config
-  xdebug.so
+  $ cat etc/trafficserver/plugin.yaml
+  plugins:
+    - path: xdebug.so
 
 HTTP request ::
 

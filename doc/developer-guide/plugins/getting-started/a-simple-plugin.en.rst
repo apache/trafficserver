@@ -31,7 +31,7 @@ simple Traffic Server plugin. You'll follow the steps below:
 
 2. Compile your plugin source code, creating a shared library.
 
-3. Add an entry to :file:`plugin.config`.
+3. Add an entry to :file:`plugin.yaml`.
 
 4. Add the path to your plugin shared library into :file:`records.yaml`.
 
@@ -41,16 +41,19 @@ Update the plugin configuration file
 ====================================
 
 Your next step is to tell Traffic Server about the plugin by adding the
-following line to :file:`plugin.config` file. Since our simple plugin
-does not require any arguments, the following :file:`plugin.config` will
-work::
+following entry to the :file:`plugin.yaml` file. Since our simple plugin
+does not require any arguments, the following :file:`plugin.yaml` will
+work:
 
-    # a simple plugin.config for hello_world
-    hello_world.so
+.. code-block:: yaml
+
+   # a simple plugin.yaml for hello_world
+   plugins:
+     - path: hello_world.so
 
 |TS| can accommodate multiple plugins. If several plugin
 functions are triggered by the same event, then Traffic Server invokes
-each plugin's function in the order each was defined in :file:`plugin.config`.
+each plugin's function in the order each was defined in :file:`plugin.yaml`.
 
 .. _specify-the-plugins-location:
 

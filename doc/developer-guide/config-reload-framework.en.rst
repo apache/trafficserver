@@ -929,7 +929,7 @@ What NOT to Register
 ====================
 
 Not every config file needs a **reload handler**. Startup-only configs that are never reloaded at
-runtime (e.g. ``storage.yaml``, ``plugin.config``) should be registered via
+runtime (e.g. ``storage.yaml``, ``plugin.yaml``) should be registered via
 ``register_static_file()`` — this gives them visibility in the registry and RPC endpoints, but
 does not wire any reload handler or trigger records. Do not use ``register_config()`` for files
 that have no runtime reload support.

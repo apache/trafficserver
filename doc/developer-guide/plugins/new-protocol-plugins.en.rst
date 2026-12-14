@@ -39,7 +39,7 @@ About the Sample Protocol
 
 The sample protocol enables a client to ask a server for a file. Clients
 send requests to a specific Traffic Server port (specified in
-:file:`plugin.config`); each request has the following structure::
+the plugin's ``params`` in :file:`plugin.yaml`); each request has the following structure::
 
    server_name file_name
 
@@ -55,7 +55,7 @@ support the sample protocol.
 In more specific terms, Traffic Server and the Protocol plugin must:
 
 -  Listen for and accept client connections (on the accept port
-   specified in :file:`plugin.config`)
+   specified in :file:`plugin.yaml`)
 
 -  Read incoming client requests
 
@@ -65,7 +65,7 @@ In more specific terms, Traffic Server and the Protocol plugin must:
    example does not do freshness checking)
 
 -  Open a connection to the origin server if the request is a cache miss
-   (on the server port specified in :file:`plugin.config`)
+   (on the server port specified in :file:`plugin.yaml`)
 
 -  Forward the request to the origin server
 
@@ -120,7 +120,7 @@ Overview <ProtocolPluginOverview>` diagram below.
 
 The first steps for writing the Protocol plugin are now clear: in
 ``TSPluginInit``, you must create a continuation that listens for net
-connections on the client port specified in :file:`plugin.config` (this
+connections on the client port specified in :file:`plugin.yaml` (this
 continuation is the accept state machine).
 
 Below is a summary of the continuations implemented for the Protocol
@@ -276,7 +276,7 @@ Below is a step-by-step walk-through of the code that processes a
 typical transaction.
 
 #. The :func:`TSPluginInit` function is in the ``Protocol.cc`` file. It
-   checks the validity of the :file:`plugin.config` entries (there must be two: a client accept port
+   checks the validity of the plugin's ``params`` in :file:`plugin.yaml` (there must be two: a client accept port
    and a server port) and runs an initialization routine, ``init``.
 
 #. The ``init`` function (in ``Protocol.cc``) creates the plugin's

@@ -35,9 +35,14 @@ Similary, if you want to use the IP address on :doc:`header_rewrite plugin<heade
 Configuration
 =============
 
-To enable the `realip` plugin, insert the following line in :file:`plugin.config`::
+To enable the `realip` plugin, insert the following entry in :file:`plugin.yaml`:
 
-    realip.so <config.yaml>
+.. code-block:: yaml
+
+   plugins:
+     - path: realip.so
+       params:
+         - <config.yaml>
 
 The plugin supports 2 modes:
 

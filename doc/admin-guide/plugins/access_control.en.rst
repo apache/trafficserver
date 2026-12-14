@@ -409,12 +409,13 @@ Configuration files
        format: access_control_format
        mode: ascii
 
-* X-Debug plugin added to ``plugin.config``
+* X-Debug plugin added to ``plugin.yaml``
 
 .. code-block:: bash
 
-  $ cat etc/trafficserver/plugin.config
-  xdebug.so
+  $ cat etc/trafficserver/plugin.yaml
+  plugins:
+    - path: xdebug.so
 
 
 

@@ -81,9 +81,12 @@ Plugin Configuration
 
 The plugin operates as a global plugin and has no configuration options.
 
-To enable the plugin, add the following line to :file:`plugin.config`::
+To enable the plugin, add the following entry to :file:`plugin.yaml`:
 
-    ja4_fingerprint.so
+.. code-block:: yaml
+
+   plugins:
+     - path: ja4_fingerprint.so
 
 No additional parameters are required or supported.
 
@@ -191,9 +194,12 @@ Example Configuration
 
 Complete example configuration for enabling JA4 fingerprinting:
 
-**plugin.config**::
+**plugin.yaml**:
 
-    ja4_fingerprint.so
+.. code-block:: yaml
+
+   plugins:
+     - path: ja4_fingerprint.so
 
 **records.yaml**::
 
