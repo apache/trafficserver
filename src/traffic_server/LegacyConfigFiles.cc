@@ -27,6 +27,7 @@
 #include <array>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "records/RecCore.h"
 #include "swoc/TextView.h"
@@ -66,55 +67,69 @@ constexpr std::array LEGACY_CONFIG_FILES{
 };
 
 /**
- * Report whether @a entry's legacy format is in use.
+ * Describe each way @a entry's legacy format is in use.
  *
  * @param[in] entry The legacy file to look for.
- * @param[in] config_dir The configuration directory, for the log message.
- * @return Whether a legacy file or a filename record naming one was found.
+ * @param[in] config_dir The configuration directory the convert command runs from.
+ * @param[in,out] problems Gets one sentence per use found: the legacy file in the
+ *   configuration directory, or a filename record naming a legacy-format file.
  */
-bool
-report_legacy_use(LegacyConfigFile const &entry, std::string const &config_dir)
+void
+find_legacy_use(LegacyConfigFile const &entry, std::string const &config_dir, std::vector<std::string> &problems)
 {
-  bool found = false;
-
   std::string const legacy_path = RecConfigReadConfigPath(nullptr, std::string{entry.legacy_name}.c_str());
   if (swoc::file::exists(swoc::file::path{legacy_path})) {
-    Error("%s is no longer read; ATS reads only %s. Convert it from %s with '%.*s', then remove %.*s.", legacy_path.c_str(),
-          std::string{entry.replacement}.c_str(), config_dir.c_str(), static_cast<int>(entry.convert_command.size()),
-          entry.convert_command.data(), static_cast<int>(entry.legacy_name.size()), entry.legacy_name.data());
-    found = true;
+    problems.emplace_back(legacy_path);
+    problems.back()
+      .append(" is no longer read; ATS reads only ")
+      .append(entry.replacement)
+      .append(". Convert it from ")
+      .append(config_dir)
+      .append(" with '")
+      .append(entry.convert_command)
+      .append("', then remove ")
+      .append(entry.legacy_name)
+      .append(".");
   }
 
   if (!entry.filename_record.empty()) {
     std::string const record{entry.filename_record};
     std::string const configured = RecConfigReadConfigPath(record.c_str());
     if (swoc::TextView{configured}.ends_with(entry.legacy_extension)) {
-      Error("%s names %s, a legacy-format file that is no longer read; convert it with '%.*s' and set %s to the YAML file.",
-            record.c_str(), configured.c_str(), static_cast<int>(entry.convert_command.size()), entry.convert_command.data(),
-            record.c_str());
-      found = true;
+      problems.emplace_back(record);
+      problems.back()
+        .append(" names ")
+        .append(configured)
+        .append(", a legacy-format file that is no longer read; convert it with '")
+        .append(entry.convert_command)
+        .append("' and set ")
+        .append(record)
+        .append(" to the YAML file.");
     }
   }
-
-  return found;
 }
 } // namespace
 
 void
 check_legacy_config_files()
 {
-  std::string const config_dir = RecConfigReadConfigDir();
-  int               found      = 0;
+  std::string const        config_dir = RecConfigReadConfigDir();
+  std::vector<std::string> problems;
 
   for (auto const &entry : LEGACY_CONFIG_FILES) {
-    if (report_legacy_use(entry, config_dir)) {
-      ++found;
-    }
+    find_legacy_use(entry, config_dir, problems);
   }
 
-  if (found > 0) {
-    Emergency("Found %d legacy configuration file(s) in %s that ATS no longer reads; convert them as logged above. Refusing to "
-              "start so the server does not run on default configuration.",
-              found, config_dir.c_str());
+  if (problems.empty()) {
+    return;
   }
+
+  // Emergency is the one message printed to the console at this point in startup,
+  // so it carries every file and convert command rather than pointing at diags.log.
+  std::string message = "Refusing to start so the server does not run on default configuration: found " +
+                        std::to_string(problems.size()) + " legacy configuration file(s) that ATS no longer reads.";
+  for (auto const &problem : problems) {
+    message.append(" ").append(problem);
+  }
+  Emergency("%s", message.c_str());
 }
