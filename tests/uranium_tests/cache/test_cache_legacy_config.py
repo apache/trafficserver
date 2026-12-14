@@ -20,6 +20,7 @@ file, so starting anyway would drop every cache rule the operator relies on.
 """
 
 from pathlib import Path
+import re
 
 from tools.uranium.services import ATSFactory
 
@@ -38,7 +39,10 @@ def test_cache_legacy_file_in_config_dir(ats_factory: ATSFactory, tmp_path: Path
 
     ats = ats_factory.create("ts", disable_log_checks=True)
     ats.copy_to_config(legacy)
-    ats.expect_start_failure("EMERGENCY: Found 1 legacy configuration file", return_code=33)
+    # The Emergency is all the console shows, so it must name the convert command.
+    ats.expect_start_failure(
+        r"EMERGENCY: Refusing to start .* found 1 legacy configuration file.*" + re.escape(CONVERT_COMMAND), return_code=33
+    )
     ats.start()
 
     diags = ats.diags_log.read_text(errors="replace")
@@ -54,7 +58,9 @@ def test_cache_record_names_legacy_file(ats_factory: ATSFactory) -> None:
     """
     ats = ats_factory.create("ts", disable_log_checks=True)
     ats.records.update({"proxy.config.cache.control.filename": "custom_cache.config"})
-    ats.expect_start_failure("EMERGENCY: Found 1 legacy configuration file", return_code=33)
+    ats.expect_start_failure(
+        r"EMERGENCY: Refusing to start .* found 1 legacy configuration file.*custom_cache\.config", return_code=33
+    )
     ats.start()
 
     diags = ats.diags_log.read_text(errors="replace")
