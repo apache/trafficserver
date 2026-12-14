@@ -47,6 +47,10 @@ struct LegacyConfigFile {
   /// Record that names the file to read, or empty if the name is fixed.
   std::string_view filename_record = {};
 
+  /// Record that names the legacy file, for a file whose legacy name was configurable,
+  /// or empty if the legacy file is always @c legacy_name.
+  std::string_view legacy_filename_record = {};
+
   /// Extension that marks a filename_record value as a legacy-format file.
   std::string_view legacy_extension = {};
 
@@ -79,6 +83,16 @@ struct Choice {
   bool        is_ambiguous = false; ///< Whether the legacy file and the YAML file both exist.
 };
 
+/// Path of @a entry's legacy file, from its legacy filename record if it has one.
+std::string
+legacy_path_of(LegacyConfigFile const &entry)
+{
+  if (entry.legacy_filename_record.empty()) {
+    return RecConfigReadConfigPath(nullptr, std::string{entry.legacy_name}.c_str());
+  }
+  return RecConfigReadConfigPath(std::string{entry.legacy_filename_record}.c_str(), std::string{entry.legacy_name}.c_str());
+}
+
 Choice
 choose(LegacyConfigFile const &entry)
 {
@@ -96,7 +110,7 @@ choose(LegacyConfigFile const &entry)
     }
   }
 
-  std::string legacy_path   = RecConfigReadConfigPath(nullptr, std::string{entry.legacy_name}.c_str());
+  std::string legacy_path   = legacy_path_of(entry);
   bool const  legacy_exists = swoc::file::exists(swoc::file::path{legacy_path});
 
   choice.is_ambiguous = legacy_exists && swoc::file::exists(swoc::file::path{choice.yaml_path});
@@ -140,7 +154,7 @@ check_legacy_config_files()
     Choice const choice = choose(entry);
 
     if (choice.is_ambiguous) {
-      std::string const legacy_path = RecConfigReadConfigPath(nullptr, std::string{entry.legacy_name}.c_str());
+      std::string const legacy_path = legacy_path_of(entry);
 
       conflicts.emplace_back(legacy_path);
       conflicts.back()
