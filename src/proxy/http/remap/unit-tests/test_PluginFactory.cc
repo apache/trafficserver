@@ -31,8 +31,11 @@
 #include <catch2/reporters/catch_reporter_event_listener.hpp>
 #include <catch2/reporters/catch_reporter_registrars.hpp>
 #include <catch2/interfaces/catch_interfaces_config.hpp>
+#include <atomic>
+#include <chrono>
 #include <fstream> /* ofstream */
 #include <memory>
+#include <thread>
 #include <utility>
 #include <utime.h>
 
@@ -40,6 +43,7 @@
 #include "proxy/http/remap/PluginFactory.h"
 #include "proxy/http/remap/PluginDso.h"
 #include "iocore/eventsystem/EventSystem.h"
+#include "ts/ts.h"
 #include "tscore/Layout.h"
 #include "iocore/utils/diags.i"
 
@@ -521,6 +525,48 @@ SCENARIO("loading plugins", "[plugin][core]")
         CHECK(nullptr == PluginDso::loadedPlugins()->acquireByEffectivePath(effectivePath, isPluginDynamicReloadEnabled()));
         CHECK(dso.refcount() == 0);
         dso.refcount_inc();
+      }
+
+      teardownConfigPathTest();
+    }
+
+    WHEN("a thread from TSThreadCreate releases the last reference to a plugin")
+    {
+      fs::path configPath = pluginName;
+      setupConfigPathTest(configPath, buildPath, tempComponent, effectivePath, runtimePath);
+      auto             factory = getFactory(tempComponent);
+      RemapPluginInst *plugin  = factory->getRemapPlugin(configPath, 0, nullptr, error, isPluginDynamicReloadEnabled());
+      REQUIRE(nullptr != plugin);
+      REQUIRE(fs::exists(runtimePath));
+
+      static std::atomic<bool> can_return;
+      can_return          = false;
+      pluginThreadContext = &plugin->_plugin;
+      TSThread thread     = TSThreadCreate(
+        [](void *) -> void     *{
+          while (!can_return) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          }
+          return nullptr;
+        },
+        nullptr);
+      pluginThreadContext = nullptr;
+      REQUIRE(nullptr != thread);
+
+      // The factory releases its reference, so only the thread keeps the plugin loaded.
+      factory.reset();
+      REQUIRE(fs::exists(runtimePath));
+      can_return = true;
+      TSThreadWait(thread);
+      TSThreadDestroy(thread);
+
+      THEN("expect an event thread to unload the plugin")
+      {
+        // The unload removes the runtime copy of the plugin.
+        for (int i = 0; i < 5000 && fs::exists(runtimePath); ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK_FALSE(fs::exists(runtimePath));
       }
 
       teardownConfigPathTest();

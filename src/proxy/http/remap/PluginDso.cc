@@ -352,6 +352,8 @@ PluginDso::LoadedPlugins::remove(PluginDso *plugin)
   if (_list.contains(plugin)) {
     _list.erase(plugin);
   }
+  // A dedicated thread, such as a thread from TSThreadCreate(), has no event loop.
+  // EThread::schedule() gives its events to an ET_CALL thread.
   ethread->schedule_imm(new DeleterContinuation<PluginDso>(plugin));
 }
 
