@@ -136,6 +136,28 @@ emit_entry(YAML::Emitter &emitter, config::SSLMultiCertEntry const &entry)
   emitter << YAML::EndMap;
 }
 
+/**
+ * Read an ssl_multicert file.
+ *
+ * @param[in] filename Path to the configuration file.
+ * @param[out] content The file's content.
+ * @return Why the file could not be read; empty if it was read. A missing file
+ *   is a warning because running without one is an acceptable state.
+ */
+swoc::Errata
+load_file(std::string const &filename, std::string &content)
+{
+  std::error_code ec;
+
+  content = swoc::file::load(filename, ec);
+  if (!ec) {
+    return {};
+  }
+  if (ec.value() == ENOENT) {
+    return swoc::Errata(ERRATA_WARN_SEV, "Cannot open SSL certificate configuration \"{}\" - {}", filename, ec);
+  }
+  return swoc::Errata(ERRATA_ERROR_SEV, "Failed to read SSL certificate configuration from \"{}\" - {}", filename, ec);
+}
 } // namespace
 
 namespace YAML
@@ -199,52 +221,29 @@ namespace config
 ConfigResult<SSLMultiCertConfig>
 SSLMultiCertParser::parse(std::string const &filename)
 {
-  std::error_code ec;
-  std::string     content = swoc::file::load(filename, ec);
-  if (ec) {
-    // Missing ssl_multicert.* is an acceptable runtime state.
-    if (ec.value() == ENOENT) {
-      return {{}, swoc::Errata(ERRATA_WARN_SEV, "Cannot open SSL certificate configuration \"{}\" - {}", filename, ec)};
-    }
-    return {{}, swoc::Errata(ERRATA_ERROR_SEV, "Failed to read SSL certificate configuration from \"{}\" - {}", filename, ec)};
-  }
+  std::string content;
 
+  if (auto errata = load_file(filename, content); !errata.empty()) {
+    return {{}, std::move(errata)};
+  }
   if (content.empty()) {
     return {{}, {}};
   }
-
-  Format const format = detect_format(content, filename);
-  if (format == Format::YAML) {
-    return parse_yaml(content);
-  }
-  return parse_legacy(content);
+  return parse_yaml(content);
 }
 
-SSLMultiCertParser::Format
-SSLMultiCertParser::detect_format(std::string_view content, std::string const &filename)
+ConfigResult<SSLMultiCertConfig>
+SSLMultiCertParser::parse_legacy_file(std::string const &filename)
 {
-  swoc::TextView const fn{filename};
+  std::string content;
 
-  // Check file extension first.
-  if (fn.ends_with(".yaml") || fn.ends_with(".yml")) {
-    return Format::YAML;
+  if (auto errata = load_file(filename, content); !errata.empty()) {
+    return {{}, std::move(errata)};
   }
-  if (fn.ends_with(".config")) {
-    return Format::Legacy;
+  if (content.empty()) {
+    return {{}, {}};
   }
-
-  // Fall back to content inspection.
-  if (content.find("ssl_multicert:") != std::string_view::npos) {
-    return Format::YAML;
-  }
-
-  // Legacy format uses key=value.
-  if (content.find('=') != std::string_view::npos) {
-    return Format::Legacy;
-  }
-
-  // Default to YAML as that's the preferred format.
-  return Format::YAML;
+  return parse_legacy(content);
 }
 
 ConfigResult<SSLMultiCertConfig>

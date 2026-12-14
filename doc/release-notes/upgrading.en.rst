@@ -38,6 +38,26 @@ caches by hostname, which includes browsers and curl, are unaffected. Sessions
 issued by a previous release may not resume after the upgrade and complete a
 full handshake instead. See :ref:`admin-mtls` for details.
 
+Configuration Files Moved to YAML
+---------------------------------
+
+The configuration files below have been replaced by YAML files, and |TS| no
+longer reads the old ones. Because an upgrade installs the stock YAML file next
+to the old file, |TS| refuses to start while an old file is still in the
+configuration directory, logging the :program:`traffic_ctl` command that
+converts it. Run that command from the configuration directory, check the
+result, and remove the old file.
+
+``ssl_multicert.config`` has been replaced by :file:`ssl_multicert.yaml`, which
+has a top-level ``ssl_multicert`` key holding a sequence of certificate entries.
+:ts:cv:`proxy.config.ssl.server.multicert.filename` now defaults to
+``ssl_multicert.yaml``, and |TS| refuses to start if it names a ``.config``
+file. Convert an existing file with:
+
+.. code-block:: bash
+
+    traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml
+
 API Changes
 -----------
 
@@ -904,18 +924,6 @@ The following :file:`records.yaml` changes have been made:
   :ts:cv:`proxy.config.ssl.client.cert.filename` per remap rule or from a plugin will see
   outbound sessions pool per certificate, and so more outbound handshakes.  Set ``ip,host``
   explicitly to select what ``both`` selected before.
-
-The ``ssl_multicert.config`` file has been replaced with
-:file:`ssl_multicert.yaml`. The new file uses YAML format with a top-level
-``ssl_multicert`` key containing a sequence of certificate entries. Use
-``traffic_ctl config convert ssl_multicert`` to convert existing
-configuration files:
-
-.. code-block:: bash
-
-    traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml
-
-See :file:`ssl_multicert.yaml` for the new format documentation.
 
 The following changes have been made to the :file:`sni.yaml` file:
 
