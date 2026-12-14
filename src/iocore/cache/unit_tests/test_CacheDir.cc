@@ -60,6 +60,8 @@ static_assert(std::is_same_v<decltype(std::declval<Directory &>().overwrite(null
                                                                             std::declval<const Dir *>())),
                              int>);
 static_assert(std::is_same_v<decltype(std::declval<Directory &>().remove(nullptr, nullptr, std::declval<const Dir *>())), int>);
+// bucket_loop_fix() only reads the chain head, and repairs through the segment index.
+static_assert(std::is_same_v<decltype(std::declval<Directory &>().bucket_loop_fix(std::declval<const Dir *>(), 0, nullptr)), int>);
 
 DbgCtl dbg_ctl_cache_dir_test{"cache_dir_test"};
 
