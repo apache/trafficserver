@@ -3206,7 +3206,7 @@ Cache Control
 
    |TS| caches a QUERY response only when it has explicit freshness
    information. This is ``max-age`` or ``s-maxage`` in ``Cache-Control``, an
-   ``Expires`` field, or a ``ttl-in-cache`` rule in :file:`cache.config`. |TS|
+   ``Expires`` field, or a ``ttl_in_cache`` action in :file:`cache.yaml`. |TS|
    does not apply heuristic freshness to a QUERY response.
 
    A ``PURGE`` request, or a request with an unsafe method such as ``POST``,
@@ -4892,7 +4892,7 @@ Operator Regex Rules
    match.
 
    Applies to ``map_with_referer``, the ``*_regex`` rules in
-   :file:`cache.config`, :file:`parent.config` and :file:`splitdns.config`, and
+   :file:`cache.yaml`, :file:`parent.config` and :file:`splitdns.config`, and
    to the ``url_sig``, ``access_control``, ``geoip_acl``, ``maxmind_acl`` and
    ``tls_bridge`` plugins. ``regex_map`` always requires a whole-host match and
    is unaffected.

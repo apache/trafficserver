@@ -29,7 +29,6 @@ from tools.uranium.services import ATSFactory, assert_matches_gold
     "source,output",
     [
         ("legacy_config/basic.config", "-"),
-        ("gold/basic.yaml", "-"),
         ("legacy_config/basic.config", "generated.yaml"),
         ("legacy_config/basic.config", "/dev/full"),
     ],
@@ -49,11 +48,7 @@ def test_convert_cache(ats_factory: ATSFactory, source: str, output: str) -> Non
     ats.start()
     result = ats.traffic_ctl("config", "convert", "cache", str(directory / source), output)
     assert result.returncode == 0, result.output
-    warning = "cache.config can combine actions"
-    if source.endswith(".config"):
-        assert warning in result.stderr, result.output
-    else:
-        assert warning not in result.stderr, result.output
+    assert "cache.config can combine actions" in result.stderr, result.output
     if output == "/dev/full":
         assert "Failed to write output file '/dev/full'" in result.stdout, result.output
     else:

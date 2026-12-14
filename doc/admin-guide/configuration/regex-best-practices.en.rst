@@ -130,7 +130,7 @@ Covered call sites
    * - ``map_with_referer`` (:file:`remap.config`)
      - ``remap.config`` reload
      -
-   * - ``*_regex`` in :file:`cache.config`, :file:`parent.config`,
+   * - ``*_regex`` in :file:`cache.yaml`, :file:`parent.config`,
        :file:`splitdns.config`
      - that file's reload
      - The report names the module, directive, file and line, since ``host_regex``
@@ -202,7 +202,7 @@ Covered call sites
 
    These rewrites preserve behavior for any subject that does not contain a
    newline. A subject can contain one — a percent-encoded ``%0A`` in a request
-   URL is decoded before the ``*_regex`` rules in :file:`cache.config`,
+   URL is decoded before the ``*_regex`` rules in :file:`cache.yaml`,
    :file:`parent.config` and :file:`splitdns.config` are matched — and because
    neither ``.`` nor ``$`` treats a newline as an ordinary byte, a rule can
    still match such a subject differently once enforcement is on. Rules whose
@@ -257,14 +257,14 @@ parent.config — ``url_regex``
 For URL ``http://example.com/news/politics/today``, the regex sees the
 subject ``http://example.com/news/politics/today``.
 
-cache.config — ``host_regex``
------------------------------
+cache.yaml — ``host_regex``
+---------------------------
 
 **Subject:** request host (no scheme, port, or path) — same as
 ``regex_map``.
 
-cache.config — ``url_regex``
-----------------------------
+cache.yaml — ``url_regex``
+--------------------------
 
 **Subject:** the full request URL — same as ``parent.config``'s
 ``url_regex``.
@@ -394,7 +394,7 @@ is unanchored.
 Forgetting that the subject excludes the scheme
 -----------------------------------------------
 
-For ``regex_map``, ``cache.config`` ``host_regex``, ``maxmind_acl``,
+For ``regex_map``, ``cache.yaml`` ``host_regex``, ``maxmind_acl``,
 and ``geoip_acl``, the subject does **not** include the URL scheme
 (``http://``). Patterns that try to match a leading ``http://`` will
 never fire at these sites; check the *Subjects by call site* section
@@ -419,7 +419,7 @@ What the pattern does *not* do is constrain the rest of the subject:
 it matches ``http://example.com/file.pdf`` and ``cdn.example.com/file.pdf``
 and ``a.pdf``, regardless of the rest of the input. At sites whose
 subject is path-only or host-only (for example, ``geoip_acl`` or
-``cache.config`` ``host_regex``), this can match more contexts than
+``cache.yaml`` ``host_regex``), this can match more contexts than
 the operator had in mind.
 
 For clarity, prefer patterns that document the full operator intent.
@@ -475,15 +475,15 @@ Match any URL containing ``politics``                         ``^.*politics.*$``
 Match the exact URL ``http://example.com/index.html``         ``^http://example\.com/index\.html$``
 ============================================================  =================================================================
 
-cache.config — ``host_regex``
------------------------------
+cache.yaml — ``host_regex``
+---------------------------
 
 Subject: host only.
 
 Use the same patterns as ``regex_map``.
 
-cache.config — ``url_regex``
-----------------------------
+cache.yaml — ``url_regex``
+--------------------------
 
 Subject: full URL.
 

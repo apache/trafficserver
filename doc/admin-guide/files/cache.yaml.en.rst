@@ -23,9 +23,7 @@ cache.yaml
 **********
 
 The :file:`cache.yaml` file allows administrators to override origin cache
-policies for selected requests and is the default cache rule format. The
-legacy :file:`cache.config` format remains supported when selected with
-``proxy.config.cache.control.filename``. After modifying the file, run
+policies for selected requests. After modifying the file, run
 :option:`traffic_ctl config reload` to apply the changes.
 
 Generally, origin-provided ``Cache-Control`` headers are preferable because the
@@ -130,12 +128,6 @@ revalidates after one hour:
        action:
          revalidate: 1h
 
-.. note::
-
-   :file:`cache.config` handles these cases differently: of two rules with the
-   same ``url``, only the first is loaded, and of overlapping ``dest_ip``
-   ranges, the range listed last applies to the addresses they share.
-
 .. _cache-yaml-actions:
 
 Actions
@@ -181,8 +173,10 @@ Multiple actions may be set by one rule:
 Migration from cache.config
 ===========================
 
-Use :option:`traffic_ctl config convert` to convert an existing
-:file:`cache.config` file:
+|TS| no longer reads ``cache.config``, and refuses to start while one is present
+in the configuration directory or while ``proxy.config.cache.control.filename``
+names a ``.config`` file. Use :option:`traffic_ctl config convert` to convert an
+existing ``cache.config`` file, then remove the old file:
 
 .. code-block:: bash
 
@@ -196,8 +190,5 @@ Use ``-`` as the output file to preview the conversion on standard output:
 
 The converter preserves rule order and combines the directive and any tweaks
 from each legacy line into one YAML action map. Review overlapping rules before
-deploying the result: legacy :file:`cache.config` rules accumulate actions from
+deploying the result: legacy ``cache.config`` rules accumulate actions from
 every match, whereas :file:`cache.yaml` applies only the first matching rule.
-
-The line-based parser remains available during migration. Set
-``proxy.config.cache.control.filename`` to ``cache.config`` to use it.

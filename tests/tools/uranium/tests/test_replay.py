@@ -24,23 +24,33 @@ import yaml
 
 from tools.uranium.replay import ReplayTest
 from tools.uranium.services import ATS, CommandResult
+from tools.uranium.services.ats_config import ATSConfigError
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_cache_configuration_formats(tmp_path: Path, legacy: bool) -> None:
-    """Write both cache formats without discarding first-match YAML rules.
+def test_cache_yaml_is_written(tmp_path: Path) -> None:
+    """Write cache.yaml rules without a cache.config beside them.
 
     :param tmp_path: Temporary directory for serialized configurations.
-    :param legacy: Whether this test supplies additive cache.config rules.
     """
 
     ats = Mock(spec=ATS)
     ats.replace_placeholders.side_effect = lambda value: value
     document = {"cache": [{"match": {"dest_domain": "example.com"}, "action": {"cache": "never"}}]}
-    config = {"cache_config": ["dest_domain=example.com action=never-cache"]} if legacy else {"cache_yaml": document}
-    ATS._write_configs(ats, config, {"config": tmp_path})
-    assert yaml.safe_load((tmp_path / "cache.yaml").read_text()) == ({"cache": []} if legacy else document)
-    assert (tmp_path / "cache.config").read_text() == ("dest_domain=example.com action=never-cache\n" if legacy else "")
+    ATS._write_configs(ats, {"cache_yaml": document}, {"config": tmp_path})
+    assert yaml.safe_load((tmp_path / "cache.yaml").read_text()) == document
+    assert not (tmp_path / "cache.config").exists()
+
+
+def test_cache_config_is_rejected(tmp_path: Path) -> None:
+    """Refuse legacy cache.config rules, which traffic_server no longer reads.
+
+    :param tmp_path: Temporary directory for serialized configurations.
+    """
+
+    ats = Mock(spec=ATS)
+    ats.replace_placeholders.side_effect = lambda value: value
+    with pytest.raises(ATSConfigError, match="cache_yaml"):
+        ATS._write_configs(ats, {"cache_config": ["dest_domain=example.com action=never-cache"]}, {"config": tmp_path})
 
 
 @pytest.mark.parametrize("stop_after_client", [None, False, True])

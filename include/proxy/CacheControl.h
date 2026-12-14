@@ -106,19 +106,23 @@ class CacheControlRecord : public ControlBase
 {
 public:
   CacheControlRecord();
-  CacheControlType directive                   = CacheControlType::INVALID;
-  int              time_arg                    = 0;
-  int              cache_responses_to_cookies  = -1;
-  bool             is_yaml_rule                = false;
-  CacheControlType yaml_cache_action           = CacheControlType::INVALID;
-  int              yaml_revalidate_after       = CC_UNSET_TIME;
-  int              yaml_pin_in_cache_for       = CC_UNSET_TIME;
-  int              yaml_ttl_in_cache           = CC_UNSET_TIME;
-  bool             yaml_ignore_client_no_cache = false;
-  bool             yaml_ignore_server_no_cache = false;
-  Result           Init(matcher_line *line_info);
-  void             UpdateMatch(CacheControlResult *result, RequestData *rdata);
-  void             Print() const;
+  Result Init(matcher_line *line_info);
+  void   UpdateMatch(CacheControlResult *result, RequestData *rdata);
+  void   Print() const;
+
+  /// The cache.yaml @c cache action, or INVALID if the rule does not set one.
+  CacheControlType cache_action = CacheControlType::INVALID;
+
+  /// Durations in seconds, or CC_UNSET_TIME if the rule does not set them.
+  int revalidate_after = CC_UNSET_TIME;
+  int pin_in_cache_for = CC_UNSET_TIME;
+  int ttl_in_cache     = CC_UNSET_TIME;
+
+  bool ignore_client_no_cache = false;
+  bool ignore_server_no_cache = false;
+
+  /// The cache-responses-to-cookies override, or -1 if the rule does not set one.
+  int cache_responses_to_cookies = -1;
 };
 
 inline CacheControlRecord::CacheControlRecord() : ControlBase() {}

@@ -78,8 +78,7 @@ void
 ConvertConfigCommand::convert_cache()
 {
   config::CacheConfigParser                 parser;
-  config::CacheConfigParser::Format         input_format = config::CacheConfigParser::Format::YAML;
-  config::ConfigResult<config::CacheConfig> result       = parser.parse(_input_file, &input_format);
+  config::ConfigResult<config::CacheConfig> result = parser.parse_legacy_file(_input_file);
 
   if (result.file_not_found || !result.ok()) {
     std::string error_msg = "Failed to parse input file '" + _input_file + "'";
@@ -94,7 +93,7 @@ ConvertConfigCommand::convert_cache()
   config::CacheConfigMarshaller marshaller;
   std::string const             yaml_output = marshaller.to_yaml(result.value);
 
-  if (input_format == config::CacheConfigParser::Format::Legacy && result.value.size() > 1) {
+  if (result.value.size() > 1) {
     std::cerr << "Warning: cache.config can combine actions from overlapping rules, but cache.yaml uses only the first matching "
                  "rule. Review the converted rule order and merge actions where needed.\n";
   }

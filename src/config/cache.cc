@@ -33,7 +33,6 @@
 
 #include <yaml-cpp/yaml.h>
 
-#include "swoc/TextView.h"
 #include "swoc/swoc_file.h"
 #include "tscore/MatcherUtils.h"
 #include "tsutil/ts_diag_levels.h"
@@ -279,38 +278,34 @@ emit_bool(YAML::Emitter &yaml, char const *key, std::optional<bool> const &value
 }
 
 /**
- * Determine whether content has a top-level YAML @c cache key.
+ * Read a cache configuration file.
  *
- * Only a key at the start of a line counts, so "cache:" inside a legacy
- * cache.config value, such as a url_regex for http://cache:8080/, does not.
- *
- * @param[in] content Configuration content of unknown format.
- * @return @c true if a line begins with a (possibly quoted) @c cache mapping key.
+ * @param[in] filename Path to the configuration file.
+ * @param[out] content The file's content.
+ * @return An empty result if the file was read, otherwise one whose errata say
+ *   why not. A missing file is a warning and sets @c file_not_found, since
+ *   running without cache rules is an acceptable state.
  */
-bool
-has_top_level_cache_key(std::string_view content)
+config::ConfigResult<config::CacheConfig>
+load_file(std::string const &filename, std::string &content)
 {
-  swoc::TextView text{content};
+  std::error_code                           ec;
+  config::ConfigResult<config::CacheConfig> result;
 
-  while (!text.empty()) {
-    swoc::TextView line{text.take_prefix_at('\n')};
-
-    line.rtrim('\r');
-    for (std::string_view const key : {"cache", "\"cache\"", "'cache'"}) {
-      if (!line.starts_with(key)) {
-        continue;
-      }
-      swoc::TextView rest{line.substr(key.size())};
-
-      rest.ltrim(" \t");
-      // A plain YAML key ends with a colon followed by whitespace or the end
-      // of the line; "cache:8080" is a scalar, not a key.
-      if (rest.starts_with(':') && (rest.size() == 1 || rest[1] == ' ' || rest[1] == '\t')) {
-        return true;
-      }
-    }
+  content = swoc::file::load(filename, ec);
+  if (ec) {
+    result.file_not_found = ec.value() == ENOENT;
+    result.errata.note(result.file_not_found ? ERRATA_WARN_SEV : ERRATA_ERROR_SEV, "Failed to read cache configuration '{}': {}",
+                       filename, ec);
   }
-  return false;
+  return result;
+}
+
+/// Whether @a content holds nothing but whitespace.
+bool
+is_blank(std::string_view content)
+{
+  return content.find_first_not_of(" \t\r\n") == std::string_view::npos;
 }
 
 } // namespace
@@ -342,53 +337,43 @@ CacheAction::effective() const
 }
 
 ConfigResult<CacheConfig>
-CacheConfigParser::parse(std::string const &filename, Format *format) const
+CacheConfigParser::parse(std::string const &filename) const
 {
-  std::error_code ec;
-  std::string     content{swoc::file::load(filename, ec)};
+  std::string content;
 
-  if (ec) {
-    ConfigResult<CacheConfig> result;
-    result.file_not_found = ec.value() == ENOENT;
-    result.errata.note(result.file_not_found ? ERRATA_WARN_SEV : ERRATA_ERROR_SEV, "Failed to read cache configuration '{}': {}",
-                       filename, ec);
+  if (auto result = load_file(filename, content); !result.errata.empty()) {
     return result;
   }
-
-  return parse_content(content, filename, format);
+  return parse_content(content);
 }
 
 ConfigResult<CacheConfig>
-CacheConfigParser::parse_content(std::string_view content, std::string_view filename, Format *format) const
+CacheConfigParser::parse_content(std::string_view content) const
 {
-  Format const detected_format = detect_format(content, filename);
-
-  if (format != nullptr) {
-    *format = detected_format;
-  }
-  if (content.find_first_not_of(" \t\r\n") == std::string_view::npos) {
+  if (is_blank(content)) {
     return {};
   }
-
-  return detected_format == Format::YAML ? parse_yaml(content) : parse_legacy(content);
+  return parse_yaml(content);
 }
 
-CacheConfigParser::Format
-CacheConfigParser::detect_format(std::string_view content, std::string_view filename) const
+ConfigResult<CacheConfig>
+CacheConfigParser::parse_legacy_file(std::string const &filename) const
 {
-  if (filename.ends_with(".yaml") || filename.ends_with(".yml")) {
-    return Format::YAML;
+  std::string content;
+
+  if (auto result = load_file(filename, content); !result.errata.empty()) {
+    return result;
   }
-  if (filename.ends_with(".config")) {
-    return Format::Legacy;
+  return parse_legacy_content(content);
+}
+
+ConfigResult<CacheConfig>
+CacheConfigParser::parse_legacy_content(std::string_view content) const
+{
+  if (is_blank(content)) {
+    return {};
   }
-  if (has_top_level_cache_key(content)) {
-    return Format::YAML;
-  }
-  if (content.find('=') != std::string_view::npos) {
-    return Format::Legacy;
-  }
-  return Format::YAML;
+  return parse_legacy(content);
 }
 
 ConfigResult<CacheConfig>

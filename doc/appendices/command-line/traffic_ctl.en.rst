@@ -1070,7 +1070,7 @@ Display the current value of a configuration record.
    Supported types:
 
    ``cache``
-      Convert :file:`cache.config` to :file:`cache.yaml`.
+      Convert a legacy ``cache.config`` to :file:`cache.yaml`.
 
       .. code-block:: bash
 

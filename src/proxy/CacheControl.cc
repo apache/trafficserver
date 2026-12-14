@@ -30,8 +30,6 @@
 
 #include <sys/types.h>
 
-#include <filesystem>
-#include <fstream>
 #include <string>
 #include <string_view>
 
@@ -51,19 +49,6 @@ const char     modulePrefix[]                  = "[CacheControl]";
 constexpr char CACHE_CONTROL_FILENAME_RECORD[] = "proxy.config.cache.control.filename";
 
 #define TWEAK_CACHE_RESPONSES_TO_COOKIES "cache-responses-to-cookies"
-
-const char *CC_directive_str[static_cast<int>(CacheControlType::NUM_TYPES)] = {
-  "INVALID",
-  "REVALIDATE_AFTER",
-  "NEVER_CACHE",
-  "STANDARD_CACHE",
-  "IGNORE_NO_CACHE",
-  "IGNORE_CLIENT_NO_CACHE",
-  "IGNORE_SERVER_NO_CACHE",
-  "PIN_IN_CACHE",
-  "TTL_IN_CACHE"
-  // "CACHE_AUTH_CONTENT"
-};
 
 Ptr<ProxyMutex> reconfig_mutex;
 
@@ -135,7 +120,6 @@ build_matcher_config(config::CacheConfig const &config)
       append_matcher_pair(line, "url_regex", ".*");
     }
 
-    append_matcher_pair(line, "yaml_rule", "true");
     if (rule.action.cache) {
       append_matcher_pair(line, "yaml_cache", *rule.action.cache == config::CacheMode::NEVER ? "never" : "standard");
     }
@@ -159,56 +143,6 @@ build_matcher_config(config::CacheConfig const &config)
   return matcher_config;
 }
 
-/**
- * Determine whether a legacy cache.config file contains any rule lines.
- *
- * @param[in] path The legacy configuration file to inspect.
- * @return @c true if the file has a line that is neither blank nor a comment.
- */
-bool
-legacy_config_has_rules(std::filesystem::path const &path)
-{
-  std::ifstream input{path};
-  std::string   line;
-
-  while (std::getline(input, line)) {
-    auto const first = line.find_first_not_of(" \t\r");
-    if (first != std::string::npos && line[first] != '#') {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Warn when a cache.config with rules sits beside a YAML configuration that
- * contributes no rules, since the legacy rules are otherwise silently ignored.
- *
- * @param[in] ctx The configuration load context to report through.
- * @param[in] yaml_path The configured cache.yaml path.
- * @param[in] problem Why the YAML configuration contributes no rules, used in
- * the warning text.
- * @return @c true if the warning was emitted.
- */
-bool
-warn_about_sibling_legacy_config(ConfigContext &ctx, char const *yaml_path, char const *problem)
-{
-  std::filesystem::path legacy_path{yaml_path};
-  legacy_path.replace_filename("cache.config");
-
-  std::error_code ec;
-  if (!std::filesystem::is_regular_file(legacy_path, ec) || !legacy_config_has_rules(legacy_path)) {
-    return false;
-  }
-
-  CfgLoadLog(ctx, DL_Warning,
-             "Cache configuration %s %s, but %s has rules that are not being applied. cache.yaml is now the default; convert "
-             "with 'traffic_ctl config convert cache cache.config cache.yaml' (cache.yaml uses first-match semantics), or set "
-             "%s to cache.config",
-             yaml_path, problem, legacy_path.c_str(), CACHE_CONTROL_FILENAME_RECORD);
-  return true;
-}
-
 std::unique_ptr<CC_table>
 load_cache_control_table(ConfigContext ctx)
 {
@@ -222,38 +156,26 @@ load_cache_control_table(ConfigContext ctx)
   ink_strlcpy(table->config_file_path, config_path.get(), sizeof(table->config_file_path));
   table->flags = match_flags;
 
-  std::string_view path{config_path.get()};
-  if (path.ends_with(".yaml") || path.ends_with(".yml")) {
-    config::CacheConfigParser parser;
-    auto                      result = parser.parse(config_path.get());
+  // A legacy cache.config is refused at startup, so the configured file is
+  // always read as cache.yaml whatever its name.
+  config::CacheConfigParser parser;
+  auto                      result = parser.parse(config_path.get());
 
-    if (result.file_not_found) {
-      if (!warn_about_sibling_legacy_config(ctx, config_path.get(), "cannot be opened")) {
-        CfgLoadLog(ctx, DL_Warning, "Cannot open cache configuration %s", config_path.get());
-      }
-      return table;
-    }
-    if (!result.ok()) {
-      CfgLoadFailWithErrata(ctx, result.errata, "%s failed to load", config_path.get());
-      return nullptr;
-    }
-
-    // An upgrade installs the default, rule-free cache.yaml beside an
-    // existing cache.config, so an empty YAML may mean the legacy rules were
-    // never converted.
-    if (result.value.empty()) {
-      warn_about_sibling_legacy_config(ctx, config_path.get(), "has no rules");
-    }
-
-    // First-match ordering compares rule lines, so every rule for a URL or an
-    // overlapping dest_ip range has to remain a candidate.
-    table->flags |= KEEP_ALL_CANDIDATES;
-
-    std::string matcher_config = build_matcher_config(result.value);
-    table->m_numEntries        = table->BuildTableFromString(matcher_config.data(), ctx);
-  } else {
-    table->m_numEntries = table->BuildTable(ctx);
+  if (result.file_not_found) {
+    CfgLoadLog(ctx, DL_Warning, "Cannot open cache configuration %s", config_path.get());
+    return table;
   }
+  if (!result.ok()) {
+    CfgLoadFailWithErrata(ctx, result.errata, "%s failed to load", config_path.get());
+    return nullptr;
+  }
+
+  // First-match ordering compares rule lines, so every rule for a URL or an
+  // overlapping dest_ip range has to remain a candidate.
+  table->flags |= KEEP_ALL_CANDIDATES;
+
+  std::string matcher_config = build_matcher_config(result.value);
+  table->m_numEntries        = table->BuildTableFromString(matcher_config.data(), ctx);
 
   return table;
 }
@@ -379,370 +301,162 @@ CacheControlResult::Print() const
          ignore_client_no_cache, ignore_server_no_cache);
 }
 
-// void CacheControlRecord::Print()
-//
-//  Debugging Method
-//
 void
 CacheControlRecord::Print() const
 {
-  switch (this->directive) {
-  case CacheControlType::REVALIDATE_AFTER:
-    printf("\t\tDirective: %s : %d\n", CC_directive_str[static_cast<int>(CacheControlType::REVALIDATE_AFTER)], this->time_arg);
-    break;
-  case CacheControlType::PIN_IN_CACHE:
-    printf("\t\tDirective: %s : %d\n", CC_directive_str[static_cast<int>(CacheControlType::PIN_IN_CACHE)], this->time_arg);
-    break;
-  case CacheControlType::TTL_IN_CACHE:
-    printf("\t\tDirective: %s : %d\n", CC_directive_str[static_cast<int>(CacheControlType::TTL_IN_CACHE)], this->time_arg);
-    break;
-  case CacheControlType::IGNORE_CLIENT_NO_CACHE:
-  case CacheControlType::IGNORE_SERVER_NO_CACHE:
+  switch (cache_action) {
   case CacheControlType::NEVER_CACHE:
-  case CacheControlType::STANDARD_CACHE:
-  case CacheControlType::IGNORE_NO_CACHE:
-    printf("\t\tDirective: %s\n", CC_directive_str[static_cast<int>(this->directive)]);
+    printf("\t\tcache: never\n");
     break;
-  case CacheControlType::INVALID:
-  case CacheControlType::NUM_TYPES:
-    printf("\t\tDirective: INVALID\n");
+  case CacheControlType::STANDARD_CACHE:
+    printf("\t\tcache: standard\n");
+    break;
+  default:
     break;
   }
+  if (revalidate_after != CC_UNSET_TIME) {
+    printf("\t\trevalidate: %d\n", revalidate_after);
+  }
+  if (pin_in_cache_for != CC_UNSET_TIME) {
+    printf("\t\tpin_in_cache: %d\n", pin_in_cache_for);
+  }
+  if (ttl_in_cache != CC_UNSET_TIME) {
+    printf("\t\tttl_in_cache: %d\n", ttl_in_cache);
+  }
+  if (ignore_client_no_cache) {
+    printf("\t\tignore_client_no_cache: true\n");
+  }
+  if (ignore_server_no_cache) {
+    printf("\t\tignore_server_no_cache: true\n");
+  }
   if (cache_responses_to_cookies >= 0) {
-    printf("\t\t  - " TWEAK_CACHE_RESPONSES_TO_COOKIES ":%d\n", cache_responses_to_cookies);
+    printf("\t\t" TWEAK_CACHE_RESPONSES_TO_COOKIES ": %d\n", cache_responses_to_cookies);
   }
   ControlBase::Print();
 }
 
-// Result CacheControlRecord::Init(matcher_line* line_info)
-//
-//    matcher_line* line_info - contains parsed label/value
-//      pairs of the current cache rule
-//
-//    Returns NULL if everything is OK
-//      Otherwise, returns an error string that the caller MUST
-//        DEALLOCATE with free()
-//
 Result
 CacheControlRecord::Init(matcher_line *line_info)
 {
-  int         time_in;
   const char *tmp;
   const char *config_file_path = line_info->config_file_path ? line_info->config_file_path : ts::filename::CACHE;
-  char       *label;
-  char       *val;
-  bool        d_found = false;
+  int         action_count     = 0;
 
   this->line_num = line_info->line_num;
 
-  // First pass for optional tweaks.
   for (int i = 0; i < MATCHER_MAX_TOKENS && line_info->num_el; ++i) {
-    bool used = false;
-    label     = line_info->line[0][i];
-    val       = line_info->line[1][i];
+    char *label = line_info->line[0][i];
+    char *val   = line_info->line[1][i];
+
     if (!label) {
       continue;
     }
 
-    if (strcasecmp(label, "yaml_rule") == 0) {
-      if (strcasecmp(val, "true") != 0) {
-        return Result::failure("Value for yaml_rule must be true");
-      }
-      is_yaml_rule = true;
-      used         = true;
-    } else if (strcasecmp(label, TWEAK_CACHE_RESPONSES_TO_COOKIES) == 0) {
+    bool used = true;
+
+    if (strcasecmp(label, TWEAK_CACHE_RESPONSES_TO_COOKIES) == 0) {
       char *ptr = nullptr;
       int   v   = strtol(val, &ptr, 0);
+
       if (ptr == val || *ptr != '\0' || v < 0 || v > 4) {
         return Result::failure("Value for " TWEAK_CACHE_RESPONSES_TO_COOKIES " must be an integer in the range 0..4");
+      }
+      cache_responses_to_cookies = v;
+    } else if (strcasecmp(label, "yaml_cache") == 0) {
+      if (strcasecmp(val, "never") == 0) {
+        cache_action = CacheControlType::NEVER_CACHE;
+      } else if (strcasecmp(val, "standard") == 0) {
+        cache_action = CacheControlType::STANDARD_CACHE;
       } else {
-        cache_responses_to_cookies = v;
+        return Result::failure("%s Invalid cache action at line %d in %s", modulePrefix, line_num, config_file_path);
       }
-      used = true;
-    }
-
-    // Clip pair if used.
-    if (used) {
-      line_info->line[0][i] = nullptr;
-      --(line_info->num_el);
-    }
-  }
-
-  if (is_yaml_rule) {
-    int action_count = cache_responses_to_cookies >= 0 ? 1 : 0;
-
-    for (int i = 0; i < MATCHER_MAX_TOKENS && line_info->num_el; ++i) {
-      label = line_info->line[0][i];
-      val   = line_info->line[1][i];
-      if (!label) {
-        continue;
-      }
-
-      bool used = true;
-      if (strcasecmp(label, "yaml_cache") == 0) {
-        if (strcasecmp(val, "never") == 0) {
-          yaml_cache_action = CacheControlType::NEVER_CACHE;
-        } else if (strcasecmp(val, "standard") == 0) {
-          yaml_cache_action = CacheControlType::STANDARD_CACHE;
-        } else {
-          return Result::failure("%s Invalid cache action at line %d in %s", modulePrefix, line_num, config_file_path);
-        }
-      } else if (strcasecmp(label, "yaml_revalidate") == 0) {
-        tmp = processDurationString(val, &yaml_revalidate_after);
-        if (tmp != nullptr) {
-          return Result::failure("%s %s at line %d in %s", modulePrefix, tmp, line_num, config_file_path);
-        }
-      } else if (strcasecmp(label, "yaml_pin_in_cache") == 0) {
-        tmp = processDurationString(val, &yaml_pin_in_cache_for);
-        if (tmp != nullptr) {
-          return Result::failure("%s %s at line %d in %s", modulePrefix, tmp, line_num, config_file_path);
-        }
-      } else if (strcasecmp(label, "yaml_ttl_in_cache") == 0) {
-        tmp = processDurationString(val, &yaml_ttl_in_cache);
-        if (tmp != nullptr) {
-          return Result::failure("%s %s at line %d in %s", modulePrefix, tmp, line_num, config_file_path);
-        }
-      } else if (strcasecmp(label, "yaml_ignore_client_no_cache") == 0) {
-        if (strcasecmp(val, "true") != 0) {
-          return Result::failure("%s Invalid boolean at line %d in %s", modulePrefix, line_num, config_file_path);
-        }
-        yaml_ignore_client_no_cache = true;
-      } else if (strcasecmp(label, "yaml_ignore_server_no_cache") == 0) {
-        if (strcasecmp(val, "true") != 0) {
-          return Result::failure("%s Invalid boolean at line %d in %s", modulePrefix, line_num, config_file_path);
-        }
-        yaml_ignore_server_no_cache = true;
-      } else {
-        used = false;
-      }
-
-      if (used) {
-        line_info->line[0][i] = nullptr;
-        --line_info->num_el;
-        ++action_count;
-      }
-    }
-
-    if (action_count == 0) {
-      return Result::failure("%s No action in %s at line %d", modulePrefix, config_file_path, line_num);
-    }
-    if (line_info->num_el > 0) {
-      tmp = ProcessModifiers(line_info);
+    } else if (strcasecmp(label, "yaml_revalidate") == 0) {
+      tmp = processDurationString(val, &revalidate_after);
       if (tmp != nullptr) {
         return Result::failure("%s %s at line %d in %s", modulePrefix, tmp, line_num, config_file_path);
       }
-    }
-    return Result::ok();
-  }
-
-  // Now look for the directive.
-  for (int i = 0; i < MATCHER_MAX_TOKENS; i++) {
-    label = line_info->line[0][i];
-    val   = line_info->line[1][i];
-
-    if (label == nullptr) {
-      continue;
-    }
-
-    if (strcasecmp(label, "action") == 0) {
-      if (strcasecmp(val, "never-cache") == 0) {
-        directive = CacheControlType::NEVER_CACHE;
-        d_found   = true;
-      } else if (strcasecmp(val, "standard-cache") == 0) {
-        directive = CacheControlType::STANDARD_CACHE;
-        d_found   = true;
-      } else if (strcasecmp(val, "ignore-no-cache") == 0) {
-        directive = CacheControlType::IGNORE_NO_CACHE;
-        d_found   = true;
-      } else if (strcasecmp(val, "ignore-client-no-cache") == 0) {
-        directive = CacheControlType::IGNORE_CLIENT_NO_CACHE;
-        d_found   = true;
-      } else if (strcasecmp(val, "ignore-server-no-cache") == 0) {
-        directive = CacheControlType::IGNORE_SERVER_NO_CACHE;
-        d_found   = true;
-      } else {
-        return Result::failure("%s Invalid action at line %d in %s", modulePrefix, line_num, config_file_path);
+    } else if (strcasecmp(label, "yaml_pin_in_cache") == 0) {
+      tmp = processDurationString(val, &pin_in_cache_for);
+      if (tmp != nullptr) {
+        return Result::failure("%s %s at line %d in %s", modulePrefix, tmp, line_num, config_file_path);
       }
+    } else if (strcasecmp(label, "yaml_ttl_in_cache") == 0) {
+      tmp = processDurationString(val, &ttl_in_cache);
+      if (tmp != nullptr) {
+        return Result::failure("%s %s at line %d in %s", modulePrefix, tmp, line_num, config_file_path);
+      }
+    } else if (strcasecmp(label, "yaml_ignore_client_no_cache") == 0) {
+      if (strcasecmp(val, "true") != 0) {
+        return Result::failure("%s Invalid boolean at line %d in %s", modulePrefix, line_num, config_file_path);
+      }
+      ignore_client_no_cache = true;
+    } else if (strcasecmp(label, "yaml_ignore_server_no_cache") == 0) {
+      if (strcasecmp(val, "true") != 0) {
+        return Result::failure("%s Invalid boolean at line %d in %s", modulePrefix, line_num, config_file_path);
+      }
+      ignore_server_no_cache = true;
     } else {
-      if (strcasecmp(label, "revalidate") == 0) {
-        directive = CacheControlType::REVALIDATE_AFTER;
-        d_found   = true;
-      } else if (strcasecmp(label, "pin-in-cache") == 0) {
-        directive = CacheControlType::PIN_IN_CACHE;
-        d_found   = true;
-      } else if (strcasecmp(label, "ttl-in-cache") == 0) {
-        directive = CacheControlType::TTL_IN_CACHE;
-        d_found   = true;
-      }
-      // Process the time argument for the remaining directives
-      if (d_found == true) {
-        tmp = processDurationString(val, &time_in);
-        if (tmp == nullptr) {
-          this->time_arg = time_in;
-
-        } else {
-          return Result::failure("%s %s at line %d in %s", modulePrefix, tmp, line_num, config_file_path);
-        }
-      }
+      used = false;
     }
 
-    if (d_found == true) {
-      // Consume the label/value pair we used
+    if (used) {
       line_info->line[0][i] = nullptr;
-      line_info->num_el--;
-      break;
+      --line_info->num_el;
+      ++action_count;
     }
   }
 
-  if (d_found == false) {
-    return Result::failure("%s No directive in %s at line %d", modulePrefix, config_file_path, line_num);
+  if (action_count == 0) {
+    return Result::failure("%s No action in %s at line %d", modulePrefix, config_file_path, line_num);
   }
-  // Process any modifiers to the directive, if they exist
   if (line_info->num_el > 0) {
     tmp = ProcessModifiers(line_info);
-
     if (tmp != nullptr) {
       return Result::failure("%s %s at line %d in %s", modulePrefix, tmp, line_num, config_file_path);
     }
   }
-
   return Result::ok();
 }
 
-// void CacheControlRecord::UpdateMatch(CacheControlResult* result, RequestData* rdata)
-//
-//    Updates the parameters in result if the this element
-//     appears later in the file
-//
+// cache.yaml applies only the first matching rule, so a rule replaces the
+// result only when it comes earlier than the rule that produced it.
 void
 CacheControlRecord::UpdateMatch(CacheControlResult *result, RequestData *rdata)
 {
-  bool             match   = false;
   HttpRequestData *h_rdata = static_cast<HttpRequestData *>(rdata);
 
-  if (is_yaml_rule) {
-    if (!this->CheckForMatch(h_rdata, result->matched_rule_line)) {
-      return;
-    }
-
-    CacheControlResult rule_result;
-
-    rule_result.matched_rule_line = this->line_num;
-    if (yaml_cache_action == CacheControlType::NEVER_CACHE) {
-      rule_result.never_cache = true;
-      rule_result.never_line  = this->line_num;
-    } else if (yaml_cache_action == CacheControlType::STANDARD_CACHE) {
-      rule_result.never_cache = false;
-      rule_result.never_line  = this->line_num;
-    }
-    if (yaml_revalidate_after != CC_UNSET_TIME) {
-      rule_result.revalidate_after = yaml_revalidate_after;
-      rule_result.reval_line       = this->line_num;
-    }
-    if (yaml_pin_in_cache_for != CC_UNSET_TIME) {
-      rule_result.pin_in_cache_for = yaml_pin_in_cache_for;
-      rule_result.pin_line         = this->line_num;
-    }
-    if (yaml_ttl_in_cache != CC_UNSET_TIME) {
-      rule_result.ttl_in_cache = yaml_ttl_in_cache;
-      rule_result.ttl_line     = this->line_num;
-      rule_result.never_cache  = false;
-      rule_result.never_line   = this->line_num;
-    }
-    rule_result.ignore_client_no_cache     = yaml_ignore_client_no_cache;
-    rule_result.ignore_server_no_cache     = yaml_ignore_server_no_cache;
-    rule_result.cache_responses_to_cookies = cache_responses_to_cookies;
-    *result                                = rule_result;
-
-    Dbg(dbg_ctl_cache_control, "Matched cache.yaml rule at line %d", this->line_num);
+  if (!this->CheckForMatch(h_rdata, result->matched_rule_line)) {
     return;
   }
 
-  switch (this->directive) {
-  case CacheControlType::REVALIDATE_AFTER:
-    if (this->CheckForMatch(h_rdata, result->reval_line) == true) {
-      result->revalidate_after = time_arg;
-      result->reval_line       = this->line_num;
-      match                    = true;
-    }
-    break;
-  case CacheControlType::NEVER_CACHE:
-    if (this->CheckForMatch(h_rdata, result->never_line) == true) {
-      // ttl-in-cache overrides never-cache
-      if (result->ttl_line == -1) {
-        result->never_cache = true;
-        result->never_line  = this->line_num;
-        match               = true;
-      }
-    }
-    break;
-  case CacheControlType::STANDARD_CACHE:
-    // Standard cache just overrides never-cache
-    if (this->CheckForMatch(h_rdata, result->never_line) == true) {
-      result->never_cache = false;
-      result->never_line  = this->line_num;
-      match               = true;
-    }
-    break;
-  case CacheControlType::IGNORE_NO_CACHE:
-  // We cover both client & server cases for this directive
-  //  FALLTHROUGH
-  case CacheControlType::IGNORE_CLIENT_NO_CACHE:
-    if (this->CheckForMatch(h_rdata, result->ignore_client_line) == true) {
-      result->ignore_client_no_cache = true;
-      result->ignore_client_line     = this->line_num;
-      match                          = true;
-    }
-    if (this->directive != CacheControlType::IGNORE_NO_CACHE) {
-      break;
-    }
-  // FALLTHROUGH
-  case CacheControlType::IGNORE_SERVER_NO_CACHE:
-    if (this->CheckForMatch(h_rdata, result->ignore_server_line) == true) {
-      result->ignore_server_no_cache = true;
-      result->ignore_server_line     = this->line_num;
-      match                          = true;
-    }
-    break;
-  case CacheControlType::PIN_IN_CACHE:
-    if (this->CheckForMatch(h_rdata, result->pin_line) == true) {
-      result->pin_in_cache_for = time_arg;
-      result->pin_line         = this->line_num;
-      match                    = true;
-    }
-    break;
-  case CacheControlType::TTL_IN_CACHE:
-    if (this->CheckForMatch(h_rdata, result->ttl_line) == true) {
-      result->ttl_in_cache = time_arg;
-      result->ttl_line     = this->line_num;
-      // ttl-in-cache overrides never-cache
-      result->never_cache = false;
-      result->never_line  = this->line_num;
-      match               = true;
-    }
-    break;
-  case CacheControlType::INVALID:
-  case CacheControlType::NUM_TYPES:
-  default:
-    // Should not get here
-    Warning("Impossible directive in CacheControlRecord::UpdateMatch");
-    ink_assert(0);
-    break;
-  }
+  CacheControlResult rule_result;
 
-  if (cache_responses_to_cookies >= 0) {
-    result->cache_responses_to_cookies = cache_responses_to_cookies;
+  rule_result.matched_rule_line = this->line_num;
+  if (cache_action == CacheControlType::NEVER_CACHE) {
+    rule_result.never_cache = true;
+    rule_result.never_line  = this->line_num;
+  } else if (cache_action == CacheControlType::STANDARD_CACHE) {
+    rule_result.never_cache = false;
+    rule_result.never_line  = this->line_num;
   }
-
-  if (match == true) {
-    char crtc_debug[80];
-    if (result->cache_responses_to_cookies >= 0) {
-      snprintf(crtc_debug, sizeof(crtc_debug), " [" TWEAK_CACHE_RESPONSES_TO_COOKIES "=%d]", result->cache_responses_to_cookies);
-    } else {
-      crtc_debug[0] = 0;
-    }
-
-    Dbg(dbg_ctl_cache_control, "Matched with for %s at line %d%s", CC_directive_str[static_cast<int>(this->directive)],
-        this->line_num, crtc_debug);
+  if (revalidate_after != CC_UNSET_TIME) {
+    rule_result.revalidate_after = revalidate_after;
+    rule_result.reval_line       = this->line_num;
   }
+  if (pin_in_cache_for != CC_UNSET_TIME) {
+    rule_result.pin_in_cache_for = pin_in_cache_for;
+    rule_result.pin_line         = this->line_num;
+  }
+  if (ttl_in_cache != CC_UNSET_TIME) {
+    rule_result.ttl_in_cache = ttl_in_cache;
+    rule_result.ttl_line     = this->line_num;
+    rule_result.never_cache  = false;
+    rule_result.never_line   = this->line_num;
+  }
+  rule_result.ignore_client_no_cache     = ignore_client_no_cache;
+  rule_result.ignore_server_no_cache     = ignore_server_no_cache;
+  rule_result.cache_responses_to_cookies = cache_responses_to_cookies;
+  *result                                = rule_result;
+
+  Dbg(dbg_ctl_cache_control, "Matched cache.yaml rule at line %d", this->line_num);
 }

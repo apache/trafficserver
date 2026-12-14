@@ -92,36 +92,48 @@ using CacheConfig = std::vector<CacheRule>;
 /**
  * Parser for cache rule configuration files.
  *
- * Both cache.yaml and the legacy cache.config syntax are supported. The file
- * extension is used first for format detection, with content inspection as a
- * fallback.
+ * traffic_server reads only cache.yaml. The legacy cache.config reader is kept
+ * so traffic_ctl can convert old files.
  */
 class CacheConfigParser
 {
 public:
-  enum class Format { YAML, Legacy };
-
   /**
-   * Parse a cache configuration file.
+   * Parse a cache.yaml file.
+   *
+   * The file is parsed as YAML whatever its name, so a legacy file is reported
+   * as a parse error rather than silently accepted.
    *
    * @param[in] filename Path to the configuration file.
-   * @param[out] format Detected input format, if requested.
    * @return The parsed rules and any diagnostics.
    */
-  ConfigResult<CacheConfig> parse(std::string const &filename, Format *format = nullptr) const;
+  ConfigResult<CacheConfig> parse(std::string const &filename) const;
 
   /**
-   * Parse cache configuration content.
+   * Parse cache.yaml content.
    *
    * @param[in] content Configuration content.
-   * @param[in] filename Name used for format detection.
-   * @param[out] format Detected input format, if requested.
    * @return The parsed rules and any diagnostics.
    */
-  ConfigResult<CacheConfig> parse_content(std::string_view content, std::string_view filename, Format *format = nullptr) const;
+  ConfigResult<CacheConfig> parse_content(std::string_view content) const;
+
+  /**
+   * Parse a legacy cache.config file, for conversion to cache.yaml.
+   *
+   * @param[in] filename Path to the legacy configuration file.
+   * @return The parsed rules and any diagnostics.
+   */
+  ConfigResult<CacheConfig> parse_legacy_file(std::string const &filename) const;
+
+  /**
+   * Parse legacy cache.config content, for conversion to cache.yaml.
+   *
+   * @param[in] content Legacy configuration content.
+   * @return The parsed rules and any diagnostics.
+   */
+  ConfigResult<CacheConfig> parse_legacy_content(std::string_view content) const;
 
 private:
-  Format                    detect_format(std::string_view content, std::string_view filename) const;
   ConfigResult<CacheConfig> parse_yaml(std::string_view content) const;
   ConfigResult<CacheConfig> parse_legacy(std::string_view content) const;
 };

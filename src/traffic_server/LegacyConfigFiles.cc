@@ -63,6 +63,13 @@ constexpr std::array LEGACY_CONFIG_FILES{
                    .legacy_extension = ".config",
                    .convert_command  = "traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml",
                    },
+  LegacyConfigFile{
+                   .legacy_name      = "cache.config",
+                   .replacement      = ts::filename::CACHE,
+                   .filename_record  = "proxy.config.cache.control.filename",
+                   .legacy_extension = ".config",
+                   .convert_command  = "traffic_ctl config convert cache cache.config cache.yaml",
+                   },
 };
 
 /**

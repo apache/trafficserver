@@ -59,12 +59,10 @@ cache:
 
 TEST_CASE("CacheConfigParser parses legacy cache.config", "[cache][config][legacy]")
 {
-  CacheConfigParser         parser;
-  CacheConfigParser::Format format;
-  auto                      result = parser.parse_content(LEGACY_CONFIG, "cache.config", &format);
+  CacheConfigParser parser;
+  auto              result = parser.parse_legacy_content(LEGACY_CONFIG);
 
   REQUIRE(result.ok());
-  CHECK(format == CacheConfigParser::Format::Legacy);
   REQUIRE(result.value.size() == 3);
 
   CHECK(result.value[0].match.dest_domain == "example.com");
@@ -83,12 +81,10 @@ TEST_CASE("CacheConfigParser parses legacy cache.config", "[cache][config][legac
 
 TEST_CASE("CacheConfigParser parses cache.yaml", "[cache][config][yaml]")
 {
-  CacheConfigParser         parser;
-  CacheConfigParser::Format format;
-  auto                      result = parser.parse_content(YAML_CONFIG, "cache.yaml", &format);
+  CacheConfigParser parser;
+  auto              result = parser.parse_content(YAML_CONFIG);
 
   REQUIRE(result.ok());
-  CHECK(format == CacheConfigParser::Format::YAML);
   REQUIRE(result.value.size() == 3);
 
   CHECK(result.value[0].match.dest_domain == "example.com");
@@ -100,55 +96,26 @@ TEST_CASE("CacheConfigParser parses cache.yaml", "[cache][config][yaml]")
   CHECK(result.value[2].action.ignore_client_no_cache == true);
 }
 
-TEST_CASE("CacheConfigParser detects the format of an extensionless file", "[cache][config][edge]")
+TEST_CASE("CacheConfigParser::parse_content reads only YAML", "[cache][config][yaml]")
 {
-  struct DetectCase {
-    char const               *description;
-    char const               *content;
-    CacheConfigParser::Format expected;
-  };
+  // traffic_server must not accept legacy rules, whatever the file is called.
+  CacheConfigParser parser;
+  auto              result = parser.parse_content(LEGACY_CONFIG);
 
-  auto const test_case = GENERATE(values<DetectCase>({
-    {.description = "legacy rule naming a cache host and port",
-     .content     = "url_regex=^https?://cache:8080/ action=never-cache\n",
-     .expected    = CacheConfigParser::Format::Legacy},
-    {.description = "legacy rule with a cache: value",
-     .content     = "# comment\ndest_domain=example.com tag=cache: action=never-cache\n",
-     .expected    = CacheConfigParser::Format::Legacy},
-    {.description = "top-level cache key",
-     .content     = "# comment\ncache:\n  - action:\n      cache: never\n",
-     .expected    = CacheConfigParser::Format::YAML  },
-    {.description = "quoted top-level cache key",
-     .content     = "\"cache\" :\r\n  - action:\r\n      revalidate: 1h\r\n",
-     .expected    = CacheConfigParser::Format::YAML  },
-    {.description = "top-level cache key with url_regex containing an equals sign",
-     .content     = "cache:\n  - match:\n      url_regex: ^http://example.com/\\?a=b\n    action:\n      cache: never\n",
-     .expected    = CacheConfigParser::Format::YAML  },
-  }));
-
-  CAPTURE(test_case.description);
-
-  CacheConfigParser         parser;
-  CacheConfigParser::Format format;
-  auto                      result = parser.parse_content(test_case.content, "cache_rules", &format);
-
-  CHECK(format == test_case.expected);
-  CHECK(result.ok());
-  CHECK(result.value.size() == 1);
+  CHECK_FALSE(result.ok());
 }
 
 TEST_CASE("CacheConfigParser converts all legacy fields", "[cache][config][legacy]")
 {
   CacheConfigParser parser;
   auto              result =
-    parser.parse_content("DEST_HOST=example.com port=443 scheme=https prefix=/assets suffix=js method=GET time=08:00-14:00 "
-                         "src_ip=192.0.2.1 iport=8443 tag=internal internal=FALSE action=STANDARD-CACHE\n"
-                         "dest_ip=192.0.2.2 action=ignore-client-no-cache\n"
-                         "host_regex=.*[.]example[.]com pin-in-cache=15m\n"
-                         "dest_domain=example.net ttl-in-cache=1d2h\n"
-                         "url_regex=example[.]org action=ignore-server-no-cache\n"
-                         "url=http://example.org/exact action=never-cache\n",
-                         "cache.config");
+    parser.parse_legacy_content("DEST_HOST=example.com port=443 scheme=https prefix=/assets suffix=js method=GET time=08:00-14:00 "
+                                "src_ip=192.0.2.1 iport=8443 tag=internal internal=FALSE action=STANDARD-CACHE\n"
+                                "dest_ip=192.0.2.2 action=ignore-client-no-cache\n"
+                                "host_regex=.*[.]example[.]com pin-in-cache=15m\n"
+                                "dest_domain=example.net ttl-in-cache=1d2h\n"
+                                "url_regex=example[.]org action=ignore-server-no-cache\n"
+                                "url=http://example.org/exact action=never-cache\n");
 
   REQUIRE(result.ok());
   REQUIRE(result.value.size() == 6);
@@ -173,7 +140,7 @@ TEST_CASE("CacheConfigParser converts all legacy fields", "[cache][config][legac
   CHECK(result.value[5].match.url == "http://example.org/exact");
   CHECK(result.value[5].match.primary_count() == 1);
 
-  auto reparsed = parser.parse_content(CacheConfigMarshaller{}.to_yaml(result.value), "cache.yaml");
+  auto reparsed = parser.parse_content(CacheConfigMarshaller{}.to_yaml(result.value));
 
   REQUIRE(reparsed.ok());
   REQUIRE(reparsed.value.size() == 6);
@@ -185,7 +152,7 @@ TEST_CASE("CacheConfigMarshaller round trips legacy rules through YAML", "[cache
 {
   CacheConfigParser     parser;
   CacheConfigMarshaller marshaller;
-  auto                  legacy = parser.parse_content(LEGACY_CONFIG, "cache.config");
+  auto                  legacy = parser.parse_legacy_content(LEGACY_CONFIG);
 
   REQUIRE(legacy.ok());
 
@@ -198,7 +165,7 @@ TEST_CASE("CacheConfigMarshaller round trips legacy rules through YAML", "[cache
   CHECK(yaml.find("cache_responses_to_cookies: 0") != std::string::npos);
   CHECK(yaml.find("ignore_no_cache: true") != std::string::npos);
 
-  auto reparsed = parser.parse_content(yaml, "cache.yaml");
+  auto reparsed = parser.parse_content(yaml);
   REQUIRE(reparsed.ok());
   REQUIRE(reparsed.value.size() == legacy.value.size());
   CHECK(reparsed.value[0].match.dest_domain == legacy.value[0].match.dest_domain);
@@ -227,7 +194,7 @@ TEST_CASE("CacheConfigMarshaller preserves optional boolean states", "[cache][co
     CHECK(yaml.find("internal:") == std::string::npos);
   }
 
-  auto reparsed = parser.parse_content(yaml, "cache.yaml");
+  auto reparsed = parser.parse_content(yaml);
 
   REQUIRE(reparsed.ok());
   REQUIRE(reparsed.value.size() == 1);
@@ -242,7 +209,7 @@ TEST_CASE("CacheConfigParser permits empty and match-all YAML", "[cache][config]
 {
   CacheConfigParser parser;
 
-  auto empty = parser.parse_content("", "cache.yaml");
+  auto empty = parser.parse_content("");
   REQUIRE(empty.ok());
   CHECK(empty.value.empty());
 
@@ -250,8 +217,7 @@ TEST_CASE("CacheConfigParser permits empty and match-all YAML", "[cache][config]
 cache:
   - action:
       revalidate: 30m
-)",
-                                        "cache.yaml");
+)");
   REQUIRE(match_all.ok());
   REQUIRE(match_all.value.size() == 1);
   CHECK(match_all.value[0].match.empty());
@@ -268,8 +234,7 @@ cache:
       url_regex: example
     action:
       cache: never
-)",
-                                               "cache.yaml");
+)");
   CHECK_FALSE(multiple_matches.ok());
 
   auto conflicting_actions = parser.parse_content(R"(
@@ -279,16 +244,14 @@ cache:
     action:
       cache: never
       ttl_in_cache: 1h
-)",
-                                                  "cache.yaml");
+)");
   CHECK_FALSE(conflicting_actions.ok());
 
   auto ineffective_action = parser.parse_content(R"(
 cache:
   - action:
       ignore_no_cache: false
-)",
-                                                 "cache.yaml");
+)");
   CHECK_FALSE(ineffective_action.ok());
 
   auto duplicate_action = parser.parse_content(R"(
@@ -298,11 +261,10 @@ cache:
     action:
       cache: never
       cache: standard
-)",
-                                               "cache.yaml");
+)");
   CHECK_FALSE(duplicate_action.ok());
 
-  auto invalid_legacy = parser.parse_content("dest_domain=example.com action=bogus\n", "cache.config");
+  auto invalid_legacy = parser.parse_legacy_content("dest_domain=example.com action=bogus\n");
   CHECK_FALSE(invalid_legacy.ok());
 
   auto embedded_newline = parser.parse_content(R"(
@@ -311,7 +273,6 @@ cache:
       dest_host: "example.com\ninjected=true"
     action:
       cache: never
-)",
-                                               "cache.yaml");
+)");
   CHECK_FALSE(embedded_newline.ok());
 }

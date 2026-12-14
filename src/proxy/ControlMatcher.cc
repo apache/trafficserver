@@ -427,7 +427,7 @@ RegexMatcher<Data, MatchResult>::NewEntry(matcher_line *line_info)
   ink_assert(pattern != nullptr);
 
   // Create the compiled regular expression. Name the directive, file and line rather
-  // than just the module: cache.config, parent.config and splitdns.config share this
+  // than just the module: cache.yaml, parent.config and splitdns.config share this
   // code, and host_regex and url_regex match different subjects, so which directive it
   // is determines the right rewrite for an unanchored pattern.
   char const *directive = line_info->line[0][line_info->dest_entry];

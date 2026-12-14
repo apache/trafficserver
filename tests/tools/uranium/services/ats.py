@@ -109,7 +109,6 @@ class ATS:
     """
 
     _CONFIG_FILENAMES = {
-        "cache_config": "cache.config",
         "hosting_config": "hosting.config",
         "ip_allow_lines": "ip_allow.yaml",
         "parent_config": "parent.config",
@@ -313,10 +312,6 @@ class ATS:
         """
 
         return ConfigFile(self._config_lines[name], self.config_directory / self._CONFIG_FILENAMES[name])
-
-    @property
-    def cache_config(self) -> ConfigFile:
-        return self._line_config("cache_config")
 
     @property
     def hosting_config(self) -> ConfigFile:
@@ -892,8 +887,6 @@ class ATS:
             records.setdefault("plugin", {})["compiler_path"] = str(compiler)
 
         configured_records = self.replace_placeholders(config.get("records_config", {}))
-        if "cache_config" in config and "cache_yaml" not in config:
-            configured_records.setdefault("proxy.config.cache.control.filename", "cache.config")
         records_path = paths["config"] / "records.yaml"
         write_yaml(records_path, merge_flat_records(configured_records, records))
         for document in config.get("records_documents", []):
@@ -1110,7 +1103,6 @@ class ATS:
 
         for key, filename in (
             ("parent_config", "parent.config"),
-            ("cache_config", "cache.config"),
             ("hosting_config", "hosting.config"),
             ("splitdns_config", "splitdns.config"),
         ):
@@ -1118,6 +1110,9 @@ class ATS:
             (config_dir / filename).write_text("\n".join(lines) + ("\n" if lines else ""))
         if "logging_yaml" in config:
             write_yaml(config_dir / "logging.yaml", config["logging_yaml"])
+        if "cache_config" in config:
+            # traffic_server refuses to start on a cache.config file.
+            raise ATSConfigError("cache_config is no longer supported; use cache_yaml")
         write_yaml(config_dir / "cache.yaml", self.replace_placeholders(config.get("cache_yaml", {"cache": []})))
         if "storage_yaml" in config:
             write_yaml(config_dir / "storage.yaml", config["storage_yaml"])
