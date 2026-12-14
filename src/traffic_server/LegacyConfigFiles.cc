@@ -54,6 +54,9 @@ struct LegacyConfigFile {
 
   /// traffic_ctl command, run from the configuration directory, that converts the old file.
   std::string_view convert_command;
+
+  /// Extra advice for when the convert command does not fit, or empty.
+  std::string_view hint = {};
 };
 
 constexpr std::array LEGACY_CONFIG_FILES{
@@ -63,6 +66,18 @@ constexpr std::array LEGACY_CONFIG_FILES{
                    .filename_record  = "proxy.config.ssl.server.multicert.filename",
                    .legacy_extension = ".config",
                    .convert_command  = "traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml",
+                   },
+  // The storage converter reads both files and accepts a missing volume.config.
+  LegacyConfigFile{
+                   .legacy_name     = "storage.config",
+                   .replacement     = ts::filename::STORAGE,
+                   .convert_command = "traffic_ctl config convert storage storage.config volume.config storage.yaml",
+                   },
+  LegacyConfigFile{
+                   .legacy_name     = "volume.config",
+                   .replacement     = ts::filename::STORAGE,
+                   .convert_command = "traffic_ctl config convert storage storage.config volume.config storage.yaml",
+                   .hint            = "If storage.config is already converted, add these volumes to storage.yaml by hand.",
                    },
 };
 
@@ -90,6 +105,9 @@ find_legacy_use(LegacyConfigFile const &entry, std::string const &config_dir, st
       .append("', then remove ")
       .append(entry.legacy_name)
       .append(".");
+    if (!entry.hint.empty()) {
+      problems.back().append(" ").append(entry.hint);
+    }
   }
 
   if (!entry.filename_record.empty()) {

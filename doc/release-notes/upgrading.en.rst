@@ -58,6 +58,21 @@ file. Convert an existing file with:
 
     traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml
 
+``storage.config`` and ``volume.config`` have been replaced by :file:`storage.yaml`.
+This conversion matters most: the stock :file:`storage.yaml` is a single 256M span
+in the cache directory, so a box that started on it would ignore its real cache
+disks. |TS| refuses to start while either old file is present. Convert both
+together with:
+
+.. code-block:: bash
+
+    traffic_ctl config convert storage storage.config volume.config storage.yaml
+
+``volume.config`` may be missing, in which case no volumes are created. Note
+that volume sizes in ``volume.config`` were megabytes, while sizes in
+:file:`storage.yaml` are bytes unless they carry a suffix; the converter handles
+this, but hand-written files must account for it.
+
 API Changes
 -----------
 
