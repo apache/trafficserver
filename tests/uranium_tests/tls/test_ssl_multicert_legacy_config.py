@@ -27,7 +27,7 @@ CONVERT_COMMAND = "traffic_ctl config convert ssl_multicert ssl_multicert.config
 LEGACY_LINE = "dest_ip=* ssl_cert_name=server.pem ssl_key_name=server.key\n"
 
 
-def test_legacy_file_in_config_dir(ats_factory: ATSFactory, tmp_path: Path) -> None:
+def test_ssl_multicert_legacy_file_in_config_dir(ats_factory: ATSFactory, tmp_path: Path) -> None:
     """A leftover ssl_multicert.config stops startup and names the convert command.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
@@ -47,7 +47,7 @@ def test_legacy_file_in_config_dir(ats_factory: ATSFactory, tmp_path: Path) -> N
     assert "Traffic Server is fully initialized" not in diags
 
 
-def test_record_names_legacy_file(ats_factory: ATSFactory) -> None:
+def test_ssl_multicert_record_names_legacy_file(ats_factory: ATSFactory) -> None:
     """A multicert filename record that names a .config file stops startup.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
