@@ -93,8 +93,8 @@ def test_body_factory_content_type(ats_factory: ATSFactory, services: ServiceFac
     assert re.search(r"(?im)^Content-Type:\s*text/plain\s*$", custom_headers)
 
 
-def test_body_factory_yaml_fallback_and_diagnostics(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
-    """Verify legacy fallback, precedence, unknown-key warning, and broken-YAML skip behavior.
+def test_body_factory_yaml_diagnostics_and_invalid_sets(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    """Verify unknown-key warnings and broken/unusable YAML skip behavior.
 
     :param ats_factory: Factory for isolated ATS processes.
     :param services: Factory for supporting test services.

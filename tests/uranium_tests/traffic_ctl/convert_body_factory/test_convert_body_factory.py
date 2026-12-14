@@ -52,3 +52,6 @@ def test_convert_body_factory(ats_factory: ATSFactory) -> None:
     convert("basic.info", "basic.yaml", _ats=_ats, _source=_source)
     convert("commented.info", "commented.yaml", _ats=_ats, _source=_source)
     convert("basic.info", "basic.yaml", output="body_factory.yaml", _ats=_ats, _source=_source)
+
+    missing = _ats.traffic_ctl("config", "convert", "body_factory", str(_source / "legacy_config" / "missing.info"), "-")
+    assert missing.returncode != 0

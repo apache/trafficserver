@@ -22,6 +22,7 @@
 */
 
 #include "ConvertConfigCommand.h"
+#include "TrafficCtlStatus.h"
 #include "config/ssl_multicert.h"
 #include "config/storage.h"
 #include "config/plugin_config.h"
@@ -215,6 +216,7 @@ ConvertConfigCommand::convert_body_factory()
       error_msg += std::string(result.errata.front().text());
     }
     _printer->write_output(error_msg);
+    App_Exit_Status_Code = CTRL_EX_ERROR;
     return;
   }
 
@@ -227,6 +229,7 @@ ConvertConfigCommand::convert_body_factory()
     std::ofstream out(_output_file);
     if (!out) {
       _printer->write_output("Failed to open output file '" + _output_file + "' for writing");
+      App_Exit_Status_Code = CTRL_EX_ERROR;
       return;
     }
     out << serialized << '\n';
