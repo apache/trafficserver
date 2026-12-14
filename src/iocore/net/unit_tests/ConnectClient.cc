@@ -44,7 +44,7 @@ namespace
   class ConnectClient : public Continuation
   {
   public:
-    ConnectClient(sockaddr const *dest, NetVCOptions const &opts);
+    ConnectClient(sockaddr const *dest, NetVCOptions const &opts, std::function<void(NetVConnection &)> on_handshake_complete);
 
     // The client must not be used after this returns.
     ConnectResult connect();
@@ -62,27 +62,30 @@ namespace
     void        release_connection();
     static void free_buffer(MIOBuffer *&buf);
 
-    IpEndpoint                  _dest;
-    NetVCOptions                _opts;
-    Event                      *_deadline        = nullptr;
-    Action                     *_pending_connect = nullptr;
-    bool                        _connect_answered{false};
-    NetVConnection             *_vc        = nullptr;
-    MIOBuffer                  *_write_buf = nullptr;
-    MIOBuffer                  *_read_buf  = nullptr;
-    bool                        _reported{false};
-    ConnectResult               _result{ConnectResult::timed_out};
-    std::promise<ConnectResult> _done;
+    IpEndpoint                            _dest;
+    NetVCOptions                          _opts;
+    std::function<void(NetVConnection &)> _on_handshake_complete;
+    Event                                *_deadline        = nullptr;
+    Action                               *_pending_connect = nullptr;
+    bool                                  _connect_answered{false};
+    NetVConnection                       *_vc        = nullptr;
+    MIOBuffer                            *_write_buf = nullptr;
+    MIOBuffer                            *_read_buf  = nullptr;
+    bool                                  _reported{false};
+    ConnectResult                         _result{ConnectResult::timed_out};
+    std::promise<ConnectResult>           _done;
   };
 } // namespace
 
 ConnectResult
-connect_tls(sockaddr const *destination, NetVCOptions const &opts)
+connect_tls(sockaddr const *destination, NetVCOptions const &opts, std::function<void(NetVConnection &)> on_handshake_complete)
 {
-  return (new ConnectClient(destination, opts))->connect();
+  return (new ConnectClient(destination, opts, std::move(on_handshake_complete)))->connect();
 }
 
-ConnectClient::ConnectClient(sockaddr const *dest, NetVCOptions const &opts) : Continuation(new_ProxyMutex())
+ConnectClient::ConnectClient(sockaddr const *dest, NetVCOptions const &opts,
+                             std::function<void(NetVConnection &)> on_handshake_complete)
+  : Continuation(new_ProxyMutex()), _on_handshake_complete{std::move(on_handshake_complete)}
 {
   _dest.assign(dest);
   _opts = opts;
@@ -137,6 +140,9 @@ ConnectClient::handle(int event, void *data)
   case VC_EVENT_WRITE_READY:
     break;
   case VC_EVENT_WRITE_COMPLETE:
+    if (_on_handshake_complete) {
+      _on_handshake_complete(*_vc);
+    }
     finish(ConnectResult::handshake_completed);
     break;
   // A stalled handshake is not a rejection, so a test expecting one does not pass on a hang.
