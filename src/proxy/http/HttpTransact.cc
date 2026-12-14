@@ -3891,6 +3891,11 @@ HttpTransact::can_remember_uncacheable(State *s)
   if (request.presence(MIME_PRESENCE_COOKIE) && s->txn_conf->cache_responses_to_cookies != 1) {
     return false;
   }
+  // A response to a request with Authorization may be kept out of the cache by that header alone
+  // (see is_response_cacheable()), which says nothing about a request without it.
+  if (s->txn_conf->cache_ignore_auth == 0 && request.presence(MIME_PRESENCE_AUTHORIZATION)) {
+    return false;
+  }
   if (s->client_info.is_transparent && !s->dns_info.cta_validated_p) {
     return false;
   }
