@@ -58,6 +58,16 @@ file. Convert an existing file with:
 
     traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml
 
+``plugin.config`` has been replaced by :file:`plugin.yaml`, and |TS| no longer
+falls back to ``plugin.config`` when :file:`plugin.yaml` is missing. Without a
+:file:`plugin.yaml`, |TS| loads no global plugins. Commented-out lines are
+converted to ``enabled: false`` entries unless ``--skip-disabled`` is passed.
+Convert an existing file with:
+
+.. code-block:: bash
+
+    traffic_ctl config convert plugin_config plugin.config plugin.yaml
+
 API Changes
 -----------
 

@@ -23,20 +23,21 @@ plugin.yaml
 
 .. configfile:: plugin.yaml
 
-The :file:`plugin.yaml` file provides a YAML-based alternative to
-:file:`plugin.config` for configuring global plugins available to |TS|.
+The :file:`plugin.yaml` file configures the global plugins available to |TS|.
 Global plugins are loaded at startup and have global effect on all
 transactions. This is in contrast to plugins specified in
 :file:`remap.config` or :file:`remap.yaml`, whose effects are limited to
 specific mapping rules.
 
-Configuration File Fallback
-============================
+Missing File and plugin.config
+==============================
 
-|TS| will attempt to load :file:`plugin.yaml` first. If this file is
-not found, it will fall back to loading :file:`plugin.config`. If both
-files exist, only :file:`plugin.yaml` will be used. This allows for a
-gradual migration from the legacy configuration format to YAML.
+If :file:`plugin.yaml` is not found, |TS| starts with no global plugins.
+|TS| no longer reads the legacy :file:`plugin.config` format, and refuses
+to start while a :file:`plugin.config` is present in the configuration
+directory. Convert it with
+``traffic_ctl config convert plugin_config plugin.config plugin.yaml``,
+then remove it.
 
 Format
 ======

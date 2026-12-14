@@ -1,0 +1,21 @@
+#
+# plugin.yaml
+#
+# Documentation:
+#    https://docs.trafficserver.apache.org/en/latest/admin-guide/files/plugin.yaml.en.html
+#
+# Global plugins, loaded at startup in the order listed. Each entry needs a
+# path to the plugin shared object, absolute or relative to the plugin
+# directory, and may set enabled, params, config and load_order.
+#
+# Example:
+#
+# plugins:
+#   - path: stats_over_http.so
+#   - path: header_rewrite.so
+#     params:
+#       - etc/trafficserver/header_rewrite.conf
+#   - path: abuse.so
+#     enabled: false
+#
+plugins: []

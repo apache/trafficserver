@@ -37,7 +37,7 @@ import yaml
 
 from ..process import ManagedProcess, return_codes
 from ..utils import tcp_open
-from .ats_config import ATSConfigError, format_plugin_entry, merge_flat_records, write_yaml
+from .ats_config import ATSConfigError, merge_flat_records, plugin_yaml_document, write_yaml
 from .context import CommandResult, ProceduralContext
 
 
@@ -113,7 +113,7 @@ class ATS:
         "hosting_config": "hosting.config",
         "ip_allow_lines": "ip_allow.yaml",
         "parent_config": "parent.config",
-        "plugin_config": "plugin.config",
+        "plugin_config": "plugin.yaml",
         "remap_config": "remap.config",
         "remap_yaml_lines": "remap.yaml",
         "splitdns_config": "splitdns.config",
@@ -332,6 +332,8 @@ class ATS:
 
     @property
     def plugin_config(self) -> ConfigFile:
+        """Global plugins as command lines, a plugin followed by its arguments, written to plugin.yaml."""
+
         return self._line_config("plugin_config")
 
     @property
@@ -1087,8 +1089,8 @@ class ATS:
         """
 
         config_dir = paths["config"]
-        plugin_lines = [format_plugin_entry(self.replace_placeholders(entry)) for entry in config.get("plugin_config", [])]
-        (config_dir / "plugin.config").write_text("\n".join(plugin_lines) + ("\n" if plugin_lines else ""))
+        plugin_entries = [self.replace_placeholders(entry) for entry in config.get("plugin_config", [])]
+        write_yaml(config_dir / "plugin.yaml", plugin_yaml_document(plugin_entries))
         for plugin_value in config.get("copy_custom_plugin", []):
             source = self._context.runtime.resolve_artifact(self._test_directory, str(plugin_value))
             if not source.is_file():

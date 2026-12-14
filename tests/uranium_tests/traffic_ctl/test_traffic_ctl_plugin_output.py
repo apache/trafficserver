@@ -44,8 +44,8 @@ def test_traffic_ctl_plugin_output(ats: ATS, populated: bool) -> None:
         if populated
         else []
     )
-    assert json.loads(result.stdout)["result"] == {"data": {"source": "plugin.config", "plugins": plugins}}
+    assert json.loads(result.stdout)["result"] == {"data": {"source": "plugin.yaml", "plugins": plugins}}
     result = ats.traffic_ctl("plugin", "list")
     assert result.returncode == 0, result.output
-    for text in ["source: plugin.config", "xdebug.so", "stats_over_http.so", "loaded"] if populated else ["source: plugin.config"]:
+    for text in ["source: plugin.yaml", "xdebug.so", "stats_over_http.so", "loaded"] if populated else ["source: plugin.yaml"]:
         assert text in result.stdout

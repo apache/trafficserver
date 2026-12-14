@@ -27,7 +27,6 @@ namespace filename
 {
   constexpr const char *STORAGE     = "storage.yaml";
   constexpr const char *RECORDS     = "records.yaml";
-  constexpr const char *PLUGIN      = "plugin.config";
   constexpr const char *PLUGIN_YAML = "plugin.yaml";
 
   // These still need to have their corresponding records.yaml settings removed.
