@@ -18,6 +18,6 @@
 add_executable(test_stek_share_state_machine test_state_machine.cc)
 
 target_include_directories(test_stek_share_state_machine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
-target_link_libraries(test_stek_share_state_machine PRIVATE nuraft::nuraft Catch2::Catch2WithMain)
+target_link_libraries(test_stek_share_state_machine PRIVATE OpenSSL::SSL nuraft::nuraft Catch2::Catch2WithMain)
 
 add_catch2_test(NAME test_stek_share_state_machine COMMAND test_stek_share_state_machine)
