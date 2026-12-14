@@ -1,0 +1,54 @@
+/** @file
+ *
+ *  Selection between legacy-format configuration files and their YAML replacements.
+ *
+ *
+ *  @par License
+ *
+ *  Licensed to the Apache Software Foundation (ASF) under one
+ *  or more contributor license agreements.  See the NOTICE file
+ *  distributed with this work for additional information
+ *  regarding copyright ownership.  The ASF licenses this file
+ *  to you under the Apache License, Version 2.0 (the
+ *  "License"); you may not use this file except in compliance
+ *  with the License.  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+#pragma once
+
+#include <string>
+#include <string_view>
+
+/**
+ * Check the configuration files that moved to YAML before anything loads them.
+ *
+ * A legacy-format file is still read when it is the only one present, with a
+ * deprecation warning naming the traffic_ctl command that converts it. When both
+ * the legacy file and its YAML replacement exist, traffic_server cannot tell which
+ * one the operator means, so it stops with an Emergency that names each pair and
+ * its convert command.
+ *
+ * Call after records are loaded so the configuration directory and filename records
+ * are known.
+ */
+void check_legacy_config_files();
+
+/**
+ * The configuration file to read for @a replacement.
+ *
+ * This is the YAML file, or the legacy-format file it replaces when only the legacy
+ * file exists or the filename record names a legacy-format file. Loaders call this
+ * on every load so a reload sees the same choice that startup checked.
+ *
+ * @param[in] replacement The YAML file name, for example @c ts::filename::SSL_MULTICERT.
+ * @return The absolute path of the file to read. It need not exist.
+ */
+std::string resolve_legacy_config_path(std::string_view replacement);
