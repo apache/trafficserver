@@ -2,7 +2,7 @@
 
   Unit tests for shared remap configuration parsing and marshalling.
 
-  @section license License
+  @par License
 
   Licensed to the Apache Software Foundation (ASF) under one
   or more contributor license agreements.  See the NOTICE file
