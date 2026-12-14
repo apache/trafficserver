@@ -1111,9 +1111,12 @@ class ATS:
         if "logging_yaml" in config:
             write_yaml(config_dir / "logging.yaml", config["logging_yaml"])
         if "cache_config" in config:
-            # traffic_server refuses to start on a cache.config file.
-            raise ATSConfigError("cache_config is no longer supported; use cache_yaml")
-        write_yaml(config_dir / "cache.yaml", self.replace_placeholders(config.get("cache_yaml", {"cache": []})))
+            lines = [str(self.replace_placeholders(line)) for line in config["cache_config"]]
+            (config_dir / "cache.config").write_text("\n".join(lines) + ("\n" if lines else ""))
+        # traffic_server reads a cache.config only when no cache.yaml is beside it, so the
+        # default cache.yaml is written only for tests that do not supply legacy rules.
+        if "cache_yaml" in config or "cache_config" not in config:
+            write_yaml(config_dir / "cache.yaml", self.replace_placeholders(config.get("cache_yaml", {"cache": []})))
         if "storage_yaml" in config:
             write_yaml(config_dir / "storage.yaml", config["storage_yaml"])
         if "storage_lines" in config:

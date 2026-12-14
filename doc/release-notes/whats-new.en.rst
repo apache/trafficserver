@@ -176,7 +176,7 @@ Features
 
 * Add :file:`cache.yaml` as the default cache-rule configuration. Rules use
   first-match semantics so actions from multiple matching rules are not
-  combined. |TS| no longer reads ``cache.config``; use
+  combined. ``cache.config`` is deprecated; use
   ``traffic_ctl config convert cache`` to convert legacy files.
 * Add :file:`plugin.yaml`, a YAML-based replacement for :file:`plugin.config`.
   New features include disabling plugins without deleting lines

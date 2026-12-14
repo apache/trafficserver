@@ -173,10 +173,13 @@ Multiple actions may be set by one rule:
 Migration from cache.config
 ===========================
 
-|TS| no longer reads ``cache.config``, and refuses to start while one is present
-in the configuration directory or while ``proxy.config.cache.control.filename``
-names a ``.config`` file. Use :option:`traffic_ctl config convert` to convert an
-existing ``cache.config`` file, then remove the old file:
+``cache.config`` is deprecated. |TS| still reads it, with a warning, when
+``proxy.config.cache.control.filename`` names a ``.config`` file or when
+``cache.config`` is in the configuration directory and :file:`cache.yaml` is
+not. Its rules keep their additive semantics. |TS| refuses to start when
+``cache.config`` and :file:`cache.yaml` are both present. Use
+:option:`traffic_ctl config convert` to convert an existing ``cache.config``
+file, then remove the old file:
 
 .. code-block:: bash
 

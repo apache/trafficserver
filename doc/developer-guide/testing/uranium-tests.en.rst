@@ -538,6 +538,9 @@ The ``urtest`` section configures the test environment:
   - **records_config**: Dictionary of records.config settings
   - **remap_config**: List of remap rules (string or dict format)
   - **cache_yaml**: Structured cache.yaml document with first-match rules
+  - **cache_config**: List of deprecated, additive cache.config rules. Without
+    cache_yaml, no cache.yaml is written so ATS reads the lone cache.config;
+    with both, ATS refuses to start
   - **hosting_config**: List of hosting.config rules
   - **environment**: Dictionary of environment variables for the ATS process
   - **copy_to_config_dir**: List of files/directories to copy to ATS config directory

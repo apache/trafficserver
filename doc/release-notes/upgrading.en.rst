@@ -62,8 +62,8 @@ format. Convert an existing file with:
     traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml
 
 ``cache.config`` has been replaced by :file:`cache.yaml`.
-``proxy.config.cache.control.filename`` now defaults to ``cache.yaml``, and
-|TS| refuses to start if it names a ``.config`` file. Convert an existing file
+``proxy.config.cache.control.filename`` now defaults to ``cache.yaml``. A value
+naming a ``.config`` file is read in the old format. Convert an existing file
 with:
 
 .. code-block:: bash
