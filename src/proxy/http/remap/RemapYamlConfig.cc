@@ -81,13 +81,13 @@ parse_yaml_volume(const YAML::Node &node, url_mapping *url_mapping)
 
   if (node.IsScalar()) {
     try {
-      return append_volume(node.as<int>());
+      if (auto errata = append_volume(node.as<int>()); !errata.is_ok()) {
+        return errata;
+      }
     } catch (std::exception const &) {
       return swoc::Errata("invalid volume value '{}'", node.Scalar());
     }
-  }
-
-  if (node.IsSequence()) {
+  } else if (node.IsSequence()) {
     for (auto const &item : node) {
       if (!item.IsScalar()) {
         return swoc::Errata("volume sequence entries must be scalars");
@@ -306,15 +306,28 @@ remap_validate_yaml_filter_args(acl_filter_rule **rule_pp, const YAML::Node &nod
     return {};
   };
 
+  // Like src_ip, each category key takes one category or a sequence of them.
+  auto parse_src_ip_categories = [&](const YAML::Node &categories, bool invert) -> swoc::Errata {
+    if (categories.IsSequence()) {
+      for (const auto &category : categories) {
+        if (auto errata = parse_src_ip_category(category.as<std::string>(), invert); !errata.is_ok()) {
+          return errata;
+        }
+      }
+      return {};
+    }
+    return parse_src_ip_category(categories.as<std::string>(), invert);
+  };
+
   if (node["src_ip_category"]) {
-    auto errata = parse_src_ip_category(node["src_ip_category"].as<std::string>(), false);
+    auto errata = parse_src_ip_categories(node["src_ip_category"], false);
     if (!errata.is_ok()) {
       return errata;
     }
   }
 
   if (node["src_ip_category_invert"]) {
-    auto errata = parse_src_ip_category(node["src_ip_category_invert"].as<std::string>(), true);
+    auto errata = parse_src_ip_categories(node["src_ip_category_invert"], true);
     if (!errata.is_ok()) {
       return errata;
     }
@@ -452,8 +465,18 @@ parse_map_referer(const YAML::Node &node, url_mapping *url_mapping)
   ats_scoped_str redirect_url(ats_strdup(url.c_str()));
   url_mapping->redir_chunk_list = redirect_tag_str::parse_format_redirect_url(redirect_url.get());
 
-  if (!node["regex"] || !node["regex"].IsSequence()) {
+  // A rule with only a redirect URL has no referer patterns, as in remap.config.
+  if (!node["regex"]) {
+    return {};
+  }
+  if (!node["regex"].IsSequence()) {
     return swoc::Errata("'regex' field must be sequence");
+  }
+
+  // Referers are matched in the order the patterns are written, so each one goes at the tail.
+  referer_info **tail = &url_mapping->referer_list;
+  while (*tail != nullptr) {
+    tail = &(*tail)->next;
   }
 
   referer_info *ri;
@@ -479,8 +502,8 @@ parse_map_referer(const YAML::Node &node, url_mapping *url_mapping)
       }
     }
     if (ri) {
-      ri->next                  = url_mapping->referer_list;
-      url_mapping->referer_list = ri;
+      *tail = ri;
+      tail  = &ri->next;
     }
   }
   return {};
@@ -713,8 +736,10 @@ parse_yaml_remap_fragment(const char *path, BUILD_TABLE_INFO *bti)
   Dbg(dbg_ctl_url_rewrite, "[%s] including remap configuration from %s", __func__, path);
   success = remap_parse_yaml_bti(path, &nbti);
 
-  // The sub-parse might have updated the rules list, so push it up to the parent parse.
+  // The sub-parse might have updated the rules list, so push it up to the parent parse. The parent
+  // owns the list, so take it back from nbti before its destructor would free it.
   bti->rules_list = nbti.rules_list;
+  nbti.rules_list = nullptr;
 
   if (success) {
     // register the included file with the management subsystem so that we can correctly
@@ -1045,6 +1070,24 @@ MAP_ERROR:
   return swoc::Errata(errStr);
 }
 
+namespace
+{
+/// The annotation texts of @a errata joined into one log message, or "unknown error" if there are none.
+std::string
+errata_text(swoc::Errata const &errata)
+{
+  std::string text;
+
+  for (auto const &annotation : errata) {
+    if (!text.empty()) {
+      text += "; ";
+    }
+    text += std::string(annotation.text());
+  }
+  return text.empty() ? std::string{"unknown error"} : text;
+}
+} // namespace
+
 bool
 remap_parse_yaml_bti(const char *path, BUILD_TABLE_INFO *bti, ConfigContext ctx)
 {
@@ -1060,17 +1103,14 @@ remap_parse_yaml_bti(const char *path, BUILD_TABLE_INFO *bti, ConfigContext ctx)
       return true;
     }
 
-    if (!parse_result.ok()) {
-      std::string error_text;
-      for (auto const &annotation : parse_result.errata) {
-        if (!error_text.empty()) {
-          error_text += "; ";
-        }
-        error_text += std::string(annotation.text());
-      }
-      CfgLoadLog(ctx, DL_Error, "Failed to parse remap config file %s: %s", path,
-                 error_text.empty() ? "unknown error" : error_text.c_str());
+    if (config::RemapParser::has_error(parse_result.errata)) {
+      CfgLoadLog(ctx, DL_Error, "Failed to parse remap config file %s: %s", path, errata_text(parse_result.errata).c_str());
       return false;
+    }
+    // Whatever the translation skipped, such as an unknown option on a rule without an ACL, is
+    // logged so that an operator can see what the loaded rules leave out.
+    for (auto const &annotation : parse_result.errata) {
+      CfgLoadLog(ctx, DL_Warning, "%s: %.*s", path, static_cast<int>(annotation.text().size()), annotation.text().data());
     }
 
     if (config.IsNull()) {
@@ -1103,19 +1143,25 @@ remap_parse_yaml_bti(const char *path, BUILD_TABLE_INFO *bti, ConfigContext ctx)
       return false;
     }
 
-    // Parse each remap rule. The rule number lets an operator find the entry in remap.yaml, or the
-    // corresponding rule line in a remap.config that was translated to the remap.yaml form.
-    int rule_number = 0;
+    // Parse each remap rule. A rule translated from remap.config is reported by its line in that
+    // file, and a remap.yaml rule by its position in the remap sequence.
+    auto const &source_lines = parser.entry_source_lines();
+    size_t      rule_index   = 0;
     for (const auto &rule : config["remap"]) {
-      ++rule_number;
       // Reset bti state for each rule (but keep rules_list for named filters)
       bti->reset();
 
       auto errata = parse_yaml_remap_rule(rule, bti);
       if (!errata.is_ok()) {
-        CfgLoadLog(ctx, DL_Error, "Failed to parse remap rule %d in %s", rule_number, path);
+        if (rule_index < source_lines.size()) {
+          CfgLoadLog(ctx, DL_Error, "Failed to parse remap rule on line %d of %s: %s", source_lines[rule_index], path,
+                     errata_text(errata).c_str());
+        } else {
+          CfgLoadLog(ctx, DL_Error, "Failed to parse remap rule %zu in %s: %s", rule_index + 1, path, errata_text(errata).c_str());
+        }
         return false;
       }
+      ++rule_index;
     }
 
     IpAllow::enableAcceptCheck(bti->accept_check_p);

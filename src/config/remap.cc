@@ -23,6 +23,7 @@
 
 #include "config/remap.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cctype>
 #include <cstring>
@@ -42,6 +43,10 @@ namespace
 
 constexpr swoc::Errata::Severity ERRATA_NOTE_SEV{static_cast<swoc::Errata::severity_type>(DL_Note)};
 constexpr swoc::Errata::Severity ERRATA_ERROR_SEV{static_cast<swoc::Errata::severity_type>(DL_Error)};
+
+/// The most rule fields, and separately the most @c @ options, one remap.config line may hold.
+/// A line past either limit is refused, as traffic_server has always refused it.
+constexpr size_t MAX_LINE_ARGS = 2048;
 
 struct ParsedOption {
   std::string key;
@@ -84,6 +89,34 @@ append_scalar_or_promote(YAML::Node &node, char const *key, std::string const &v
   seq.push_back(node[key].as<std::string>());
   seq.push_back(value);
   node[key] = seq;
+}
+
+std::string
+to_lower_ascii(std::string_view text)
+{
+  std::string lowered{text};
+
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
+  return lowered;
+}
+
+/// Whether @a errata holds an annotation severe enough that the remap file must not be used.
+bool
+has_error(swoc::Errata const &errata)
+{
+  return errata.has_severity() && errata.severity() >= ERRATA_ERROR_SEV;
+}
+
+/// The text of the first annotation in @a errata severe enough to fail the parse.
+std::string_view
+first_error_text(swoc::Errata const &errata)
+{
+  for (auto const &annotation : errata) {
+    if (annotation.severity(ERRATA_NOTE_SEV) >= ERRATA_ERROR_SEV) {
+      return annotation.text();
+    }
+  }
+  return errata.empty() ? std::string_view{} : errata.front().text();
 }
 
 std::string
@@ -133,10 +166,12 @@ remap_type_base(std::string_view type)
   return type.starts_with("regex_") ? type.substr(6) : type;
 }
 
+/// Split a remap.config @c @key=value option. Option names are case-insensitive, as they were in the
+/// remap.config loader, so the key is lower-cased; the value keeps its spelling.
 std::optional<ParsedOption>
 parse_option(std::string_view raw)
 {
-  if (raw == "internal") {
+  if (to_lower_ascii(raw) == "internal") {
     return ParsedOption{"internal", "", false, false};
   }
 
@@ -146,7 +181,7 @@ parse_option(std::string_view raw)
   }
 
   ParsedOption option;
-  option.key       = std::string{raw.substr(0, pos)};
+  option.key       = to_lower_ascii(raw.substr(0, pos));
   option.value     = std::string{raw.substr(pos + 1)};
   option.has_value = true;
 
@@ -279,15 +314,16 @@ parse_volume_value(std::string_view raw, YAML::Node target)
 swoc::Errata
 parse_rule_options(YAML::Node &entry, std::vector<std::string> const &options)
 {
-  swoc::Errata errata;
-  YAML::Node   acl_filter{YAML::NodeType::Map};
-  YAML::Node   plugins{YAML::NodeType::Sequence};
-  int          current_plugin_idx = -1;
+  swoc::Errata             errata;
+  YAML::Node               acl_filter{YAML::NodeType::Map};
+  YAML::Node               plugins{YAML::NodeType::Sequence};
+  int                      current_plugin_idx = -1;
+  std::vector<std::string> unknown_options;
 
   for (auto const &raw_option : options) {
     auto parsed = parse_option(raw_option);
     if (!parsed.has_value()) {
-      errata.note(ERRATA_NOTE_SEV, "ignoring invalid remap option '@{}'", raw_option);
+      unknown_options.push_back(raw_option);
       continue;
     }
 
@@ -358,7 +394,17 @@ parse_rule_options(YAML::Node &entry, std::vector<std::string> const &options)
       continue;
     }
 
-    errata.note(ERRATA_NOTE_SEV, "ignoring invalid remap option '@{}'", raw_option);
+    unknown_options.push_back(raw_option);
+  }
+
+  // An unknown option on a rule with ACL options is most likely a misspelled ACL option, so
+  // ignoring it could leave the rule with a looser ACL than intended. Elsewhere it is ignored.
+  for (auto const &raw_option : unknown_options) {
+    if (acl_filter.size() > 0) {
+      errata.note(ERRATA_ERROR_SEV, "Unknown option - \"{}\"", raw_option);
+    } else {
+      errata.note(ERRATA_NOTE_SEV, "ignoring invalid remap option '@{}'", raw_option);
+    }
   }
 
   if (acl_filter.size() > 0) {
@@ -399,12 +445,26 @@ parse_filter_directive(YAML::Node remap_entries, std::string const &directive, s
       errata.note(std::move(acl_errata));
     }
 
-    if (!errata.is_ok()) {
+    if (has_error(errata)) {
       return errata;
     }
 
     entry["define_filter"][params[1]] = filter;
     remap_entries.push_back(entry);
+    return errata;
+  }
+
+  if (directive == ".include") {
+    if (params.size() < 2) {
+      errata.note(ERRATA_ERROR_SEV, "directive \"{}\" must have a path argument", directive);
+      return errata;
+    }
+    // Every named file is included, in the order written.
+    for (size_t i = 1; i < params.size(); ++i) {
+      YAML::Node include{YAML::NodeType::Map};
+      include["include"] = params[i];
+      remap_entries.push_back(include);
+    }
     return errata;
   }
 
@@ -419,8 +479,6 @@ parse_filter_directive(YAML::Node remap_entries, std::string const &directive, s
     entry["activate_filter"] = params[1];
   } else if (is_deactivate_filter_directive(directive)) {
     entry["deactivate_filter"] = params[1];
-  } else if (directive == ".include") {
-    entry["include"] = params[1];
   } else {
     errata.note(ERRATA_ERROR_SEV, "unknown directive \"{}\"", directive);
     return errata;
@@ -448,8 +506,11 @@ parse_legacy_line(YAML::Node remap_entries, std::vector<std::string> const &para
     return errata;
   }
 
-  YAML::Node entry{YAML::NodeType::Map};
-  entry["type"] = params[0];
+  // Mapping types are case-insensitive, so the type is lower-cased for the comparisons below and for
+  // the remap.yaml output.
+  std::string const type = to_lower_ascii(params[0]);
+  YAML::Node        entry{YAML::NodeType::Map};
+  entry["type"] = type;
 
   std::string from_url = params[1];
   if (from_url.size() >= 2 && from_url.ends_with("//")) {
@@ -460,7 +521,7 @@ parse_legacy_line(YAML::Node remap_entries, std::vector<std::string> const &para
   entry["from"]["url"] = from_url;
   entry["to"]["url"]   = params[2];
 
-  if (remap_type_base(params[0]) == "map_with_referer") {
+  if (remap_type_base(type) == "map_with_referer") {
     if (params.size() < 4) {
       errata.note(ERRATA_ERROR_SEV, "map_with_referer requires a redirect URL");
       return errata;
@@ -478,7 +539,7 @@ parse_legacy_line(YAML::Node remap_entries, std::vector<std::string> const &para
 
   auto option_errata = parse_rule_options(entry, options);
   errata.note(std::move(option_errata));
-  if (!errata.is_ok()) {
+  if (has_error(errata)) {
     return errata;
   }
 
@@ -491,10 +552,18 @@ parse_legacy_line(YAML::Node remap_entries, std::vector<std::string> const &para
 namespace config
 {
 
+bool
+RemapParser::has_error(swoc::Errata const &errata)
+{
+  return ::has_error(errata);
+}
+
 ConfigResult<RemapConfig>
 RemapParser::parse(std::string const &filename)
 {
   ConfigResult<RemapConfig> result;
+
+  _entry_lines.clear();
 
   std::error_code ec;
   std::string     content = swoc::file::load(filename, ec);
@@ -515,6 +584,7 @@ RemapParser::parse(std::string const &filename)
 ConfigResult<RemapConfig>
 RemapParser::parse_content(std::string_view content, std::string const &filename)
 {
+  _entry_lines.clear();
   if (content.empty()) {
     return {make_empty_remap_config(), {}};
   }
@@ -565,7 +635,7 @@ RemapParser::parse_yaml(std::string_view content) const
 }
 
 ConfigResult<RemapConfig>
-RemapParser::parse_legacy(std::string_view content) const
+RemapParser::parse_legacy(std::string_view content)
 {
   ConfigResult<RemapConfig> result;
   result.value = make_empty_remap_config();
@@ -608,13 +678,23 @@ RemapParser::parse_legacy(std::string_view content) const
       }
     }
 
-    auto line_errata = parse_legacy_line(result.value["remap"], params, options);
-    if (!line_errata.is_ok()) {
-      result.errata.note(ERRATA_ERROR_SEV, "error on line {} - {}", line_no, line_errata.front().text());
+    if (params.size() > MAX_LINE_ARGS || options.size() > MAX_LINE_ARGS) {
+      result.errata.note(ERRATA_ERROR_SEV, "too many arguments on line {} (at most {} fields and {} options)", line_no,
+                         MAX_LINE_ARGS, MAX_LINE_ARGS);
       return result;
     }
 
-    result.errata.note(std::move(line_errata));
+    YAML::Node remap_entries = result.value["remap"];
+    auto       line_errata   = parse_legacy_line(remap_entries, params, options);
+    if (has_error(line_errata)) {
+      result.errata.note(ERRATA_ERROR_SEV, "error on line {} - {}", line_no, first_error_text(line_errata));
+      return result;
+    }
+    _entry_lines.resize(remap_entries.size(), line_no);
+
+    for (auto const &annotation : line_errata) {
+      result.errata.note(annotation.severity(ERRATA_NOTE_SEV), "line {} - {}", line_no, annotation.text());
+    }
   }
 
   return result;

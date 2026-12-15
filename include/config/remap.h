@@ -25,6 +25,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <yaml-cpp/yaml.h>
 
@@ -66,12 +67,41 @@ public:
    */
   ConfigResult<RemapConfig> parse_content(std::string_view content, std::string const &filename = "remap.yaml");
 
+  /**
+   * Whether a parse result's @a errata means the file must not be used.
+   *
+   * The parser marks a problem that stops the conversion as an error and one it skips past as a
+   * note. This tests that severity directly, so traffic_server and traffic_ctl agree on a file
+   * whatever failure severity each process sets for @c swoc::Errata.
+   *
+   * @param[in] errata The errata of a parse result.
+   * @return @c true if @a errata holds an error.
+   */
+  static bool has_error(swoc::Errata const &errata);
+
+  /**
+   * The remap.config line each entry of the last parse came from.
+   *
+   * Entry @c i of the returned list is the line of the @c i th element of the @c remap sequence.
+   * One line can yield several entries, for example a @c .include naming several files. The list
+   * is empty when the last parse read YAML, since a YAML loader reports its own positions.
+   *
+   * @return The 1-based source line of each translated entry.
+   */
+  std::vector<int> const &
+  entry_source_lines() const
+  {
+    return _entry_lines;
+  }
+
 private:
   enum class Format { YAML, Legacy };
 
   Format                    detect_format(std::string_view content, std::string const &filename) const;
   ConfigResult<RemapConfig> parse_yaml(std::string_view content) const;
-  ConfigResult<RemapConfig> parse_legacy(std::string_view content) const;
+  ConfigResult<RemapConfig> parse_legacy(std::string_view content);
+
+  std::vector<int> _entry_lines; ///< Source line of each entry translated from remap.config, see entry_source_lines().
 };
 
 /**

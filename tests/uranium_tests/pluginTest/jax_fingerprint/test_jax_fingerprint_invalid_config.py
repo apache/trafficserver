@@ -173,7 +173,7 @@ def test_jax_fingerprint_remap_servernames_requires_standalone(ats_factory: ATSF
         failed,
         r"Failed to load configuration from .*jax_fingerprint_remap\.yaml",
         r"invalid fingerprint entry at line 4",
-        r"Failed to parse remap rule \d+ in .*remap\.config",
+        r"Failed to parse remap rule on line \d+ of .*remap\.config",
     ):
         ats.allow_errors(expression)
     ats.start()

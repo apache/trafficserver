@@ -1137,9 +1137,8 @@ class ATS:
             for option in entry.get("options", []):
                 line += f" {self.replace_placeholders(option)}"
             remap_lines.append(line)
-        # An empty remap.config next to remap.yaml would make Traffic Server warn that remap.config is ignored.
-        if remap_lines or not (config_dir / "remap.yaml").exists():
-            (config_dir / "remap.config").write_text("\n".join(remap_lines) + ("\n" if remap_lines else ""))
+        if remap_lines:
+            (config_dir / "remap.config").write_text("\n".join(remap_lines) + "\n")
 
         for value in config.get("copy_to_config_dir", []):
             if isinstance(value, Mapping):
@@ -1175,6 +1174,17 @@ class ATS:
             destination = paths["body_factory"] / str(relative_path)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(str(self.replace_placeholders(content)))
+        # A test without remap rules gets an empty remap.config, unless it stages a remap file of its
+        # own by any of the means above or omits remap.config. Traffic Server refuses to start when
+        # remap.config and remap.yaml both exist, so this waits until every file is in place.
+        omitted = {str(filename) for filename in config.get("omit_config_files", [])}
+        if (
+            not remap_lines
+            and "remap.config" not in omitted
+            and not (config_dir / "remap.config").exists()
+            and not (config_dir / "remap.yaml").exists()
+        ):
+            (config_dir / "remap.config").write_text("")
 
 
 class ATSFactory:

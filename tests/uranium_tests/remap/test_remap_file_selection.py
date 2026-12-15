@@ -20,10 +20,10 @@ import pytest
 
 from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceFactory
 
-DEPRECATED_WARNING = (
-    r"remap\.config is deprecated; convert it with: traffic_ctl config convert remap \S*remap\.config \S*remap\.yaml"
+CONVERT_COMMAND = "traffic_ctl config convert remap remap.config remap.yaml"
+DEPRECATED_WARNING = r"remap\.config is in a deprecated format\. ATS reads it in place of remap\.yaml for now.*" + re.escape(
+    CONVERT_COMMAND
 )
-IGNORED_WARNING = r"remap\.config is ignored because \S*remap\.yaml exists"
 
 
 def configure_origin(services: ServiceFactory) -> OriginServer:
@@ -106,31 +106,31 @@ def test_remap_config_only_warns_deprecated(ats_factory: ATSFactory, services: S
 
     assert_routed(curl, ats, "legacy.example.com", "legacy")
     assert diags_matching(ats, DEPRECATED_WARNING), ats.diags_log.read_text(errors="replace")
-    assert not diags_matching(ats, IGNORED_WARNING)
 
 
-def test_remap_yaml_wins_over_remap_config(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
-    """With both files, remap.yaml is loaded and remap.config is reported as ignored.
+def test_remap_config_and_remap_yaml_stop_startup(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """remap.config next to remap.yaml stops startup, since either could hold the rules to use.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning the origin.
-    :param curl: Transport-aware request client.
     """
     origin = configure_origin(services)
-    ats = ats_factory.create("ats")
+    ats = ats_factory.create("ats", disable_log_checks=True)
     add_legacy_rule(ats, origin)
     add_yaml_rule(ats, origin)
-    origin.start()
+    # The Emergency is all the console shows, so it must name the convert command.
+    ats.expect_start_failure(
+        r"EMERGENCY: Refusing to start: found 1 configuration file.*remap\.config and \S*remap\.yaml both exist.*"
+        + re.escape(CONVERT_COMMAND),
+        return_code=33,
+    )
     ats.start()
 
-    assert_routed(curl, ats, "yaml.example.com", "yaml")
-    assert_routed(curl, ats, "legacy.example.com", None)
-    assert diags_matching(ats, IGNORED_WARNING), ats.diags_log.read_text(errors="replace")
-    assert not diags_matching(ats, DEPRECATED_WARNING)
+    assert "Traffic Server is fully initialized" not in ats.diags_log.read_text(errors="replace")
 
 
 def test_remap_yaml_only_is_quiet(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
-    """A lone remap.yaml loads without either remap.config warning.
+    """A lone remap.yaml loads without the remap.config deprecation warning.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning the origin.
@@ -144,7 +144,6 @@ def test_remap_yaml_only_is_quiet(ats_factory: ATSFactory, services: ServiceFact
 
     assert_routed(curl, ats, "yaml.example.com", "yaml")
     assert not (ats.config_directory / "remap.config").exists()
-    assert not diags_matching(ats, IGNORED_WARNING)
     assert not diags_matching(ats, DEPRECATED_WARNING)
 
 

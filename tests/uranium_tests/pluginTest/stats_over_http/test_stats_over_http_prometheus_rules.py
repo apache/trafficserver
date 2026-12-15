@@ -150,7 +150,7 @@ def test_stats_over_http_prometheus_rules_reload(ats_factory: ATSFactory, servic
     # The broken rules files below make the plugin and the remap reload log errors.
     ats.allow_errors(r"has no capture group")
     ats.allow_errors(r"remap\.config failed to load")
-    ats.allow_errors(r"Failed to parse remap rule \d+ in .*remap\.config")
+    ats.allow_errors(r"Failed to parse remap rule on line \d+ of .*remap\.config")
     ats.start()
 
     # The first request to the labels rule names a string metric that its renderer has not seen, so it walks every record.

@@ -61,6 +61,17 @@ format. Convert an existing file with:
 
     traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml
 
+``remap.config`` has been replaced by :file:`remap.yaml`. The old file's name comes from
+:ts:cv:`proxy.config.url_remap.filename` and the YAML file's from
+``proxy.config.url_remap_yaml.filename``. A ``remap.config`` read at startup goes through the same
+parser that :program:`traffic_ctl` uses to convert it, so the converted :file:`remap.yaml` behaves
+the same as the file it replaces. A remap file that fails to parse at startup stops
+:program:`traffic_server` with an error naming the file. Convert an existing file with:
+
+.. code-block:: bash
+
+    traffic_ctl config convert remap remap.config remap.yaml
+
 API Changes
 -----------
 
@@ -691,22 +702,6 @@ replacement spelling. This fallback will be removed in ATS 12.0.0. For example,
 update ``#include etc/trafficserver/strategy_hosts.yaml`` to
 ``#include strategy_hosts.yaml``, and give a file outside the configuration
 directory an absolute path. Absolute include paths are unaffected.
-
-remap.yaml and remap.config
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-:file:`remap.config` is deprecated in favor of :file:`remap.yaml`; both are still read. When only
-:file:`remap.config` exists, |TS| loads it and logs a warning naming the command that converts it:
-
-.. code-block:: bash
-
-   traffic_ctl config convert remap remap.config remap.yaml
-
-When both files exist, |TS| loads :file:`remap.yaml` and logs a warning that :file:`remap.config` is
-ignored. Remove :file:`remap.config` after converting to silence it. A :file:`remap.config` loaded at
-startup is translated through the same parser that :option:`traffic_ctl config convert` uses, so the
-converted :file:`remap.yaml` behaves the same as the file it replaces. A remap file that fails to parse
-at startup stops :program:`traffic_server` with an error naming the file.
 
 Plugins
 -------

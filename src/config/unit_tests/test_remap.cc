@@ -28,8 +28,10 @@
 #include <string>
 
 #include <stdlib.h>
+#include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 using namespace config;
 
@@ -191,4 +193,115 @@ TEST_CASE("RemapParser reports errors for malformed legacy directives", "[remap]
   REQUIRE_FALSE(result.errata.empty());
   CHECK(std::string(result.errata.front().text()).find("directive \".definefilter\" must have filter parameter(s)") !=
         std::string::npos);
+}
+
+namespace
+{
+constexpr bool PARSE_FAILS    = true;  ///< The parser rejects the file.
+constexpr bool PARSE_SUCCEEDS = false; ///< The parser accepts the file.
+} // namespace
+
+TEST_CASE("RemapParser reads remap.config spellings the way traffic_server did", "[remap][legacy][parser]")
+{
+  RemapParser parser;
+
+  SECTION("Option names are case-insensitive")
+  {
+    auto result = parser.parse_content("map http://a.example.com http://o.example.com @Action=allow @SRC_IP=10.0.0.0/8 @Internal "
+                                       "@Plugin=hdr.so @PParam=X\n",
+                                       "remap.config");
+    REQUIRE_FALSE(RemapParser::has_error(result.errata));
+    auto rule = result.value["remap"][0];
+    CHECK(rule["acl_filter"]["action"].as<std::string>() == "allow");
+    CHECK(rule["acl_filter"]["src_ip"].as<std::string>() == "10.0.0.0/8");
+    CHECK(rule["acl_filter"]["internal"].as<bool>());
+    CHECK(rule["plugins"][0]["name"].as<std::string>() == "hdr.so");
+    CHECK(rule["plugins"][0]["params"][0].as<std::string>() == "X");
+  }
+
+  SECTION("Mapping types are case-insensitive")
+  {
+    auto result = parser.parse_content("MAP_WITH_REFERER http://a.example.com http://o.example.com http://deny.example.com .*\n",
+                                       "remap.config");
+    REQUIRE_FALSE(RemapParser::has_error(result.errata));
+    auto rule = result.value["remap"][0];
+    CHECK(rule["type"].as<std::string>() == "map_with_referer");
+    CHECK(rule["redirect"]["url"].as<std::string>() == "http://deny.example.com");
+    CHECK(rule["redirect"]["regex"][0].as<std::string>() == ".*");
+  }
+
+  SECTION("An include keeps every file it names, in order")
+  {
+    auto result =
+      parser.parse_content("map http://a.example.com http://o.example.com\n.include one.config two.config\n", "remap.config");
+    REQUIRE_FALSE(RemapParser::has_error(result.errata));
+    auto remap = result.value["remap"];
+    REQUIRE(remap.size() == 3);
+    CHECK(remap[1]["include"].as<std::string>() == "one.config");
+    CHECK(remap[2]["include"].as<std::string>() == "two.config");
+
+    SECTION("Each entry records the line it came from")
+    {
+      std::vector<int> const expected_lines{1, 2, 2};
+      CHECK(parser.entry_source_lines() == expected_lines);
+    }
+  }
+}
+
+TEST_CASE("RemapParser fails a remap.config by severity, not by the process failure severity", "[remap][legacy][error]")
+{
+  struct UnknownOptionCase {
+    char const *description; ///< What the case exercises.
+    char const *line;        ///< The remap.config rule.
+    bool        is_failure;  ///< Whether the parse must fail.
+  };
+
+  auto const test = GENERATE(values<UnknownOptionCase>({
+    {"unknown option beside ACL options", "map http://a.example.com http://o.example.com @action=allow @src-ip=10.0.0.0/8",
+     PARSE_FAILS                                                                                                                          },
+    {"unknown option with no ACL",        "map http://a.example.com http://o.example.com @src-ip=10.0.0.0/8",               PARSE_SUCCEEDS},
+    {"orphan pparam",                     "map http://a.example.com http://o.example.com @pparam=x",                        PARSE_SUCCEEDS},
+  }));
+  CAPTURE(test.description, test.line);
+
+  RemapParser parser;
+  auto        result = parser.parse_content(std::string{test.line} + "\n", "remap.config");
+
+  CHECK(RemapParser::has_error(result.errata) == test.is_failure);
+  if (!test.is_failure) {
+    // The skipped option is reported, with its line, for the loader to log.
+    REQUIRE_FALSE(result.errata.empty());
+    CHECK(std::string{result.errata.front().text()}.starts_with("line 1 - "));
+  }
+}
+
+TEST_CASE("RemapParser refuses a remap.config line with too many options", "[remap][legacy][error]")
+{
+  constexpr int OPTIONS_AT_LIMIT   = 2048;                 ///< The most options a line may hold.
+  constexpr int OPTIONS_OVER_LIMIT = OPTIONS_AT_LIMIT + 1; ///< One option past the limit.
+
+  struct LimitCase {
+    char const *description;  ///< What the case exercises.
+    int         option_count; ///< How many options the rule carries.
+    bool        is_failure;   ///< Whether the parse must fail.
+  };
+
+  auto const test = GENERATE(values<LimitCase>({
+    {"at the limit",   OPTIONS_AT_LIMIT,   PARSE_SUCCEEDS},
+    {"over the limit", OPTIONS_OVER_LIMIT, PARSE_FAILS   },
+  }));
+  CAPTURE(test.description, test.option_count);
+
+  std::string line = "map http://a.example.com http://o.example.com @plugin=conf_remap.so";
+  for (int i = 1; i < test.option_count; ++i) {
+    line += " @pparam=x";
+  }
+
+  RemapParser parser;
+  auto        result = parser.parse_content(line + "\n", "remap.config");
+
+  CHECK(RemapParser::has_error(result.errata) == test.is_failure);
+  if (test.is_failure) {
+    CHECK(std::string{result.errata.front().text()}.find("too many arguments on line 1") != std::string::npos);
+  }
 }

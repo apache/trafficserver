@@ -25,6 +25,7 @@
 #include "tscore/ink_ascii_tolower.h"
 
 #include "proxy/http/remap/UrlRewrite.h"
+#include "records/LegacyConfigFiles.h"
 #include "proxy/http/remap/RemapYamlConfig.h"
 #include "iocore/eventsystem/ConfigProcessor.h"
 #include "mgmt/config/ConfigContextDiags.h"
@@ -84,36 +85,27 @@ UrlRewrite::get_acl_behavior_policy(ACLBehaviorPolicy &policy)
 bool
 UrlRewrite::load(ConfigContext ctx)
 {
-  ats_scoped_str yaml_path{RecConfigReadConfigPath("proxy.config.url_remap_yaml.filename", ts::filename::REMAP_YAML)};
-  ats_scoped_str legacy_path{RecConfigReadConfigPath("proxy.config.url_remap.filename", ts::filename::REMAP)};
-  bool const     yaml_exists   = yaml_path && swoc::file::exists(swoc::file::path(yaml_path.get()));
-  bool const     legacy_exists = legacy_path && swoc::file::exists(swoc::file::path(legacy_path.get()));
+  // The resolver repeats on every load the check that check_legacy_config_files() made at startup,
+  // looking again at which files exist. A reload therefore follows the files as they are now: once
+  // remap.yaml appears beside remap.config, a reload reads remap.yaml.
+  std::string const    config_file_path = resolve_legacy_config_path(ts::filename::REMAP_YAML);
+  ats_scoped_str const yaml_path{RecConfigReadConfigPath("proxy.config.url_remap_yaml.filename", ts::filename::REMAP_YAML)};
 
-  // remap.yaml takes precedence. remap.config is still read when it is the only remap file so that
-  // operators can convert at their own pace, but both cases warn so a stale or unconverted file is noticed.
-  char const *config_file_path = nullptr;
-  if (yaml_exists) {
-    this->_remap_yaml = true;
-    config_file_path  = yaml_path.get();
-    if (legacy_exists) {
-      CfgLoadLog(ctx, DL_Warning, "%s is ignored because %s exists; remove %s to silence this warning", legacy_path.get(),
-                 yaml_path.get(), legacy_path.get());
-    }
-  } else {
-    this->_remap_yaml = false;
-    if (!legacy_path) {
-      CfgLoadLog(ctx, DL_Warning, "%s Unable to locate %s. No remappings in effect", modulePrefix, ts::filename::REMAP);
-      return false;
-    }
-    config_file_path = legacy_path.get();
-    if (legacy_exists) {
-      CfgLoadLog(ctx, DL_Warning, "%s is deprecated; convert it with: traffic_ctl config convert remap %s %s", legacy_path.get(),
-                 legacy_path.get(), yaml_path ? yaml_path.get() : ts::filename::REMAP_YAML);
+  this->_remap_yaml = yaml_path && config_file_path == yaml_path.get() && !config_file_path.ends_with(".config");
+
+  // Startup refuses the pair, but a running proxy keeps serving. Say which file the reload read, so
+  // the operator removes remap.config before the next restart stops on it.
+  if (this->_remap_yaml) {
+    ats_scoped_str const legacy_path{RecConfigReadConfigPath("proxy.config.url_remap.filename", ts::filename::REMAP)};
+
+    if (legacy_path && access(legacy_path.get(), F_OK) == 0) {
+      Warning("%s and %s both exist. Loading %s; traffic_server will not start until %s is removed.", legacy_path.get(),
+              config_file_path.c_str(), config_file_path.c_str(), legacy_path.get());
     }
   }
 
-  Note("%s loading ...", config_file_path);
-  return load_table(std::string(config_file_path), nullptr, ctx);
+  Note("%s loading ...", config_file_path.c_str());
+  return load_table(config_file_path, nullptr, ctx);
 }
 
 bool

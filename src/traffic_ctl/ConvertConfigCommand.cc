@@ -29,6 +29,7 @@
 
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 
 ConvertConfigCommand::ConvertConfigCommand(ts::Arguments *args) : CtrlCommand(args)
 {
@@ -80,19 +81,24 @@ ConvertConfigCommand::convert_remap()
   config::RemapParser                       parser;
   config::ConfigResult<config::RemapConfig> result = parser.parse(_input_file);
 
+  // Each failure throws so traffic_ctl exits with an error status, and a script that removes
+  // remap.config after a conversion does not remove it when nothing was written.
   if (result.file_not_found) {
-    _printer->write_output("Failed to parse input file '" + _input_file + "': file not found");
-    return;
+    throw std::runtime_error("Failed to parse input file '" + _input_file + "': file not found");
   }
 
-  if (!result.ok()) {
+  if (config::RemapParser::has_error(result.errata)) {
     std::string error_msg = "Failed to parse input file '" + _input_file + "'";
-    if (!result.errata.empty()) {
-      error_msg += ": ";
-      error_msg += std::string(result.errata.front().text());
+    for (auto const &annotation : result.errata) {
+      error_msg += "\n  ";
+      error_msg += std::string(annotation.text());
     }
-    _printer->write_output(error_msg);
-    return;
+    throw std::runtime_error(error_msg);
+  }
+
+  // Skipped options do not stop the conversion, but the operator should see what was left out.
+  for (auto const &annotation : result.errata) {
+    std::cerr << "Note: " << annotation.text() << '\n';
   }
 
   config::RemapMarshaller marshaller;
@@ -103,11 +109,13 @@ ConvertConfigCommand::convert_remap()
   } else {
     std::ofstream out(_output_file);
     if (!out) {
-      _printer->write_output("Failed to open output file '" + _output_file + "' for writing");
-      return;
+      throw std::runtime_error("Failed to open output file '" + _output_file + "' for writing");
     }
     out << yaml_output << '\n';
     out.close();
+    if (!out) {
+      throw std::runtime_error("Failed to write output file '" + _output_file + "'");
+    }
     _printer->write_output("Converted " + _input_file + " -> " + _output_file);
   }
 }

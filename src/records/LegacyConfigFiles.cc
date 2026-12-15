@@ -66,6 +66,14 @@ constexpr std::array LEGACY_CONFIG_FILES{
                    .legacy_extension = ".config",
                    .convert_command  = "traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml",
                    },
+  LegacyConfigFile{
+                   .legacy_name            = "remap.config",
+                   .replacement            = ts::filename::REMAP_YAML,
+                   .filename_record        = "proxy.config.url_remap_yaml.filename",
+                   .legacy_filename_record = "proxy.config.url_remap.filename",
+                   .legacy_extension       = ".config",
+                   .convert_command        = "traffic_ctl config convert remap remap.config remap.yaml",
+                   },
 };
 
 /// Which of a legacy file and its YAML replacement to read.
