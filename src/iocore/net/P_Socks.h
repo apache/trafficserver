@@ -100,7 +100,8 @@ struct SocksEntry : public Continuation {
   Event        *timeout = nullptr;
   unsigned char version = 5;
 
-  bool write_done = false;
+  bool  write_done = false;
+  bool *freed_     = nullptr;
 
   SocksAuthHandler auth_handler = nullptr;
   unsigned char    socks_cmd    = NORMAL_SOCKS;
