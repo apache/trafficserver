@@ -43,8 +43,7 @@ APIHooks::append(INKContInternal *cont)
 {
   APIHook *api_hook;
 
-  Thread *t        = this_thread();
-  api_hook         = SAFE_THREAD_ALLOC(apiHookAllocator, t);
+  api_hook         = THREAD_ALLOC(apiHookAllocator, this_thread());
   api_hook->m_cont = cont;
 
   m_hooks.enqueue(api_hook);
