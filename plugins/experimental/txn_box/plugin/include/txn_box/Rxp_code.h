@@ -82,7 +82,7 @@ public:
     } f;
   };
 
-  /// Pass as the @a jit_p argument of @c parse to compile with the JIT, or @c !USE_JIT to not.
+  /// Pass as @a jit_p to @c parse to also compile with the PCRE2 JIT, if available, or @c !USE_JIT to use only the interpreter.
   static constexpr bool USE_JIT = true;
 
   /** Create a regular expression instance from @a str.
