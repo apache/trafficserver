@@ -189,8 +189,11 @@ UnixNetProcessor::connect_re(Continuation *cont, sockaddr const *target, NetVCOp
     return nullptr;
   }
 
-  EThread            *t  = eventProcessor.assign_affinity_by_type(cont, opt.etype);
-  UnixNetVConnection *vc = static_cast<UnixNetVConnection *>(this->allocate_vc(t));
+  EThread *t = eventProcessor.assign_affinity_by_type(cont, opt.etype);
+  // The VC runs on t, but t may not be the calling thread, and a thread's freelist must only be used by that
+  // thread. Allocate from the calling thread instead. If the caller is not an EThread, this_ethread() is null and
+  // allocate_vc() uses the global allocator.
+  UnixNetVConnection *vc = static_cast<UnixNetVConnection *>(this->allocate_vc(this_ethread()));
 
   vc->options = opt;
 
@@ -242,16 +245,19 @@ UnixNetProcessor::connect_re(Continuation *cont, sockaddr const *target, NetVCOp
     vc->action_ = cont;
   }
 
-  MUTEX_TRY_LOCK(lock, cont->mutex, t);
-  if (lock.is_locked()) {
-    MUTEX_TRY_LOCK(lock2, get_NetHandler(t)->mutex, t);
-    if (lock2.is_locked()) {
-      int ret;
-      ret = vc->connectUp(t, NO_FD);
-      if ((using_socks) && (ret == CONNECT_SUCCESS)) {
-        return &socksEntry->action_;
-      } else {
-        return ACTION_RESULT_DONE;
+  // Only connect inline if this is t: the locks below are taken for t, and connectUp() must run on t.
+  if (t == this_ethread()) {
+    MUTEX_TRY_LOCK(lock, cont->mutex, t);
+    if (lock.is_locked()) {
+      MUTEX_TRY_LOCK(lock2, get_NetHandler(t)->mutex, t);
+      if (lock2.is_locked()) {
+        int ret;
+        ret = vc->connectUp(t, NO_FD);
+        if ((using_socks) && (ret == CONNECT_SUCCESS)) {
+          return &socksEntry->action_;
+        } else {
+          return ACTION_RESULT_DONE;
+        }
       }
     }
   }
