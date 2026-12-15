@@ -5336,7 +5336,10 @@ SSL Termination
    ECHConfig that does not belong to that key, or uses a ``config_id`` that another key already uses.
    On a reload the previous configuration then stays in effect, even with
    :ts:cv:`proxy.config.ssl.server.multicert.partial_reload` set. At startup,
-   :ts:cv:`proxy.config.ssl.server.multicert.exit_on_load_fail` applies.
+   :ts:cv:`proxy.config.ssl.server.multicert.exit_on_load_fail` applies. With it set to 0, |TS| starts
+   without ECH keys. A client that holds the published ECHConfigs then gets no retry configs, and may
+   retry with ECH disabled if the certificate it receives covers the public name. That retry sends the
+   real server name in clear.
 
    Changing this setting reloads the keys. Like certificate files, the key files are not watched:
    after replacing the contents of a file under the same name, touch :file:`ssl_multicert.yaml` and run

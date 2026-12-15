@@ -289,7 +289,7 @@ def test_tls_ech(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) 
     assert current in result.output, result.output
     assert previous not in result.output, result.output
 
-    # GREASE and a client without ECH are served on the outer ClientHello as before.
+    # GREASE and a client without ECH are served on the outer ClientHello.
     result = request("/grease", ("grease",), _ats=_ats, _curl=curl)
     assert result.returncode == 0, result.output
     result = request("/plain", (), _ats=_ats, _curl=curl)
@@ -304,21 +304,11 @@ def test_tls_ech(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) 
     assert "tunneled!" in result.output, result.output
     tunnels = _ats.traffic_out.read_text(errors="replace").count(tunnel_transaction)
     assert tunnels > 0
+    refused = metric(_ats, "proxy.process.ssl.total_ech_tunnel_refused")
     result = request("/", ("hard", f"ecl:{current}"), _ats=_ats, _curl=curl, host=TUNNEL_NAME)
     assert result.returncode != 0, result.output
     assert _ats.traffic_out.read_text(errors="replace").count(tunnel_transaction) == tunnels
-
-    # A ClientHello carrying the inner ECH extension directly is refused (RFC 9849 section 7).
-    inner = services.process("inner-ech", [sys.executable, INNER_CLIENT, "127.0.0.1", str(_ats.https_port), INNER_NAME])
-    output = inner.run(timeout=15).output
-    assert f"alert {ILLEGAL_PARAMETER}" in output, output
-    # So is an ECHClientHelloType RFC 9849 does not define.
-    unknown_type = services.process(
-        "unknown-ech-type",
-        [sys.executable, INNER_CLIENT, "127.0.0.1", str(_ats.https_port), INNER_NAME, "--type", "2"],
-    )
-    output = unknown_type.run(timeout=15).output
-    assert f"alert {ILLEGAL_PARAMETER}" in output, output
+    wait_for_metric_above(_ats, "proxy.process.ssl.total_ech_tunnel_refused", refused)
 
     if quic:
         accepted = metric(_ats, "proxy.process.ssl.total_ech_accepted")
@@ -368,9 +358,6 @@ def test_tls_ech(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) 
     # %<cqup> logs the path without its leading slash.
     for path in ("current", "previous", "after-failed-reload", "rotated"):
         assert f"sni={INNER_NAME} path={path} status=200" in log, log
-    traffic_out = _ats.traffic_out.read_text(errors="replace")
-    assert "refusing to blind tunnel a connection whose ECH was decrypted" in traffic_out
-    assert "refusing an inner ECH extension received directly" in traffic_out
 
 
 def test_tls_ech_public_name_certificate(ats_factory: ATSFactory) -> None:
@@ -452,3 +439,94 @@ def test_tls_ech_delayed_client_hello_hook(ats_factory: ATSFactory, services: Se
         assert result.returncode == 0, result.output
         assert metric(_ats, "proxy.process.ssl.total_ech_accepted") == accepted + 1, path
         assert metric(_ats, "proxy.process.ssl.total_ech_not_accepted") == not_accepted, path
+
+
+def configure_raw_client_ats(ats_factory: ATSFactory, *, with_keys: bool) -> ATS:
+    """Create an ATS with a TLS listener for a client that sends hand-built ClientHellos.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param with_keys: Whether to configure ECH keys.
+    """
+
+    ats = ats_factory.create("ts", enable_tls=True, enable_cache=False)
+    ats.copy_to_ssl(
+        SSL_DIRECTORY / "signed-foo.pem",
+        SSL_DIRECTORY / "signed-foo.key",
+        SSL_DIRECTORY / "signed-bar.pem",
+        SSL_DIRECTORY / "signed-bar.key",
+        SSL_DIRECTORY / "ech-current.pem",
+    )
+    ats.set_ssl_multicert_yaml(
+        {
+            "ssl_multicert": [
+                {"ssl_cert_name": "signed-foo.pem", "ssl_key_name": "signed-foo.key"},
+                {"ssl_cert_name": "signed-bar.pem", "ssl_key_name": "signed-bar.key", "dest_ip": "*"},
+            ]
+        }
+    )
+    records = {
+        "proxy.config.ssl.server.cert.path": str(ats.ssl_directory),
+        "proxy.config.ssl.server.private_key.path": str(ats.ssl_directory),
+    }
+    if with_keys:
+        records["proxy.config.ssl.server.ech.filename"] = "ech-current.pem"
+    ats.records.update(records)
+    return ats
+
+
+@pytest.mark.parametrize(
+    "extension_type",
+    [
+        pytest.param(1, id="inner_type_sent_directly"),
+        pytest.param(2, id="undefined_type"),
+    ],
+)
+def test_tls_ech_refuses_extension_it_cannot_decrypt(
+    ats_factory: ATSFactory, services: ServiceFactory, extension_type: int
+) -> None:
+    """With ECH keys configured, a ClientHello carrying an ECH extension that was not decrypted is refused.
+
+    The inner type marks a ClientHello that came out of an outer one, so no client sends it directly,
+    and a type the standard does not define is never valid. Both get illegal_parameter. The client
+    sends raw bytes, so no curl with ECH support is needed.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param extension_type: ECHClientHelloType the client puts in the extension.
+    """
+    if not ats_factory.has_feature("TS_USE_ECH"):
+        pytest.skip("ATS was built without ECH support")
+
+    ats = configure_raw_client_ats(ats_factory, with_keys=True)
+    ats.start()
+
+    client = services.process(
+        "raw-ech-client",
+        [sys.executable, INNER_CLIENT, "127.0.0.1", str(ats.https_port), INNER_NAME, "--type", str(extension_type)],
+    )
+    output = client.run(timeout=15).output
+    assert f"alert {ILLEGAL_PARAMETER}" in output, output
+
+
+def test_tls_ech_without_keys(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Without ECH keys, an ECH extension is left to the TLS library and nothing is counted.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+    if not ats_factory.has_feature("TS_USE_ECH"):
+        pytest.skip("ATS was built without ECH support")
+
+    ats = configure_raw_client_ats(ats_factory, with_keys=False)
+    ats.start()
+
+    client = services.process("raw-ech-client", [sys.executable, INNER_CLIENT, "127.0.0.1", str(ats.https_port), INNER_NAME])
+    output = client.run(timeout=15).output
+    assert "server_hello" in output and "alert" not in output, output
+    for name in (
+        "proxy.process.ssl.total_ech_accepted",
+        "proxy.process.ssl.total_ech_not_accepted",
+        "proxy.process.ssl.total_ech_tunnel_refused",
+        "proxy.process.ssl.user_agent_ech_required",
+    ):
+        assert metric(ats, name) == 0, name

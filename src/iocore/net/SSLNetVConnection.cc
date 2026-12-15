@@ -1630,6 +1630,7 @@ SSLNetVConnection::sslServerHandShakeEvent(int &err)
       // encrypted, so the origin could only decrypt it with these same keys.
       if (TLSECH::accepted(ssl)) {
         SSLVCDebug(this, "refusing to blind tunnel a connection whose ECH was decrypted");
+        Metrics::Counter::increment(ssl_rsb.total_ech_tunnel_refused);
         return EVENT_ERROR;
       }
       this->attributes   = HttpProxyPort::TRANSPORT_BLIND_TUNNEL;

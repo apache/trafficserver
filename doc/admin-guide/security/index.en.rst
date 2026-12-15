@@ -378,8 +378,9 @@ Interaction with other features
 -------------------------------
 
 * A blind tunnel selected by name (``tunnel_route`` in :file:`sni.yaml`, or a plugin calling
-  :func:`TSVConnTunnel`) would forward the outer ClientHello, which the origin cannot decrypt. |TS|
-  fails the handshake when ECH was decrypted and such a tunnel applies. ``forward_route`` and
+  :cpp:func:`TSVConnTunnel`) would forward the outer ClientHello, which the origin cannot decrypt. |TS|
+  fails the handshake when ECH was decrypted and such a tunnel applies, and counts it in
+  :ts:stat:`proxy.process.ssl.total_ech_tunnel_refused`. ``forward_route`` and
   ``partial_blind_route`` terminate TLS and are not affected. An ``action: tunnel`` entry matched by
   destination address passes the connection to the origin before |TS| reads it, so the origin must
   hold the keys itself.
@@ -394,9 +395,10 @@ Interaction with other features
   and the cost grows with the number of key files. Keep as few previous keys as the DNS TTL allows.
 
 The statistics :ts:stat:`proxy.process.ssl.total_ech_accepted`,
-:ts:stat:`proxy.process.ssl.total_ech_not_accepted` and
-:ts:stat:`proxy.process.ssl.user_agent_ech_required` show how ECH is used and whether clients hold
-keys |TS| does not.
+:ts:stat:`proxy.process.ssl.total_ech_not_accepted`,
+:ts:stat:`proxy.process.ssl.total_ech_tunnel_refused` and
+:ts:stat:`proxy.process.ssl.user_agent_ech_required` show how ECH is used, whether clients hold
+keys |TS| does not, and which connections were refused a tunnel.
 
 .. _admin-ocsp-stapling:
 

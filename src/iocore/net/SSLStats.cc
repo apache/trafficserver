@@ -289,6 +289,7 @@ SSLInitializeStatistics()
   ssl_rsb.total_tickets_verified_old_key     = Metrics::Counter::createPtr("proxy.process.ssl.total_tickets_verified_old_key");
   ssl_rsb.total_ech_accepted                 = Metrics::Counter::createPtr("proxy.process.ssl.total_ech_accepted");
   ssl_rsb.total_ech_not_accepted             = Metrics::Counter::createPtr("proxy.process.ssl.total_ech_not_accepted");
+  ssl_rsb.total_ech_tunnel_refused           = Metrics::Counter::createPtr("proxy.process.ssl.total_ech_tunnel_refused");
   ssl_rsb.total_tlsv1                        = Metrics::Counter::createPtr("proxy.process.ssl.ssl_total_tlsv1");
   ssl_rsb.total_tlsv11                       = Metrics::Counter::createPtr("proxy.process.ssl.ssl_total_tlsv11");
   ssl_rsb.total_tlsv12                       = Metrics::Counter::createPtr("proxy.process.ssl.ssl_total_tlsv12");

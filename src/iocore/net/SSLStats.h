@@ -105,6 +105,7 @@ struct SSLStatsBlock {
   Metrics::Counter::AtomicType *total_tickets_verified                         = nullptr;
   Metrics::Counter::AtomicType *total_ech_accepted                             = nullptr;
   Metrics::Counter::AtomicType *total_ech_not_accepted                         = nullptr;
+  Metrics::Counter::AtomicType *total_ech_tunnel_refused                       = nullptr;
   Metrics::Counter::AtomicType *total_tlsv1                                    = nullptr;
   Metrics::Counter::AtomicType *total_tlsv11                                   = nullptr;
   Metrics::Counter::AtomicType *total_tlsv12                                   = nullptr;

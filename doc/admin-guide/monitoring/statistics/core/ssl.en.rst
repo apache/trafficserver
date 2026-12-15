@@ -222,6 +222,14 @@ SSL/TLS
    :ts:stat:`proxy.process.ssl.user_agent_ech_required` for real failures. Counted only while ECH keys
    are configured.
 
+.. ts:stat:: global proxy.process.ssl.total_ech_tunnel_refused integer
+   :type: counter
+
+   Incoming TLS connections whose Encrypted Client Hello was decrypted and whose handshake |TS| failed
+   because a blind tunnel chosen by name (``tunnel_route`` in :file:`sni.yaml`, or a plugin calling
+   :cpp:func:`TSVConnTunnel`) would have forwarded a ClientHello the origin cannot decrypt. A rise means
+   an ECH client reached a name that is tunneled. See :ref:`admin-encrypted-client-hello`.
+
 .. ts:stat:: global proxy.process.ssl.total_tickets_no_certificate integer
    :type: counter
 

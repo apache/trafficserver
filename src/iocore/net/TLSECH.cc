@@ -37,6 +37,7 @@
 #include <openssl/pem.h>
 
 #include <array>
+#include <atomic>
 #include <system_error>
 #include <utility>
 
@@ -193,6 +194,10 @@ namespace
   }
 
   int ctx_marker;
+
+  /// Whether any context ever received ECH keys. Until then no connection can have had its ECH
+  /// decrypted, which spares a connection that is blind tunneled the status call of the TLS library.
+  std::atomic<bool> keys_installed{false};
 
   /// One RFC 9934 file: its private key and the ECHConfigs it decrypts.
   struct KeyFile {
@@ -381,20 +386,31 @@ bool
 Keys::install(SSL_CTX *ctx) const
 {
   // The marker goes on first, so that a context never decrypts ECH while the ClientHello callback
-  // believes it holds no keys. A negative index would abort inside the TLS library.
+  // believes it holds no keys, and comes off again when the keys cannot be installed. A negative
+  // index would abort inside the TLS library.
   if (ctx_index() < 0 || SSL_CTX_set_ex_data(ctx, ctx_index(), &ctx_marker) != 1) {
     return false;
   }
 #if HAVE_SSL_CTX_SET1_ECH_KEYS
-  return SSL_CTX_set1_ech_keys(ctx, _keys) == 1;
+  bool const installed = SSL_CTX_set1_ech_keys(ctx, _keys) == 1;
 #elif HAVE_SSL_CTX_SET1_ECHSTORE
-  return SSL_CTX_set1_echstore(ctx, _store) == 1;
+  bool const installed = SSL_CTX_set1_echstore(ctx, _store) == 1;
 #endif
+  if (!installed) {
+    // Clearing a slot that was just set cannot fail in a way that matters: the context is rejected.
+    static_cast<void>(SSL_CTX_set_ex_data(ctx, ctx_index(), nullptr));
+    return false;
+  }
+  keys_installed.store(true, std::memory_order_relaxed);
+  return true;
 }
 
 bool
 accepted(SSL *ssl)
 {
+  if (!keys_installed.load(std::memory_order_relaxed)) {
+    return false;
+  }
 #if HAVE_SSL_CTX_SET1_ECH_KEYS
   return SSL_ech_accepted(ssl) == 1;
 #elif HAVE_SSL_CTX_SET1_ECHSTORE

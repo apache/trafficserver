@@ -306,8 +306,9 @@ void
 SSLCertLookup::setDefaultContext(shared_SSL_CTX ctx) const
 {
   // Installed before the context is published, so no connection starts from it without the keys. A
-  // context whose install failed is still published: load() refuses such a lookup, and a secret
-  // update keeps serving the new certificate without ECH rather than the old one.
+  // context whose install failed is still published. load() reports the failure, so a reload keeps
+  // the previous lookup, at startup exit_on_load_fail decides, and a secret update serves the new
+  // certificate without ECH rather than the old one.
   if (ctx && ech_keys && !ech_keys->install(ctx.get())) {
     Error("failed to install the ECH keys on the default context");
     ech_install_failed = true;
