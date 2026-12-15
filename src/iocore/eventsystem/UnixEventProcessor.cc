@@ -657,16 +657,17 @@ EventProcessor::assign_thread(EventType etype)
 
 // If thread_holding is the correct type, return it.
 //
-// Otherwise check if there is already an affinity associated with the continuation,
-// return it if the type is the same, return the next available thread of "etype" if
-// the type is different.
+// Otherwise, or if no thread holds the continuation's mutex, check if there is already an
+// affinity associated with the continuation, return it if the type is the same, return the
+// next available thread of "etype" if the type is different.
 //
 // Only assign new affinity when there is currently none.
 EThread *
 EventProcessor::assign_affinity_by_type(Continuation *cont, EventType etype)
 {
-  EThread *ethread = cont->mutex->thread_holding;
-  if (!ethread->is_event_type(etype)) {
+  // The caller might not hold the continuation's mutex, so thread_holding can be null.
+  EThread *ethread = cont->mutex ? cont->mutex->thread_holding : nullptr;
+  if (ethread == nullptr || !ethread->is_event_type(etype)) {
     ethread = cont->getThreadAffinity();
     if (ethread == nullptr || !ethread->is_event_type(etype)) {
       ethread = assign_thread(etype);
