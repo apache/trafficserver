@@ -36,6 +36,7 @@
 #include <cstring>
 #include <exception>
 #include <fstream>
+#include <limits>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -310,13 +311,17 @@ cap_address_space(std::size_t headroom)
 std::size_t
 get_mapped_bytes()
 {
-  std::ifstream statm{"/proc/self/statm"};
-  std::size_t   pages{0};
+  std::ifstream     statm{"/proc/self/statm"};
+  std::size_t       pages{0};
+  std::size_t const page_size{ats_pagesize()};
 
   if (!(statm >> pages)) {
     throw std::runtime_error("cannot read /proc/self/statm");
   }
-  return pages * static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+  if (page_size == 0 || pages > std::numeric_limits<std::size_t>::max() / page_size) {
+    throw std::runtime_error("cannot size the mapped address space from /proc/self/statm");
+  }
+  return pages * page_size;
 }
 
 // Whether the current address-space cap rejects a hugepage-aligned chunk but
