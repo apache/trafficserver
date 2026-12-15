@@ -959,7 +959,7 @@ Ex_ip_col::validate(Config &cfg, Spec &spec, const TextView &arg)
                   Mod_ip_space::KEY);
   }
 
-  auto span       = cfg.allocate_cfg_storage(sizeof(Info), alignof(Info)).rebind<Info>();
+  auto span       = cfg.alloc_span<Info>(1);
   spec._data.span = span;
   Info &info      = span[0];
   auto  drtv      = mod_info->_drtv;

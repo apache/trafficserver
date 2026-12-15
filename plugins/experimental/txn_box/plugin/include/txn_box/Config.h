@@ -317,7 +317,7 @@ public:
   swoc::MemSpan<T>
   alloc_span(unsigned count)
   {
-    return _arena.alloc(sizeof(T) * count, alignof(T)).rebind<T>();
+    return _arena.alloc_span<T>(count);
   }
 
   /** Hook for which the directives are being loaded.
