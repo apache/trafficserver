@@ -246,7 +246,9 @@ public:
   inline void
   force_new_buffer()
   {
-    _checkout_write(nullptr, 0);
+    if (!m_fast) {
+      _checkout_write(nullptr, 0);
+    }
   }
 
   void flush_buffer(LogBuffer *);
