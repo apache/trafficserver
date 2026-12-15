@@ -294,3 +294,104 @@ sessions:
         data: |
           small body content
         verify: { as: equal }
+
+  # fqdn9 serves a directory, so the resolved path is checked against the document root component by
+  # component. Requests that resolve above the root, or onto the root itself, have no file to serve.
+  - client-request:
+      method: GET
+      url: "/.."
+      version: '1.1'
+      headers:
+        fields:
+        - [ Host, fqdn9 ]
+        - [ uuid, 10 ]
+
+    proxy-request:
+      expect: absent
+
+    proxy-response:
+      status: 404
+      headers:
+        fields:
+        - [ Server, { value: ATS, as: contains } ]
+
+  - client-request:
+      method: GET
+      url: "/../.."
+      version: '1.1'
+      headers:
+        fields:
+        - [ Host, fqdn9 ]
+        - [ uuid, 11 ]
+
+    proxy-request:
+      expect: absent
+
+    proxy-response:
+      status: 404
+      headers:
+        fields:
+        - [ Server, { value: ATS, as: contains } ]
+
+  - client-request:
+      method: GET
+      url: "/"
+      version: '1.1'
+      headers:
+        fields:
+        - [ Host, fqdn9 ]
+        - [ uuid, 12 ]
+
+    proxy-request:
+      expect: absent
+
+    proxy-response:
+      status: 404
+      headers:
+        fields:
+        - [ Server, { value: ATS, as: contains } ]
+
+  - client-request:
+      method: GET
+      url: "/../etc/passwd"
+      version: '1.1'
+      headers:
+        fields:
+        - [ Host, fqdn9 ]
+        - [ uuid, 13 ]
+
+    proxy-request:
+      expect: absent
+
+    proxy-response:
+      status: 404
+      headers:
+        fields:
+        - [ Server, { value: ATS, as: contains } ]
+
+  # A dot segment that cancels out inside the root still resolves to a file under it.
+  - client-request:
+      method: GET
+      url: "/x/../small_body.txt"
+      version: '1.1'
+      headers:
+        fields:
+        - [ Host, fqdn9 ]
+        - [ uuid, 14 ]
+
+    proxy-request:
+      expect: absent
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ Content-Length, { value: 19, as: equal } ]
+        - [ Cache-Control, { value: no-cache, as: equal } ]
+        - [ Content-Type, { value: text/plain, as: equal } ]
+        - [ Server, { value: ATS, as: contains } ]
+      content:
+        encoding: plain
+        data: |
+          small body content
+        verify: { as: equal }

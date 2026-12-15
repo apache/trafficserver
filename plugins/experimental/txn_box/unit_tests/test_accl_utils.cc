@@ -205,9 +205,9 @@ struct PrefixBoundsCase {
 TEST_CASE("Prefix search stays within a stored key", "[insert][prefix_match][bounds]")
 {
   auto const test = GENERATE(values<PrefixBoundsCase>({
-    {"query longer than the stored key",    HAYSTACK.substr(0, 1), HAYSTACK.substr(0, 2), NOT_REPORTED},
-    {"query is a prefix of the stored key", HAYSTACK,              HAYSTACK.substr(0, 2), REPORTED    },
-    {"query equal to the stored key",       HAYSTACK,              HAYSTACK,              REPORTED    },
+    {"query longer than the stored key", HAYSTACK.substr(0, 1), HAYSTACK.substr(0, 2), NOT_REPORTED},
+    {"query is a prefix of the stored key", HAYSTACK, HAYSTACK.substr(0, 2), REPORTED},
+    {"query equal to the stored key", HAYSTACK, HAYSTACK, REPORTED},
   }));
   CAPTURE(test.description, test.stored_key, test.query);
 

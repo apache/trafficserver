@@ -324,8 +324,7 @@ StringTree<Key, Value>::prefix_match(Key const &prefix, Comparison * /* cmp ATS_
 
   // helper to check prefix on two strings.
   auto const is_prefix = [](Key const &prefix, Key const &value) {
-    // A stored key can be shorter than @a prefix, and keys are views into a larger buffer. Without an
-    // end iterator for @a value the comparison runs off it and matches the bytes that follow the key.
+    // A stored key can be shorter than @a prefix, so the comparison has to stop at the end of the key.
     return std::mismatch(std::begin(prefix), std::end(prefix), std::begin(value), std::end(value)).first == std::end(prefix);
   };
 
