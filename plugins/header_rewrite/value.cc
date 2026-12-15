@@ -22,6 +22,8 @@
 */
 
 #include <cctype>
+#include <memory>
+#include <stdexcept>
 #include <string>
 
 #include "swoc/TextView.h"
@@ -52,9 +54,12 @@ Value::set_value(const std::string &val, Statement *owner)
     auto               is_space = [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; };
 
     for (const auto &token : tokens) {
-      Condition *tcond_val = nullptr;
+      std::unique_ptr<Condition> tcond_val;
 
       if (token.substr(0, 2) == "%{") {
+        if (token.size() < 3 || token.back() != '}') {
+          throw std::runtime_error("unterminated condition in value: " + token);
+        }
         std::string    cond_token = token.substr(2, token.size() - 3);
         swoc::TextView cond_name{cond_token};
 
@@ -67,27 +72,24 @@ Value::set_value(const std::string &val, Statement *owner)
           }
         }
 
-        if ((tcond_val = condition_factory(std::string{cond_name}))) {
-          Parser parser;
-
-          if (parser.parse_line(cond_token)) {
-            if (has_config_location()) {
-              tcond_val->set_config_location(get_config_filename().c_str(), get_config_lineno());
-            }
-            tcond_val->initialize(parser);
-            require_resources(tcond_val->get_resource_ids());
-          } else {
-            // TODO: should we produce error here?
-            Dbg(dbg_ctl, "Error parsing value '%s'", _value.c_str());
-          }
+        tcond_val.reset(condition_factory(std::string{cond_name}));
+        if (!tcond_val) {
+          throw std::runtime_error("unknown condition in value: " + token);
         }
+        Parser parser;
+        if (!parser.parse_line(cond_token)) {
+          throw std::runtime_error("invalid condition in value: " + token);
+        }
+        if (has_config_location()) {
+          tcond_val->set_config_location(get_config_filename().c_str(), get_config_lineno());
+        }
+        tcond_val->initialize(parser);
+        require_resources(tcond_val->get_resource_ids());
       } else {
-        tcond_val = new ConditionStringLiteral(token);
+        tcond_val = std::make_unique<ConditionStringLiteral>(token);
       }
 
-      if (tcond_val) {
-        _cond_vals.push_back(std::unique_ptr<Condition>{tcond_val});
-      }
+      _cond_vals.push_back(std::move(tcond_val));
     }
 
     // If we have an owner (e.g. an Operator) hoist up the resource requirements

@@ -154,6 +154,11 @@ remap.config. The following options are available ::
     @lowercase_substitutions    - Turn on (enable) lower case substitutions
     @strategy                   - Specify a strategy from strategies.yaml. "null" or "" will clear the strategy.
 
+The bare flags ``@caseless`` and ``@lowercase_substitutions`` enable their
+respective behaviors. An explicit ``=1`` enables a flag and ``=0`` disables
+it. Timeout values are nonnegative milliseconds, or ``-1`` to leave the
+transaction timeout unchanged.
+
 In addition to the options listed above, you can override any configuration
 variable from ``records.yaml`` on a per-rule basis. When a regex rule matches,
 any overridable configuration specified in that rule will be applied to the

@@ -31,12 +31,17 @@
 #include <cstring>
 
 #include <cctype>
+#include <cerrno>
 #include <unistd.h>
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <cctype>
 #include <memory>
 #include <mutex>
@@ -245,7 +250,7 @@ private:
   char *_subst                   = nullptr;
   int   _subst_len               = 0;
   int   _num_subs                = -1;
-  int   _options                 = 0;
+  bool  _caseless                = false;
   bool  _lowercase_substitutions = false;
 
   Regex        _rex;
@@ -264,6 +269,38 @@ private:
   int       _sub_ix[MAX_SUBS];
 };
 
+namespace
+{
+template <typename T>
+bool
+parse_int(std::string_view sv, T &value)
+{
+  T parsed{};
+  auto const [end, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), parsed);
+  if (ec != std::errc{} || end != sv.data() + sv.size()) {
+    return false;
+  }
+  value = parsed;
+  return true;
+}
+
+bool
+parse_float(std::string const &str, float &value)
+{
+  if (str.empty() || std::isspace(static_cast<unsigned char>(str.front()))) {
+    return false;
+  }
+  char *end          = nullptr;
+  errno              = 0;
+  float const parsed = std::strtof(str.c_str(), &end);
+  if (errno == ERANGE || end != str.c_str() + str.size() || !std::isfinite(parsed)) {
+    return false;
+  }
+  value = parsed;
+  return true;
+}
+} // namespace
+
 bool
 RemapRegex::initialize(const std::string &reg, const std::string &sub, const std::string &opt)
 {
@@ -280,52 +317,71 @@ RemapRegex::initialize(const std::string &reg, const std::string &sub, const std
   memset(_sub_ix, 0, sizeof(_sub_ix));
 
   // Parse options
-  std::string::size_type start = opt.find_first_of('@');
-  std::string::size_type pos1, pos2;
+  constexpr char const  *WHITESPACE    = " \t\r\n";
+  std::string::size_type start         = opt.find_first_not_of(WHITESPACE);
   Override              *last_override = nullptr;
 
   while (start != std::string::npos) {
+    std::string::size_type token_end = opt.find_first_of(WHITESPACE, start);
+    if (token_end == std::string::npos) {
+      token_end = opt.length();
+    }
+
+    if (opt[start] != '@') {
+      TSError("[%s] Option missing '@' prefix: %s", PLUGIN_NAME, opt.substr(start, token_end - start).c_str());
+      return false;
+    }
+
+    std::string token = opt.substr(start + 1, token_end - start - 1);
+    std::string opt_name;
     std::string opt_val;
 
-    ++start;
-    pos1 = opt.find_first_of('=', start);
-    pos2 = opt.find_first_of(" \t\n", pos1);
-    if (pos2 == std::string::npos) {
-      pos2 = opt.length();
+    auto eq_pos = token.find('=');
+    if (eq_pos != std::string::npos) {
+      opt_name = token.substr(0, eq_pos);
+      opt_val  = token.substr(eq_pos + 1);
+    } else {
+      opt_name = token;
     }
 
-    if (pos1 != std::string::npos) {
-      // Get the value as well
-      ++pos1;
-      opt_val = opt.substr(pos1, pos2 - pos1);
-    }
-
-    // These take an option 0|1 value, without value it implies 1
-    if (opt.compare(start, 8, "caseless") == 0) {
-      _options |= RE_CASE_INSENSITIVE;
-    } else if (opt.compare(start, 23, "lowercase_substitutions") == 0) {
-      _lowercase_substitutions = true;
-    } else if (opt.compare(start, 8, "strategy") == 0) {
+    if (opt_name == "caseless" || opt_name == "lowercase_substitutions") {
+      if (eq_pos != std::string::npos && opt_val != "0" && opt_val != "1") {
+        TSError("[%s] Invalid %s value '%s' (expected 0 or 1)", PLUGIN_NAME, opt_name.c_str(), opt_val.c_str());
+        return false;
+      }
+      bool const enabled = opt_val != "0";
+      if (opt_name == "caseless") {
+        _caseless = enabled;
+      } else {
+        _lowercase_substitutions = enabled;
+      }
+    } else if (opt_name == "strategy") {
       _has_strategy  = true;
       _strategy_name = std::move(opt_val);
-    } else if (opt_val.size() <= 0) {
+    } else if (opt_val.empty()) {
       // All other options have a required value
       TSError("[%s] Malformed options: %s", PLUGIN_NAME, opt.c_str());
-      break;
-    } else if (opt.compare(start, 6, "status") == 0) {
-      _status = static_cast<TSHttpStatus>(strtol(opt_val.c_str(), nullptr, 10));
-    } else if (opt.compare(start, 14, "active_timeout") == 0) {
-      _active_timeout = strtol(opt_val.c_str(), nullptr, 10);
-    } else if (opt.compare(start, 19, "no_activity_timeout") == 0) {
-      _no_activity_timeout = strtol(opt_val.c_str(), nullptr, 10);
-    } else if (opt.compare(start, 15, "connect_timeout") == 0) {
-      _connect_timeout = strtol(opt_val.c_str(), nullptr, 10);
-    } else if (opt.compare(start, 11, "dns_timeout") == 0) {
-      _dns_timeout = strtol(opt_val.c_str(), nullptr, 10);
+      return false;
+    } else if (opt_name == "status") {
+      int status = 0;
+      if (!parse_int(opt_val, status) || (status != TS_HTTP_STATUS_NONE && status < TS_HTTP_STATUS_CONTINUE) ||
+          status > TS_HTTP_STATUS_NETWORK_AUTHENTICATION_REQUIRED) {
+        TSError("[%s] Invalid status value '%s'", PLUGIN_NAME, opt_val.c_str());
+        return false;
+      }
+      _status = static_cast<TSHttpStatus>(status);
+    } else if (int *timeout = (opt_name == "active_timeout")      ? &_active_timeout :
+                              (opt_name == "no_activity_timeout") ? &_no_activity_timeout :
+                              (opt_name == "connect_timeout")     ? &_connect_timeout :
+                              (opt_name == "dns_timeout")         ? &_dns_timeout :
+                                                                    nullptr) {
+      if (!parse_int(opt_val, *timeout) || *timeout < -1) {
+        TSError("[%s] Invalid %s value '%s'", PLUGIN_NAME, opt_name.c_str(), opt_val.c_str());
+        return false;
+      }
     } else {
       TSOverridableConfigKey key;
       TSRecordDataType       type;
-      std::string            opt_name = opt.substr(start, pos1 - start - 1);
 
       if (TS_SUCCESS == TSHttpTxnConfigFind(opt_name.c_str(), opt_name.length(), &key, &type)) {
         std::unique_ptr<Override> cur(new Override);
@@ -333,10 +389,16 @@ RemapRegex::initialize(const std::string &reg, const std::string &sub, const std
         TSReleaseAssert(cur.get());
         switch (type) {
         case TS_RECORDDATATYPE_INT:
-          cur->data.rec_int = strtoll(opt_val.c_str(), nullptr, 10);
+          if (!parse_int(opt_val, cur->data.rec_int)) {
+            TSError("[%s] Invalid integer value '%s' for '%s'", PLUGIN_NAME, opt_val.c_str(), opt_name.c_str());
+            return false;
+          }
           break;
         case TS_RECORDDATATYPE_FLOAT:
-          cur->data.rec_float = strtof(opt_val.c_str(), nullptr);
+          if (!parse_float(opt_val, cur->data.rec_float)) {
+            TSError("[%s] Invalid float value '%s' for '%s'", PLUGIN_NAME, opt_val.c_str(), opt_name.c_str());
+            return false;
+          }
           break;
         case TS_RECORDDATATYPE_STRING:
           cur->data.rec_string = TSstrdup(opt_val.c_str());
@@ -359,9 +421,10 @@ RemapRegex::initialize(const std::string &reg, const std::string &sub, const std
         last_override = tmp;
       } else {
         TSError("[%s] Unknown options: %s", PLUGIN_NAME, opt.c_str());
+        return false;
       }
     }
-    start = opt.find_first_of('@', pos2);
+    start = opt.find_first_not_of(WHITESPACE, token_end);
   }
 
   return true;
@@ -375,7 +438,7 @@ RemapRegex::compile(std::string &error, int &erroffset)
   error     = "unknown error";
   erroffset = -1;
 
-  bool const restat = _rex.compile(_rex_string, error, erroffset, _options);
+  bool const restat = _rex.compile(_rex_string, error, erroffset, _caseless ? static_cast<uint32_t>(RE_CASE_INSENSITIVE) : 0);
   if (!restat) {
     TSError("[%s] Error compiling : %s", PLUGIN_NAME, _rex_string);
     return -1;
@@ -654,48 +717,46 @@ compile_rule_set(std::string const &filename, std::string const &source)
       continue;
     }
 
-    pos1 = line.find_first_not_of(" \t\n");
-    if (pos1 != std::string::npos) {
-      if (line[pos1] == '#') {
-        continue;
-      }
+    pos1 = line.find_first_not_of(" \t\r\n");
+    if (pos1 == std::string::npos || line[pos1] == '#') {
+      continue;
+    }
 
-      pos2 = line.find_first_of(" \t\n", pos1);
-      if (pos2 != std::string::npos) {
-        regex = line.substr(pos1, pos2 - pos1);
-        pos1  = line.find_first_not_of(" \t\n#", pos2);
-        if (pos1 != std::string::npos) {
-          pos2 = line.find_first_of(" \t\n", pos1);
+    pos2 = line.find_first_of(" \t\r\n", pos1);
+    if (pos2 != std::string::npos) {
+      regex = line.substr(pos1, pos2 - pos1);
+      pos1  = line.find_first_not_of(" \t\r\n", pos2);
+      if (pos1 != std::string::npos && line[pos1] != '#' && line[pos1] != '@') {
+        pos2 = line.find_first_of(" \t\r\n", pos1);
+        if (pos2 == std::string::npos) {
+          pos2 = line.length();
+        }
+        subst = line.substr(pos1, pos2 - pos1);
+        pos1  = line.find_first_not_of(" \t\r\n", pos2);
+        if (pos1 != std::string::npos && line[pos1] != '#') {
+          pos2 = line.find_first_of("\r\n#", pos1);
           if (pos2 == std::string::npos) {
             pos2 = line.length();
           }
-          subst = line.substr(pos1, pos2 - pos1);
-          pos1  = line.find_first_not_of(" \t\n#", pos2);
-          if (pos1 != std::string::npos) {
-            pos2 = line.find_first_of("\n#", pos1);
-            if (pos2 == std::string::npos) {
-              pos2 = line.length();
-            }
-            options = line.substr(pos1, pos2 - pos1);
-          }
+          options = line.substr(pos1, pos2 - pos1);
         }
       }
     }
 
     if (regex.empty()) {
       TSError("[%s] no regexp found in %s: line %d", PLUGIN_NAME, filename.c_str(), lineno);
-      continue;
+      return nullptr;
     }
-    if (subst.empty() && options.empty()) {
+    if (subst.empty()) {
       TSError("[%s] no substitution string found in %s: line %d", PLUGIN_NAME, filename.c_str(), lineno);
-      continue;
+      return nullptr;
     }
 
     auto cur = std::make_unique<RemapRegex>();
 
     if (!cur->initialize(regex, subst, options)) {
-      TSError("[%s] can't create a new regex remap rule", PLUGIN_NAME);
-      continue;
+      TSError("[%s] can't create a new regex remap rule in %s: line %d", PLUGIN_NAME, filename.c_str(), lineno);
+      return nullptr;
     }
 
     std::string error;
@@ -714,7 +775,7 @@ compile_rule_set(std::string const &filename, std::string const &source)
         oss << "  regex: \"" << cur->regex() << '"';
       }
       TSError("%s", oss.str().c_str());
-      continue;
+      return nullptr;
     }
 
     Dbg(dbg_ctl, "Added regex=%s with subs=%s and options `%s'", regex.c_str(), subst.c_str(), options.c_str());
@@ -843,36 +904,32 @@ TSRemapInit(TSRemapInterface *api_info, char *errbuf, int errbuf_size)
 TSReturnCode
 TSRemapNewInstance(int argc, char *argv[], void **ih, char * /* errbuf ATS_UNUSED */, int /* errbuf_sizeATS_UNUSED */)
 {
-  RemapInstance *ri = new RemapInstance();
-
-  *ih = (void *)ri;
-  if (ri == nullptr) {
-    TSError("[%s] Unable to create remap instance", PLUGIN_NAME);
-    return TS_ERROR;
-  }
+  *ih = nullptr;
 
   if (argc < 3) {
     TSError("[%s] missing configuration file", PLUGIN_NAME);
     return TS_ERROR;
   }
 
+  auto ri = std::make_unique<RemapInstance>();
+
   // Really simple (e.g. basic) config parser
   for (int i = 3; i < argc; ++i) {
-    if (strncmp(argv[i], "profile", 7) == 0) {
+    if (strcmp(argv[i], "profile") == 0) {
       ri->profile = true;
-    } else if (strncmp(argv[i], "no-profile", 10) == 0) {
+    } else if (strcmp(argv[i], "no-profile") == 0) {
       ri->profile = false;
-    } else if (strncmp(argv[i], "method", 6) == 0) {
+    } else if (strcmp(argv[i], "method") == 0) {
       ri->method = true;
-    } else if (strncmp(argv[i], "no-method", 9) == 0) {
+    } else if (strcmp(argv[i], "no-method") == 0) {
       ri->method = false;
-    } else if (strncmp(argv[i], "query-string", 12) == 0) {
+    } else if (strcmp(argv[i], "query-string") == 0) {
       ri->query_string = true;
-    } else if (strncmp(argv[i], "no-query-string", 15) == 0) {
+    } else if (strcmp(argv[i], "no-query-string") == 0) {
       ri->query_string = false;
-    } else if (strncmp(argv[i], "host", 4) == 0) {
+    } else if (strcmp(argv[i], "host") == 0) {
       ri->host = true;
-    } else if (strncmp(argv[i], "no-host", 7) == 0) {
+    } else if (strcmp(argv[i], "no-host") == 0) {
       ri->host = false;
     } else if (strcmp(argv[i], "pristine") == 0) {
       ri->pristine_url = true;
@@ -880,6 +937,7 @@ TSRemapNewInstance(int argc, char *argv[], void **ih, char * /* errbuf ATS_UNUSE
       ri->pristine_url = false;
     } else {
       TSError("[%s] invalid option '%s'", PLUGIN_NAME, argv[i]);
+      return TS_ERROR;
     }
   }
 
@@ -944,9 +1002,11 @@ TSRemapNewInstance(int argc, char *argv[], void **ih, char * /* errbuf ATS_UNUSE
       action.apply = true;
     } else {
       TSError("[%s] Unable to resolve strategy: '%s'", PLUGIN_NAME, name.c_str());
+      return TS_ERROR;
     }
   }
 
+  *ih = ri.release();
   return TS_SUCCESS;
 }
 
