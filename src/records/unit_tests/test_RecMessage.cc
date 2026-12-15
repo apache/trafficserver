@@ -38,6 +38,7 @@
 #include <iterator>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <unistd.h>
@@ -632,7 +633,7 @@ TEST_CASE("RecMessageUnmarshalNext keeps a later element's strings inside that e
   RecRecord        *r         = element_record(middle);
   RecRecord        *third     = element_record(nth_element(msg, 2));
   char             *next_name = stored_string(third, third->name);
-  const char       *why       = nullptr;
+  std::string       why;
 
   SECTION("an end before its own record")
   {
@@ -695,7 +696,7 @@ TEST_CASE("RecMessageUnmarshalNext rejects an entry count that does not match th
 
     // The first element is not the last one counted, so it is read, and the restore would already have applied it. The
     // second is the last one counted, and it ends before the snapshot does.
-    RecMessage *in = write_and_read(msg, path);
+    RecMessage *in = write_and_read(std::exchange(msg, nullptr), path);
     REQUIRE(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_OKAY);
     CHECK(std::string(got->name) == string_stats[0].name);
     CHECK(RecMessageUnmarshalNext(in, &itr, &got) == REC_ERR_FAIL);
@@ -706,7 +707,7 @@ TEST_CASE("RecMessageUnmarshalNext rejects an entry count that does not match th
   {
     msg->entries = 1;
 
-    RecMessage *in = write_and_read(msg, path);
+    RecMessage *in = write_and_read(std::exchange(msg, nullptr), path);
     CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
     CHECK_THAT(only_warning(), gives_reason("entry count does not match the snapshot"));
     ats_free(in);
@@ -715,7 +716,7 @@ TEST_CASE("RecMessageUnmarshalNext rejects an entry count that does not match th
   {
     msg->entries = 0;
 
-    RecMessage *in = write_and_read(msg, path);
+    RecMessage *in = write_and_read(std::exchange(msg, nullptr), path);
     CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
     CHECK_THAT(only_warning(), gives_reason("entry count does not match the snapshot"));
     ats_free(in);
@@ -724,7 +725,7 @@ TEST_CASE("RecMessageUnmarshalNext rejects an entry count that does not match th
   {
     msg->entries = -1;
 
-    RecMessage *in = write_and_read(msg, path);
+    RecMessage *in = write_and_read(std::exchange(msg, nullptr), path);
     CHECK(RecMessageUnmarshalFirst(in, &itr, &got) == REC_ERR_FAIL);
     CHECK_THAT(only_warning(), gives_reason("entry count does not match the snapshot"));
     ats_free(in);
@@ -734,7 +735,7 @@ TEST_CASE("RecMessageUnmarshalNext rejects an entry count that does not match th
     msg->entries += 1;
 
     // Every real element is read; the extra one would start where the snapshot ends.
-    RecMessage *in = write_and_read(msg, path);
+    RecMessage *in = write_and_read(std::exchange(msg, nullptr), path);
     for (size_t i = 0; i < std::size(string_stats); ++i) {
       INFO("element " << i);
       REQUIRE((i == 0 ? RecMessageUnmarshalFirst(in, &itr, &got) : RecMessageUnmarshalNext(in, &itr, &got)) == REC_ERR_OKAY);
@@ -745,6 +746,8 @@ TEST_CASE("RecMessageUnmarshalNext rejects an entry count that does not match th
     ats_free(in);
   }
 
+  // Each section hands msg to write_and_read(), which frees it; a run that entered none still owns it.
+  RecMessageFree(msg);
   std::filesystem::remove(path);
 }
 
