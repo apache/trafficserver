@@ -447,6 +447,29 @@ The following :file:`sni.yaml` changes have been made:
   destination such as ``[::1]:443``, stopped |TS| at startup with an uncaught exception. A destination whose host or
   port is filled in for each connection is now not pre-warmed, and a fixed bracketed IPv6 destination is.
 
+The ``.body_factory_info`` metadata file in template set directories has been replaced by ``body_factory.yaml``,
+which moves the metadata to a single ``body_factory`` YAML mapping with case-sensitive snake_case keys
+(``content_language``, ``content_charset``, ``content_type``). Legacy ``.body_factory_info`` files are no longer
+supported in |TS| 11; if ``.body_factory_info`` is found in any template set directory, :program:`traffic_server`
+logs an ``Emergency`` error and stops. Convert each legacy file with
+``traffic_ctl config convert body_factory <.body_factory_info> <body_factory.yaml>`` and remove
+``.body_factory_info`` before starting |TS| 11. See :ref:`body-factory-info`.
+
+Before (``.body_factory_info``):
+
+.. code-block:: text
+
+   Content-Language: ko-KR
+   Content-Charset: iso-2022-kr
+
+After (``body_factory.yaml``):
+
+.. code-block:: yaml
+
+   body_factory:
+     content_language: ko-KR
+     content_charset: iso-2022-kr
+
 Plugins
 -------
 

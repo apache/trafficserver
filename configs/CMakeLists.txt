@@ -24,8 +24,23 @@ install(CODE "set(CONFIG_DEST_PATH \"${CMAKE_INSTALL_SYSCONFDIR}\")")
 install(SCRIPT ${CMAKE_SOURCE_DIR}/cmake/install_configs.cmake)
 
 file(GLOB BODY_FACTORY_FILES body_factory/default/*)
-list(FILTER BODY_FACTORY_FILES EXCLUDE REGEX Makefile.*)
+list(FILTER BODY_FACTORY_FILES EXCLUDE REGEX "Makefile.*|/body_factory\\.yaml$")
 
 foreach(BODY_FACTORY_FILE ${BODY_FACTORY_FILES})
   install(FILES ${BODY_FACTORY_FILE} DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/body_factory/default)
 endforeach()
+
+install(
+  CODE
+  "if(IS_ABSOLUTE \"${CMAKE_INSTALL_SYSCONFDIR}\")
+       set(_bf_install_dir \"${CMAKE_INSTALL_SYSCONFDIR}/body_factory/default\")
+     else()
+       set(_bf_install_dir \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_SYSCONFDIR}/body_factory/default\")
+     endif()
+     set(_bf_dst \"\$ENV{DESTDIR}\${_bf_install_dir}/body_factory.yaml\")
+     if(EXISTS \"\${_bf_dst}\")
+       message(STATUS \"Preserving existing: \${_bf_dst}\")
+     else()
+       file(INSTALL DESTINATION \"\${_bf_install_dir}\" TYPE FILE FILES \"${CMAKE_CURRENT_SOURCE_DIR}/body_factory/default/body_factory.yaml\")
+     endif()"
+)

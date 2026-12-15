@@ -1100,6 +1100,17 @@ Display the current value of a configuration record.
          # Drop commented-out entries
          traffic_ctl config convert plugin_config plugin.config plugin.yaml --skip-disabled
 
+   ``body_factory``
+      Convert ``.body_factory_info`` to ``body_factory.yaml``.
+
+      .. code-block:: bash
+
+         # Write to a file
+         traffic_ctl config convert body_factory .body_factory_info body_factory.yaml
+
+         # Preview on stdout
+         traffic_ctl config convert body_factory .body_factory_info -
+
    For all types, use ``-`` as the output file to write to stdout.
 
 .. program:: traffic_ctl config

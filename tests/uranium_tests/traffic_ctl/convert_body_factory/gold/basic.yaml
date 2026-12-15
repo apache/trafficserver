@@ -1,0 +1,4 @@
+body_factory:
+  content_language: ko-KR
+  content_charset: iso-2022-kr
+  content_type: text/html; charset=iso-2022-kr

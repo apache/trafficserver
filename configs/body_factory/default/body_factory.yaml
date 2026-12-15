@@ -1,0 +1,27 @@
+# body_factory.yaml
+#
+# The body_factory.yaml file contains descriptive information
+# about the error pages in this directory.
+#
+# Supported keys under top-level `body_factory`:
+#
+#   content_language  Natural language of the error pages (default: directory name, or en for default)
+#   content_charset   Character encoding (default: utf-8)
+#   content_type      Complete MIME type for the response
+#
+# For example, to describe Korean web pages encoded in the
+# iso-2022-kr character set, you might use:
+#
+# body_factory:
+#   content_language: ko-KR
+#   content_charset: iso-2022-kr
+#
+# To serve plain text error pages instead of HTML:
+#
+# body_factory:
+#   content_type: text/plain
+#
+# If this file is empty, only contains comments, or has an empty
+# `body_factory:` mapping, defaults are assumed: English (or the set's
+# directory name) text/html in the utf-8 character set. An explicit
+# content_type value is used exactly as configured.

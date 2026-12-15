@@ -9,9 +9,9 @@ are served to the user.
 You can also include sets of directories, each in a different language,
 for serving multi-lingual error pages.
 
-Each directory of error pages include a .body_factory_info file, which
-contains optional information about the language and character set of
-the error page contents.
+Each directory of error pages includes a body_factory.yaml file, which
+contains optional information about the language, character set, and MIME
+content type of the error page contents.
 
 See the Traffic Server Administrator's Guide and Release Notes for more
 information.
