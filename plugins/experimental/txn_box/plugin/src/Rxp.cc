@@ -42,7 +42,7 @@ RxpOp::Cfg_Visitor::operator()(Feature &f)
     return Errata(S_ERROR, R"(Regular expression literal was not a string as required.)");
   }
 
-  auto &&[rxp, rxp_errata]{Rxp::parse(std::get<IndexFor(STRING)>(f), _rxp_opt, true)};
+  auto &&[rxp, rxp_errata]{Rxp::parse(std::get<IndexFor(STRING)>(f), _rxp_opt, Rxp::USE_JIT)};
   if (!rxp_errata.is_ok()) {
     rxp_errata.note(R"(While parsing regular expression.)");
     return std::move(rxp_errata);
@@ -98,7 +98,7 @@ RxpOp::Apply_Visitor::operator()(DynamicRxp const &dr) const
 {
   auto f = _ctx.extract(dr._expr);
   if (auto text = std::get_if<IndexFor(STRING)>(&f); text != nullptr) {
-    auto &&[rxp, rxp_errata]{Rxp::parse(*text, dr._opt, false)};
+    auto &&[rxp, rxp_errata]{Rxp::parse(*text, dr._opt, !Rxp::USE_JIT)};
     if (rxp_errata.is_ok()) {
       _ctx.rxp_match_require(rxp.capture_count());
       return (*this)(rxp); // forward to Rxp overload.

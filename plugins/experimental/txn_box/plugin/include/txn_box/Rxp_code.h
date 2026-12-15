@@ -82,6 +82,9 @@ public:
     } f;
   };
 
+  /// Pass as the @a jit_p argument of @c parse to compile with the JIT, or @c !USE_JIT to not.
+  static constexpr bool USE_JIT = true;
+
   /** Create a regular expression instance from @a str.
    *
    * @param str Regular expressions.

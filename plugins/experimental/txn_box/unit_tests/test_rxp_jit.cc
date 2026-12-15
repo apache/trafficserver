@@ -152,8 +152,8 @@ TEST_CASE("Rxp gives the same results with and without the JIT", "[rxp][jit]")
 {
   for (auto const &c : CASES) {
     INFO("pattern " << c.pattern << " subject \"" << c.subject << "\"");
-    auto jit    = parse(c.pattern, c.nc, true);
-    auto interp = parse(c.pattern, c.nc, false);
+    auto jit    = parse(c.pattern, c.nc, Rxp::USE_JIT);
+    auto interp = parse(c.pattern, c.nc, !Rxp::USE_JIT);
     CHECK_FALSE(RxpProbe::jit_compiled(interp));
     CHECK(RxpProbe::jit_compiled(jit) == jit_compiles(c.pattern, c.nc));
     auto jmd = match_data(jit);
@@ -167,7 +167,7 @@ TEST_CASE("Rxp gives the same results with and without the JIT", "[rxp][jit]")
 
 TEST_CASE("Rxp retries a match that exhausts the JIT stack", "[rxp][jit]")
 {
-  auto rxp = parse("^((?:a|b)*)c$", false, true);
+  auto rxp = parse("^((?:a|b)*)c$", false, Rxp::USE_JIT);
   if (!RxpProbe::jit_compiled(rxp)) {
     SKIP("PCRE2 JIT is not available");
   }
