@@ -5570,8 +5570,9 @@ HttpSM::do_range_setup_if_necessary()
 // redirect case below reads client_request instead.
 //
 // Null means no lookup key exists: no redirect is in process and nothing has set
-// lookup_url. The deletes take that as nothing to delete; a lookup must not start
-// without a key.
+// lookup_url. That holds only before the first lookup, since do_cache_lookup_and_read
+// always leaves lookup_url set, and the open-read failure handler relies on it. The
+// deletes take null as nothing to delete; a lookup must not start without a key.
 URL *
 HttpSM::cache_lookup_url()
 {
@@ -5614,9 +5615,9 @@ HttpSM::do_cache_lookup_and_read()
   // in process. No lookup should start in that state: outside a redirect the first
   // lookup comes from DecideCacheLookup, which sets lookup_url, and a read retry or
   // compatibility-key retry repeats a lookup that left it set. A redirect hop always
-  // gets a URL: lookup_url when redirect_use_orig_cache_key keeps one, otherwise the
-  // client request URL. Should a lookup start in that state anyway, use the client
-  // request URL rather than dereference null below.
+  // gets a URL: lookup_url when redirect_use_orig_cache_key is on and one exists,
+  // otherwise the client request URL. Should a lookup start in that state anyway, use
+  // the client request URL rather than dereference null below.
   if (c_url == nullptr) {
     SiteThrottledWarning("[%" PRId64 "] cache lookup started without a lookup URL; using the client request URL", sm_id);
     c_url = t_state.hdr_info.client_request.url_get();
