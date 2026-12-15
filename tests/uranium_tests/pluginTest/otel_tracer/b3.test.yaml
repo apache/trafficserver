@@ -1,0 +1,64 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+meta: {version: "1.0"}
+
+urtest:
+  description: Verify otel_tracer replaces incoming b3 fields with the ATS span at the origin
+  requires: {plugins: [otel_tracer.so]}
+  server: {name: otel-origin}
+  client: {name: otel-client}
+  ats:
+    name: otel-ts
+    plugin_config:
+      - "otel_tracer.so -u http://127.0.0.1:{UNUSED_PORT}/v1/traces"
+    remap_config:
+      - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/"
+
+sessions:
+  - transactions:
+      - all: {headers: {fields: [[uuid, single-b3]]}}
+        client-request:
+          method: GET
+          url: /single
+          version: "1.1"
+          headers:
+            fields:
+              - [Host, example.com]
+              - [b3, &parent 463ac35c9f6413ad48485a3953bb6124-a2fb4a1d1a96d312-1]
+        proxy-request: &upstream
+          headers:
+            fields:
+              - [b3, {as: absent}]
+              - [X-B3-TraceId, {as: equal, value: 463ac35c9f6413ad48485a3953bb6124}]
+              - [X-B3-SpanId, {as: present}]
+              - [X-B3-SpanId, {not: equal, value: a2fb4a1d1a96d312}]
+        server-response: &ok {status: 200, headers: {fields: [[Content-Length, 0]]}}
+        proxy-response: {status: 200}
+
+      - all: {headers: {fields: [[uuid, duplicate-b3]]}}
+        client-request:
+          method: GET
+          url: /duplicate
+          version: "1.1"
+          headers:
+            fields:
+              - [Host, example.com]
+              - [b3, *parent]
+              - [b3, *parent]
+        proxy-request: *upstream
+        server-response: *ok
+        proxy-response: {status: 200}
