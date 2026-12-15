@@ -88,7 +88,6 @@ void iobuf_thread_cache_drain(ProxyAllocator (&caches)[IOBUF_THREAD_CACHE_CLASSE
 // can't test _t themselves, because GCC rejects comparing this with null, as in EVENT_ALLOC(eventAllocator, this).
 #define THREAD_ALLOC(_a, _t, ...)      thread_alloc(::_a, _t, &Thread::_a, ##__VA_ARGS__)
 #define THREAD_ALLOC_INIT(_a, _t, ...) thread_alloc(::_a, _t, &Thread::_a, ##__VA_ARGS__)
-#define SAFE_THREAD_ALLOC(_a, _t, ...) (_t ? thread_alloc(::_a, _t->_a, ##__VA_ARGS__) : ::_a.alloc(##__VA_ARGS__))
 
 #else
 
