@@ -4802,6 +4802,7 @@ Diagnostic Logging Configuration
    go to the stdout or stderr stream, respectively.
 
 .. ts:cv:: CONFIG proxy.config.error.logfile.filename STRING error.log
+   :reloadable:
 
    The name of the file to which |TS| transaction error logs will be emitted.
    For more information on these log messages, see :file:`error.log`.

@@ -254,12 +254,13 @@ TEST_CASE("fast-buffered log reload replaces object on retention change and flus
   std::unique_ptr<LogFormat> fmt(MakeTextLogFormat("fast_retention"));
   REQUIRE(fmt->valid());
 
+  // Use 2 flush threads so ~LogObject() must drain every flush queue, not just one slot.
   auto *old_obj = new LogObject(old_cfg.get(), fmt.get(), fx.dir.c_str(), "fast_retention", LOG_FILE_ASCII, nullptr,
-                                Log::ROLL_ON_TIME_ONLY, 1, ONE_DAY, /* rolling_offset_hr */ 0, /* rolling_size_mb */ 0,
+                                Log::ROLL_ON_TIME_ONLY, 2, ONE_DAY, /* rolling_offset_hr */ 0, /* rolling_size_mb */ 0,
                                 /* auto_created */ false, /* rolling_max_count */ 0, /* rolling_min_count */ 1,
                                 /* reopen_after_rolling */ false, /* pipe_buffer_size */ 0, /* fast */ true);
   auto *new_obj = new LogObject(new_cfg.get(), fmt.get(), fx.dir.c_str(), "fast_retention", LOG_FILE_ASCII, nullptr,
-                                Log::ROLL_ON_TIME_ONLY, 1, ONE_DAY, /* rolling_offset_hr */ 0, /* rolling_size_mb */ 0,
+                                Log::ROLL_ON_TIME_ONLY, 2, ONE_DAY, /* rolling_offset_hr */ 0, /* rolling_size_mb */ 0,
                                 /* auto_created */ false, /* rolling_max_count */ 0, /* rolling_min_count */ 3,
                                 /* reopen_after_rolling */ false, /* pipe_buffer_size */ 0, /* fast */ true);
 
@@ -278,13 +279,26 @@ TEST_CASE("fast-buffered log reload replaces object on retention change and flus
   Log::config = new_cfg.get();
 
   // Log::change_configuration() flushes the old manager's objects after transfer_objects().
-  // Fast-buffered objects have no shared m_log_buffer, so this must be a safe no-op rather than crashing.
+  // Fast-buffered objects have no shared m_log_buffer, so flush_all_objects() is a no-op on them.
   old_cfg->log_object_manager.flush_all_objects();
   old_obj->check_buffer_expiration(at(2, 0, 0, 1));
 
   // Retire old_cfg before the thread-local buffer expires: old_obj must stay alive while its buffer is pending.
   old_cfg.reset();
   CHECK(old_obj->refcount() == 1);
+
+  // Also exercise the expired-only flush path using the same wall-clock basis as LogBuffer::expiration_time().
+  auto expired_cfg                 = std::make_unique<LogConfig>();
+  expired_cfg->max_secs_per_buffer = -1;
+  Log::config                      = expired_cfg.get();
+  auto *expired_obj = new LogObject(expired_cfg.get(), fmt.get(), fx.dir.c_str(), "fast_expired", LOG_FILE_ASCII, nullptr,
+                                    Log::ROLL_ON_TIME_ONLY, 2, ONE_DAY, /* rolling_offset_hr */ 0, /* rolling_size_mb */ 0,
+                                    /* auto_created */ false, /* rolling_max_count */ 0, /* rolling_min_count */ 1,
+                                    /* reopen_after_rolling */ false, /* pipe_buffer_size */ 0, /* fast */ true);
+  REQUIRE(expired_cfg->log_object_manager.manage_object(expired_obj) == LogObjectManager::NO_FILENAME_CONFLICTS);
+  REQUIRE(expired_obj->log(nullptr, "expired-entry") == Log::LOG_OK);
+  expired_cfg.reset();
+  CHECK(expired_obj->refcount() == 1);
 
   // Set up a flush queue so ~LogObject() -> preproc_buffers() -> write_ascii_logbuffer3()
   // can enqueue the formatted LogFlushData without starting background flush threads.
@@ -294,23 +308,30 @@ TEST_CASE("fast-buffered log reload replaces object on retention change and flus
   Log::flush_notify    = &flush_notify;
   Log::flush_data_list = &flush_list;
 
-  // Draining pending thread-local buffers hands the buffer to old_obj and releases its last reference,
+  auto drain_flushed = [&flush_list]() {
+    std::string                                out;
+    SLL<LogFlushData, LogFlushData::Link_link> q;
+    q.head = static_cast<LogFlushData *>(ink_atomiclist_popall(&flush_list));
+    while (LogFlushData *fdata = q.pop()) {
+      if (fdata->m_data != nullptr && fdata->m_len > 0) {
+        out.append(static_cast<const char *>(fdata->m_data), static_cast<size_t>(fdata->m_len));
+      }
+      delete fdata;
+    }
+    return out;
+  };
+
+  // Expired-only flush drains expired_obj while leaving the non-expired old_obj pending.
+  LogObject::flush_thread_local_buffers(true);
+  CHECK(old_obj->refcount() == 1);
+  CHECK(drain_flushed().find("expired-entry") != std::string::npos);
+
+  // Force-draining pending thread-local buffers hands the buffer to old_obj and releases its last reference,
   // flushing the buffered entry in ~LogObject().
   LogObject::flush_thread_local_buffers(false);
-
-  std::string flushed;
-  SLL<LogFlushData, LogFlushData::Link_link> q;
-  q.head = static_cast<LogFlushData *>(ink_atomiclist_popall(&flush_list));
-  while (LogFlushData *fdata = q.pop()) {
-    if (fdata->m_data != nullptr && fdata->m_len > 0) {
-      flushed.append(static_cast<const char *>(fdata->m_data), static_cast<size_t>(fdata->m_len));
-    }
-    delete fdata;
-  }
+  CHECK(drain_flushed().find("entry-before-reload") != std::string::npos);
 
   Log::flush_notify    = nullptr;
   Log::flush_data_list = nullptr;
   Log::config          = fx.cfg.get();
-
-  CHECK(flushed.find("entry-before-reload") != std::string::npos);
 }

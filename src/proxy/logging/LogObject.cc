@@ -157,8 +157,8 @@ LogObject::~LogObject()
 {
   Dbg(dbg_ctl_log_config, "entering LogObject destructor, this=%p", this);
 
-  // Drain every flush queue, not just the one the rotating index happens to pick. A retired object is no longer
-  // visited by the flush threads, and a buffer handed to it just before its last reference went away must not be lost.
+  // Drain every flush queue so a retired object that is no longer visited by the flush threads
+  // flushes any buffers handed to it before its last reference drops.
   for (int i = 0; i < m_flush_threads; ++i) {
     preproc_buffers(i);
   }
@@ -517,10 +517,12 @@ private:
     if (period < 1) {
       period = 1;
     }
+    // Standalone unit tests do not start the event processor; without ET_CALL threads,
+    // periodic wakeup is skipped and tests flush pending buffers explicitly.
     if (eventProcessor.thread_group[ET_CALL]._count > 0) {
       eventProcessor.schedule_every(this, period * HRTIME_SECOND, ET_CALL);
+      Dbg(dbg_ctl_log_config, "thread local buffer manager init: %d wakeup period", period);
     }
-    Dbg(dbg_ctl_log_config, "thread local buffer manager init: %d wakeup period", period);
   }
 
   ~ThreadLocalLogBufferManager() override
@@ -549,9 +551,10 @@ private:
   void
   flush(bool expired_only)
   {
+    long const now = LogUtils::timestamp();
     for (auto it = current_buffers.begin(); it != current_buffers.end();) {
       auto [o, b] = *it;
-      if (expired_only && ink_hrtime_to_sec(ink_get_hrtime()) <= b->expiration_time()) {
+      if (expired_only && now <= b->expiration_time()) {
         ++it;
         continue;
       }
@@ -598,10 +601,6 @@ private:
   std::map<LogObject *, LogBuffer *> current_buffers;
 };
 
-/*
- * This will return a LogBuffer object that is per-LogObject and per-Thread.  This function will handle all of
- * the details around flushing buffers to the preproc threads and periodically checking for idle buffers.
- */
 ThreadLocalLogBufferManager &
 ThreadLocalLogBufferManager::instance()
 {
@@ -609,6 +608,10 @@ ThreadLocalLogBufferManager::instance()
   return manager;
 }
 
+/*
+ * This will return a LogBuffer object that is per-LogObject and per-Thread.  This function will handle all of
+ * the details around flushing buffers to the preproc threads and periodically checking for idle buffers.
+ */
 LogBuffer *
 ThreadLocalLogBufferManager::thread_local_buffer(LogObject *o, size_t *offset, size_t bytes_needed)
 {
