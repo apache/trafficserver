@@ -42,6 +42,7 @@ extern "C" {
 #include <sys/socket.h>
 }
 
+#include <memory>
 #include <string_view>
 
 namespace
@@ -250,15 +251,17 @@ connect_with_name_check(sockaddr const *destination, YamlSNIConfig::Policy polic
 bool
 may_carry_after_name_check(sockaddr const *destination, TLSOriginIdentity const &identity, ConnectionSettings const &connection)
 {
-  bool         may_carry = false;
+  // The callback owns what it touches, because after a timed_out result it may still run on the event thread.
+  auto         may_carry = std::make_shared<bool>(false);
   NetVCOptions opts;
   opts.verifyServerPolicy     = connection.policy;
   opts.verifyServerProperties = YamlSNIConfig::Property::NAME_MASK;
   opts.set_sni_servername(connection.sni.data(), connection.sni.size());
 
-  REQUIRE(connect_tls(destination, opts, [&](NetVConnection &vc) { may_carry = tls_origin_may_carry(&vc, identity); }) ==
-          ConnectResult::handshake_completed);
-  return may_carry;
+  REQUIRE(connect_tls(destination, opts, [may_carry, identity](NetVConnection &vc) {
+            *may_carry = tls_origin_may_carry(&vc, identity);
+          }) == ConnectResult::handshake_completed);
+  return *may_carry;
 }
 
 swoc::IPEndpoint
