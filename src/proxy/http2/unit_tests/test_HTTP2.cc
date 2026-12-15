@@ -371,12 +371,9 @@ struct GoawayLengthCase {
 };
 } // namespace
 
-// Http2ConnectionState::rcv_goaway_frame passes http2_parse_goaway the number of payload
-// octets its frame reader actually produced. That reader is the whole connection read
-// buffer, so for a payload shorter than HTTP2_GOAWAY_LEN the tail of the handler's stack
-// buffer holds either uninitialized bytes or the bytes of the frame the peer pipelined
-// behind the GOAWAY, and parsing them yields a Last-Stream-ID and error code the peer
-// never sent.
+// http2_parse_goaway is handed however many payload octets its caller's frame reader
+// produced, which can be fewer than the fixed fields, so it checks that length itself
+// before reading either field.
 TEST_CASE("A GOAWAY payload shorter than its fixed fields is not parsed", "[HTTP2]")
 {
   auto const test = GENERATE(values<GoawayLengthCase>({
@@ -389,11 +386,11 @@ TEST_CASE("A GOAWAY payload shorter than its fixed fields is not parsed", "[HTTP
   }));
   CAPTURE(test.description, test.payload_len);
 
-  // Fill the whole buffer with a byte no case sends, so a parse that reaches past the
-  // payload reports a Last-Stream-ID and error code built from it.
-  constexpr uint8_t BEYOND_PAYLOAD = 0x7f;
+  // Fill the buffer, so a parse that reads past a short payload reports a Last-Stream-ID
+  // and error code built from octets that payload does not hold.
+  constexpr uint8_t FILL_BYTE = 0x7f;
   uint8_t           buf[2 * HTTP2_GOAWAY_LEN];
-  std::memset(buf, BEYOND_PAYLOAD, sizeof(buf));
+  std::memset(buf, FILL_BYTE, sizeof(buf));
 
   uint8_t const fixed_fields[HTTP2_GOAWAY_LEN] = {0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x0b};
   std::memcpy(buf, fixed_fields, std::min(test.payload_len, sizeof(fixed_fields)));
