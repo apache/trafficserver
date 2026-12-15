@@ -123,16 +123,18 @@ void iobuf_thread_cache_drain(IOBufferThreadCache (&caches)[IOBUF_THREAD_CACHE_C
 
 // Potentially empty variable arguments -- non-standard GCC way
 //
-#define THREAD_ALLOC(_a, _t, ...)      thread_alloc(::_a, _t->_a, ##__VA_ARGS__)
-#define THREAD_ALLOC_INIT(_a, _t, ...) thread_alloc(::_a, _t->_a, ##__VA_ARGS__)
+// The thread_alloc() overloads that take a Thread, in Thread.h, use the global allocator when _t is null. The macros
+// can't test _t themselves, because GCC rejects comparing this with null, as in EVENT_ALLOC(eventAllocator, this).
+#define THREAD_ALLOC(_a, _t, ...)      thread_alloc(::_a, _t, &Thread::_a, ##__VA_ARGS__)
+#define THREAD_ALLOC_INIT(_a, _t, ...) thread_alloc(::_a, _t, &Thread::_a, ##__VA_ARGS__)
 #define SAFE_THREAD_ALLOC(_a, _t, ...) (_t ? thread_alloc(::_a, _t->_a, ##__VA_ARGS__) : ::_a.alloc(##__VA_ARGS__))
 
 #else
 
 // Potentially empty variable arguments -- Standard C++20 way
 //
-#define THREAD_ALLOC(_a, _t, ...)      thread_alloc(::_a, _t->_a __VA_OPT__(, ) __VA_ARGS__)
-#define THREAD_ALLOC_INIT(_a, _t, ...) thread_alloc(::_a, _t->_a __VA_OPT__(, ) __VA_ARGS__)
+#define THREAD_ALLOC(_a, _t, ...)      thread_alloc(::_a, _t, &Thread::_a __VA_OPT__(, ) __VA_ARGS__)
+#define THREAD_ALLOC_INIT(_a, _t, ...) thread_alloc(::_a, _t, &Thread::_a __VA_OPT__(, ) __VA_ARGS__)
 
 #endif
 

@@ -399,6 +399,7 @@ public:
   bool is_tunnel_active() const;
   bool is_tunnel_alive() const;
   bool has_cache_writer() const;
+  bool has_cache_writer_with_readers() const;
   bool has_consumer_besides_client() const;
 
   // CAVEAT: This is different from the HttpTunnel::active flag

@@ -93,8 +93,6 @@ static constexpr int MIN_CONFIG_BUFFER_SIZE_INDEX       = 5; // 4K
 
 #define USE_NEW_EMPTY_MIOBUFFER
 
-extern int cache_config_read_while_writer;
-
 HttpBodyFactory *body_factory = nullptr;
 
 // We have a debugging list that can use to find stuck
@@ -3860,6 +3858,10 @@ HttpSM::is_bg_fill_necessary(HttpTunnelConsumer *c)
     if (t_state.txn_conf->background_fill_threshold <= 0.001) {
       return true;
     }
+    // A reader whose transaction overrides the threshold to zero would otherwise lose the rest of its response.
+    if (tunnel.has_cache_writer_with_readers()) {
+      return true;
+    }
 
     int64_t ua_cl = t_state.hdr_info.client_response.get_content_length();
 
@@ -5335,7 +5337,7 @@ HttpSM::parse_range_and_compare(MIMEField *field, int64_t content_length)
     ++nr;
 
     if (cache_sm.cache_read_vc && t_state.cache_info.object_read) {
-      if (!cache_sm.cache_read_vc->is_pread_capable() && cache_config_read_while_writer == 2) {
+      if (!cache_sm.cache_read_vc->is_pread_capable() && cache_sm.read_while_writer_mode() == 2) {
         // write in progress, check if request range not in cache yet
         HTTPInfo::FragOffset *frag_offset_tbl = t_state.cache_info.object_read->get_frag_table();
         int                   frag_offset_cnt = t_state.cache_info.object_read->get_frag_offset_count();
@@ -6231,7 +6233,7 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
   // if we have gone above the max allowed.
   if (t_state.http_config_param->server_max_connections > 0) {
     if (Metrics::Gauge::load(http_rsb.current_server_connections) >= t_state.http_config_param->server_max_connections) {
-      httpSessionManager.purge_keepalives();
+      httpSessionManager.purge_keepalives(t_state.http_config_param->server_max_connections);
       // Eventually may want to have a queue as the origin_max_connection does to allow for a combination
       // of retries and errors.  But at this point, we are just going to allow the error case.
       if (t_state.cause_of_death_errno == -UNKNOWN_INTERNAL_ERROR) {

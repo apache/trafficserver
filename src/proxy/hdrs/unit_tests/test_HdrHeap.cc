@@ -22,8 +22,11 @@
 
 #include "proxy/hdrs/HdrHeap.h"
 #include "proxy/hdrs/URL.h"
+#include "iocore/eventsystem/EThread.h"
 
 #include "tscore/ink_config.h"
+
+#include <thread>
 
 #if TS_USE_ALLOCATOR_METRICS
 #include "tscore/Allocator.h"
@@ -142,11 +145,6 @@ TEST_CASE("HdrHeap", "[proxy][hdrheap]")
   heap->destroy();
 }
 
-#if TS_USE_ALLOCATOR_METRICS
-
-extern Allocator hdrHeapAllocator;
-extern Allocator strHeapAllocator;
-
 namespace
 {
 // RAII guard that restores cmd_disable_pfreelist on scope exit, so a failing
@@ -157,6 +155,11 @@ struct PfreelistGuard {
   ~PfreelistGuard() { cmd_disable_pfreelist = saved; }
 };
 } // namespace
+
+#if TS_USE_ALLOCATOR_METRICS
+
+extern Allocator hdrHeapAllocator;
+extern Allocator strHeapAllocator;
 
 // Regression test for the hdrHeap/hdrStrHeap allocator inuse underflow. These two
 // allocators are plain Allocator globals whose objects are allocated with no
@@ -262,4 +265,27 @@ TEST_CASE("HdrHeap check_marshalled rejects corrupt data", "[proxy][hdrheap]")
   }
 
   heap->destroy();
+}
+
+TEST_CASE("new_HdrHeap works on a thread that the event system doesn't know", "[proxy][hdrheap]")
+{
+  bool has_no_current_thread = false;
+  bool can_allocate_str      = false;
+
+  // main() turns the per-thread caches off, and with them off an allocation never reads a cache, so a missing one would
+  // go unnoticed. Turn them back on, as traffic_server runs.
+  PfreelistGuard const pfreelist_guard{false};
+
+  // A plain std::thread has no EThread, so this_ethread() is null there.
+  std::thread plain_thread([&] {
+    has_no_current_thread = this_ethread() == nullptr;
+    HdrHeap *heap         = new_HdrHeap();
+
+    can_allocate_str = heap->allocate_str(16) != nullptr;
+    heap->destroy();
+  });
+
+  plain_thread.join();
+  CHECK(has_no_current_thread);
+  CHECK(can_allocate_str);
 }

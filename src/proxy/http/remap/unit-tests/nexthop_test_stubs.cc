@@ -58,6 +58,13 @@ void
 HttpCacheAction::cancel(Continuation * /* c ATS_UNUSED */)
 {
 }
+
+int8_t
+HttpCacheSM::HttpConfigAccessorImpl::get_read_while_writer() const
+{
+  return 0;
+}
+
 PostDataBuffers::~PostDataBuffers() {}
 
 HttpTunnel::HttpTunnel() {}

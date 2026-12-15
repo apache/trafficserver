@@ -1010,6 +1010,11 @@ HttpConfig::startup()
   HttpEstablishStaticConfigLongLong(c.oride.flow_low_water_mark, "proxy.config.http.flow_control.low_water");
   HttpEstablishStaticConfigByte(c.oride.post_check_content_length_enabled, "proxy.config.http.post.check.content_length.enabled");
   HttpEstablishStaticConfigByte(c.oride.reject_head_with_content, "proxy.config.http.reject_head_with_content");
+  HttpEstablishStaticConfigByte(c.oride.cache_enable_read_while_writer, "proxy.config.cache.enable_read_while_writer");
+  HttpEstablishStaticConfigLongLong(c.oride.cache_read_while_writer_max_retries,
+                                    "proxy.config.cache.read_while_writer.max_retries");
+  HttpEstablishStaticConfigLongLong(c.oride.cache_read_while_writer_retry_delay,
+                                    "proxy.config.cache.read_while_writer_retry.delay");
   HttpEstablishStaticConfigByte(c.oride.cache_post_method, "proxy.config.http.cache.post_method");
   HttpEstablishStaticConfigByte(c.oride.cache_query_method, "proxy.config.http.cache.query_method");
   HttpEstablishStaticConfigByte(c.oride.request_buffer_enabled, "proxy.config.http.request_buffer_enabled");
@@ -1327,10 +1332,13 @@ HttpConfig::reconfigure()
 
   params->oride.http_chunking_size = m_master.oride.http_chunking_size;
 
-  params->oride.post_check_content_length_enabled = INT_TO_BOOL(m_master.oride.post_check_content_length_enabled);
-  params->oride.reject_head_with_content          = INT_TO_BOOL(m_master.oride.reject_head_with_content);
-  params->oride.cache_post_method                 = INT_TO_BOOL(m_master.oride.cache_post_method);
-  params->oride.cache_query_method                = INT_TO_BOOL(m_master.oride.cache_query_method);
+  params->oride.post_check_content_length_enabled   = INT_TO_BOOL(m_master.oride.post_check_content_length_enabled);
+  params->oride.reject_head_with_content            = INT_TO_BOOL(m_master.oride.reject_head_with_content);
+  params->oride.cache_post_method                   = INT_TO_BOOL(m_master.oride.cache_post_method);
+  params->oride.cache_query_method                  = INT_TO_BOOL(m_master.oride.cache_query_method);
+  params->oride.cache_enable_read_while_writer      = m_master.oride.cache_enable_read_while_writer;
+  params->oride.cache_read_while_writer_max_retries = m_master.oride.cache_read_while_writer_max_retries;
+  params->oride.cache_read_while_writer_retry_delay = m_master.oride.cache_read_while_writer_retry_delay;
 
   params->oride.request_buffer_enabled = INT_TO_BOOL(m_master.oride.request_buffer_enabled);
 

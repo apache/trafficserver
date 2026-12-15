@@ -23,15 +23,43 @@
 
 #include "iocore/net/quic/QUICStreamAdapter.h"
 
+#include <algorithm>
+
 Ptr<IOBufferBlock>
 QUICStreamAdapter::read(size_t len)
 {
   return this->_read(len);
 }
 
+int
+QUICStreamAdapter::peek(iovec *iov, int max_iov, size_t len, size_t &bytes)
+{
+  this->_peek_blocks = nullptr;
+  return this->_peek(iov, max_iov, len, bytes);
+}
+
+int
+QUICStreamAdapter::_peek(iovec *iov, int max_iov, size_t len, size_t &bytes)
+{
+  this->_peek_blocks = this->_read(len);
+
+  int count = 0;
+  bytes     = 0;
+  for (IOBufferBlock *b = this->_peek_blocks.get(); b != nullptr && count < max_iov && bytes < len; b = b->next.get()) {
+    size_t const take = std::min(static_cast<size_t>(b->size()), len - bytes);
+    if (take == 0) {
+      continue;
+    }
+    iov[count++]  = {b->start(), take};
+    bytes        += take;
+  }
+  return count;
+}
+
 void
 QUICStreamAdapter::consume(size_t len)
 {
+  this->_peek_blocks = nullptr;
   this->_consume(len);
   this->_stream.on_read();
 }

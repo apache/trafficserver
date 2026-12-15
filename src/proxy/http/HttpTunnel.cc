@@ -2150,6 +2150,19 @@ HttpTunnel::internal_error()
 {
 }
 
+bool
+HttpTunnel::has_cache_writer_with_readers() const
+{
+  for (const auto &consumer : consumers) {
+    // A finished cache write keeps its closed vc, so only a live consumer is safe to ask.
+    if (consumer.vc_type == HttpTunnelType_t::CACHE_WRITE && consumer.alive &&
+        static_cast<CacheVConnection *>(consumer.vc)->has_readers()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void
 HttpTunnel::mark_tls_tunnel_active()
 {

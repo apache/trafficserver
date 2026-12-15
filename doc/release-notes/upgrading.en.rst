@@ -109,9 +109,10 @@ resolve strategies once during ``TSRemapNewInstance`` with the new
 traffic_ctl Changes
 -------------------
 
-:program:`traffic_ctl` grades a server error by the severity of its annotations, see
-:option:`traffic_ctl --error-level`. An annotation without a severity counts as an error, so with
-the default level, ``error``, the exit status only changes in these cases:
+:program:`traffic_ctl` grades a server error by the severity of its annotations, and the outcome of
+a configuration reload by its state and log entries, see :option:`traffic_ctl --error-level`. An
+annotation without a severity counts as an error, and so does a reload that ended ``fail`` or
+``timeout``, so with the default level, ``error``, the exit status only changes in these cases:
 
 * ``traffic_ctl server drain`` on a server that is already draining, and ``traffic_ctl server drain
   --undo`` on one that is not, report a warning and exit ``0``. They used to exit ``2``. Pass
@@ -121,6 +122,10 @@ the default level, ``error``, the exit status only changes in these cases:
 * ``traffic_ctl server debug enable --append`` sets nothing when the request that reads the current
   tags fails, and exits ``2``, or ``75`` when the error is below the level. It used to set the new
   tags on their own, replacing the current ones.
+* ``traffic_ctl config status`` exits ``2`` when the newest reload it shows ended ``fail`` or
+  ``timeout``. It used to exit ``0`` for every reload it showed. It and ``traffic_ctl config reload
+  --monitor`` also exit ``2`` for a reload that reports ``success`` while one of its sub-tasks
+  ended ``fail`` or ``timeout``, which |TS| itself does not report.
 
 Annotations that carry a severity are printed with it, for example ``- [3000] Warn: Server already
 draining.``, and a JSONRPC error ``data`` entry carries a ``severity`` field when its handler sets
@@ -290,6 +295,16 @@ Connection Reuse and TLS
   it names are owned across a configuration reload rather than referenced into a
   freed configuration.
 
+* :ts:cv:`proxy.config.http.server_max_connections` now closes idle origin
+  connections in the per thread pools, which is the default pool type
+  (:ts:cv:`proxy.config.http.server_session_sharing.pool` set to ``thread``).
+  In earlier versions the limit closed idle connections only in the global
+  pool, so with the per thread pools each request that needed a new origin
+  connection failed while the limit was reached. Now |TS| closes the idle
+  connections over the limit, the longest idle first, and the request can open
+  its connection. An installation that sets this limit can see fewer failed
+  requests and more new origin connections when the limit is reached.
+
 Origin Selection
 ~~~~~~~~~~~~~~~~
 
@@ -431,6 +446,17 @@ The following :file:`sni.yaml` changes have been made:
   ``127.0.0.1:4$1`` at port 4, and ``$1.example.com`` as that literal host. A port template, or a bracketed IPv6
   destination such as ``[::1]:443``, stopped |TS| at startup with an uncaught exception. A destination whose host or
   port is filled in for each connection is now not pre-warmed, and a fixed bracketed IPv6 destination is.
+
+A relative ``#include`` path in :file:`strategies.yaml` is now resolved against
+the configuration directory, the same way :file:`remap.config` resolves its
+``.include`` directive. Earlier releases resolved it against the
+:program:`traffic_server` working directory, which is the install prefix. A
+relative include that is missing from the configuration directory is temporarily
+retried relative to the install prefix and logs a deprecation warning with the
+replacement spelling. This fallback will be removed in ATS 12.0.0. For example,
+update ``#include etc/trafficserver/strategy_hosts.yaml`` to
+``#include strategy_hosts.yaml``, and give a file outside the configuration
+directory an absolute path. Absolute include paths are unaffected.
 
 Plugins
 -------

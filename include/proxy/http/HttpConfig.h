@@ -649,6 +649,10 @@ struct OverridableHttpConfigParams {
 
   MgmtByte reject_head_with_content = 1;
 
+  MgmtByte cache_enable_read_while_writer      = 1;
+  MgmtInt  cache_read_while_writer_max_retries = 10;
+  MgmtInt  cache_read_while_writer_retry_delay = 50;
+
   MgmtByte cache_post_method = 0;
 
   //////////////////////////////////////////////////////////////

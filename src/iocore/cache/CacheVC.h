@@ -124,13 +124,20 @@ struct CacheVC : public CacheVConnection {
     return f.compressed_in_ram;
   }
 
+  bool
+  has_readers() const override
+  {
+    return f.readers;
+  }
+
   bool writer_done();
   int  calluser(int event);
   int  callcont(int event);
   int  die();
   int  dead(int event, Event *e);
 
-  int  handleReadDone(int event, Event *e);
+  /// Disk completions pass an AIOCallback, lock retries an Event, and inline completions nullptr.
+  int  handleReadDone(int event, void *data);
   int  handleRead(int event, Event *e);
   bool load_from_ram_cache();
   bool load_from_last_open_read_call();

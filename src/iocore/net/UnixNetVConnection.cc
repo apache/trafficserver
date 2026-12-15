@@ -1009,9 +1009,9 @@ UnixNetVConnection::acceptEvent(int /* event ATS_UNUSED */, Event *e)
     if (!lock3.is_locked()) {
       ink_release_assert(0);
     }
-    action_.continuation->handleEvent(NET_EVENT_ACCEPT, this);
+    action_.continuation->handleEvent(NET_EVENT_ACCEPT, static_cast<NetVConnection *>(this));
   } else {
-    action_.continuation->handleEvent(NET_EVENT_ACCEPT, this);
+    action_.continuation->handleEvent(NET_EVENT_ACCEPT, static_cast<NetVConnection *>(this));
   }
   return EVENT_DONE;
 }
@@ -1201,7 +1201,7 @@ UnixNetVConnection::connectUp(EThread *t, int fd)
   set_inactivity_timeout(0);
   ink_assert(!active_timeout_in);
   this->set_local_addr();
-  action_.continuation->handleEvent(NET_EVENT_OPEN, this);
+  action_.continuation->handleEvent(NET_EVENT_OPEN, static_cast<NetVConnection *>(this));
   return CONNECT_SUCCESS;
 
 fail:

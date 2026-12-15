@@ -353,7 +353,7 @@ CacheVC::unmarshal_http_info(Doc *doc, Ptr<IOBufferData> &buf)
 
 // [amc] I think this is where all disk reads from cache funnel through here.
 int
-CacheVC::handleReadDone(int event, Event * /* e ATS_UNUSED */)
+CacheVC::handleReadDone(int event, void * /* data ATS_UNUSED */)
 {
   cancel_trigger();
   ink_assert(this_ethread() == mutex->thread_holding);

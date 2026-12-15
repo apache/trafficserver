@@ -36,7 +36,7 @@ normalizePath(StringView path, String &normalized)
 {
   normalized.clear();
   if (path.empty()) {
-    normalized = "/";
+    normalized = '/';
     return true;
   }
 
@@ -88,7 +88,7 @@ normalizePath(StringView path, String &normalized)
     }
   }
   if (normalized.empty()) {
-    normalized = "/";
+    normalized = '/';
   }
   return true;
 }
