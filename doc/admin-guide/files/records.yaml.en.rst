@@ -1292,10 +1292,12 @@ Management
    :ts:cv:`proxy.config.sandbox.write_paths`. A denied open fails with
    ``Permission denied``.
 
-   The setting is available on Linux only. If it is ``1`` and the kernel
-   or the build does not support Landlock, :program:`traffic_server` refuses
-   to start rather than run without the sandbox. Files that are already
-   open, such as listening sockets, are not affected.
+   The setting is available on Linux only. ``traffic_layout info --features``
+   shows ``TS_HAS_LANDLOCK`` as ``1`` when the build supports it. If the
+   setting is ``1`` and the kernel or the build does not support Landlock,
+   :program:`traffic_server` refuses to start rather than run without the
+   sandbox. Files that are already open, such as listening sockets, are not
+   affected.
 
 .. ts:cv:: CONFIG proxy.config.sandbox.read_paths STRING NULL
 

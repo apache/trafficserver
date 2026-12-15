@@ -38,7 +38,16 @@ def _landlock_abi() -> int:
     return max(0, libc.syscall(_SYS_LANDLOCK_CREATE_RULESET, None, 0, _LANDLOCK_CREATE_RULESET_VERSION))
 
 
-pytestmark = pytest.mark.skipif(_landlock_abi() < 1, reason="the kernel does not provide Landlock")
+def _require_sandbox_support(ats: ATS) -> None:
+    """Skip the test unless both the build and the kernel support the sandbox.
+
+    :param ats: Traffic Server instance whose build features are checked.
+    """
+
+    if not ats.has_feature("TS_HAS_LANDLOCK"):
+        pytest.skip("traffic_server was built without Landlock support")
+    if _landlock_abi() < 1:
+        pytest.skip("the kernel does not provide Landlock")
 
 
 def _enable_sandbox(ats: ATS, origin_port: int) -> None:
@@ -60,6 +69,7 @@ def test_sandbox_serves_and_caches(ats: ATS, curl: Curl, services: ServiceFactor
     :param services: Factory owning the origin server.
     """
 
+    _require_sandbox_support(ats)
     origin = services.origin("origin")
     origin.add_response(
         {"headers": "GET /object HTTP/1.1\r\nHost: *\r\n\r\n"},
@@ -91,6 +101,7 @@ def test_sandbox_limits_plugin_loading(ats: ATS, uranium_test_runtime: TestRunti
     :param is_listed: Whether the plugin's directory is added to read_paths.
     """
 
+    _require_sandbox_support(ats)
     if not ats.plugin_exists("xdebug"):
         pytest.skip("the xdebug plugin is not built")
 
@@ -112,3 +123,20 @@ def test_sandbox_limits_plugin_loading(ats: ATS, uranium_test_runtime: TestRunti
     else:
         ats.expect_start_failure(rf"unable to load '{re.escape(str(plugin))}'.*Permission denied", return_code=70)
         ats.start()
+
+
+def test_sandbox_refuses_to_start_without_support(ats: ATS) -> None:
+    """With the sandbox on but no Landlock in the build or the kernel, Traffic Server refuses to start.
+
+    :param ats: Traffic Server instance with the sandbox enabled.
+    """
+
+    if not ats.has_feature("TS_HAS_LANDLOCK"):
+        expected = "this build has no Landlock support"
+    elif _landlock_abi() < 1:
+        expected = "the kernel does not support Landlock"
+    else:
+        pytest.skip("both the build and the kernel support Landlock")
+    ats.records.update({"proxy.config.sandbox.landlock": 1})
+    ats.expect_start_failure(expected, return_code=70)
+    ats.start()

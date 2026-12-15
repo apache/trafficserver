@@ -37,11 +37,12 @@
 #include "tscore/Diags.h"
 #include "tscore/Filenames.h"
 #include "tscore/Layout.h"
+#include "tscore/ink_config.h"
 
 #include <string>
 #include <vector>
 
-#if defined(__linux__) && __has_include(<linux/landlock.h>)
+#if TS_HAS_LANDLOCK
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -50,7 +51,6 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#define TS_HAS_LANDLOCK 1
 #endif
 
 #if TS_HAS_LANDLOCK
@@ -261,7 +261,7 @@ build_rules(const char *accept_port_descriptor)
 #endif // TS_HAS_LANDLOCK
 
 void
-sandbox_init(const char *accept_port_descriptor)
+sandbox_init([[maybe_unused]] const char *accept_port_descriptor)
 {
   if (RecGetRecordInt("proxy.config.sandbox.landlock").value_or(0) == 0) {
     return;
