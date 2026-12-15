@@ -38,8 +38,8 @@ extern int cmd_disable_pfreelist;
 int
 main(int argc, char *argv[])
 {
-  // No event threads, so keep the allocators off the thread local free lists. THREAD_ALLOC() and TSContCreate() still
-  // need a current thread.
+  // No event threads, so keep the allocators off the thread local free lists. Register the main thread as an EThread,
+  // so the cripts Context and continuation allocations get a thread, as on a net thread.
   cmd_disable_pfreelist = true;
   Thread *main_thread   = new EThread();
   main_thread->set_specific();
