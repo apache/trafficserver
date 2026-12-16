@@ -25,11 +25,24 @@ which file holds the operator's cache rules.
 from pathlib import Path
 import re
 
-from tools.uranium.services import ATSFactory
+from tools.uranium.services import ATS, ATSFactory
 
-CONVERT_COMMAND = "traffic_ctl config convert cache cache.config cache.yaml"
 LEGACY_LINE = "dest_domain=example.com action=never-cache\n"
 DEPRECATION = "is in a deprecated format"
+
+
+def convert_command(ats: ATS, legacy_name: str, yaml_name: str) -> str:
+    """The convert command ATS recommends for a legacy cache rule file.
+
+    :param ats: Traffic Server instance whose configuration directory holds the files.
+    :param legacy_name: Name of the legacy file in the configuration directory.
+    :param yaml_name: Name of the YAML file to convert it into.
+    :return: The traffic_ctl command line, with each path shell-quoted.
+    """
+
+    legacy = ats.config_directory / legacy_name
+    yaml = ats.config_directory / yaml_name
+    return f"traffic_ctl config convert cache '{legacy}' '{yaml}'"
 
 
 def write_legacy_file(directory: Path, name: str) -> Path:
@@ -56,7 +69,8 @@ def test_cache_legacy_and_yaml_conflict(ats_factory: ATSFactory, tmp_path: Path)
     ats.copy_to_config(write_legacy_file(tmp_path, "cache.config"))
     # The Emergency is all the console shows, so it must name the convert command.
     ats.expect_start_failure(
-        r"EMERGENCY: Refusing to start: found 1 configuration file.*cache\.yaml both exist.*" + re.escape(CONVERT_COMMAND),
+        r"EMERGENCY: Refusing to start: found 1 configuration file.*cache\.yaml both exist.*"
+        + re.escape(convert_command(ats, "cache.config", "cache.yaml")),
         return_code=33,
     )
     ats.start()
@@ -79,7 +93,12 @@ def test_cache_record_names_legacy_file(ats_factory: ATSFactory, tmp_path: Path)
 
     diags = ats.diags_log.read_text(errors="replace")
     assert f"custom_cache.config {DEPRECATION}" in diags
-    assert CONVERT_COMMAND in diags
+    # The record names the legacy file, so the advice also says to point the record at the converted file.
+    yaml = ats.config_directory / "custom_cache.yaml"
+    assert (
+        f"{convert_command(ats, 'custom_cache.config', 'custom_cache.yaml')}, then set proxy.config.cache.control.filename to {yaml}."
+        in diags
+    )
 
 
 def test_cache_yaml_read_alone(ats_factory: ATSFactory) -> None:

@@ -71,7 +71,7 @@ constexpr std::array LEGACY_CONFIG_FILES{
                    .replacement      = ts::filename::CACHE,
                    .filename_record  = "proxy.config.cache.control.filename",
                    .legacy_extension = ".config",
-                   .convert_command  = "traffic_ctl config convert cache cache.config cache.yaml",
+                   .convert_type     = "cache",
                    },
 };
 
