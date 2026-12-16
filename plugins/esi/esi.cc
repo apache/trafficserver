@@ -1644,6 +1644,14 @@ globalHookHandler(TSCont contp, TSEvent event, void *edata)
 static void
 loadHandlerConf(const char *file_name, Utils::KeyValueMap &handler_conf, Utils::HeaderValueList &allowlist_headers)
 {
+  // getopt_long always supplies optarg for -f/--handler-filename, a required_argument
+  // option, but the analyzer cannot prove it, and a null file_name must not reach
+  // the std::string constructor below.
+  if (file_name == nullptr) {
+    TSError("[esi][%s] No handler config file given; HTTP_COOKIE and HTTP_HEADER variable expansion are disabled", __FUNCTION__);
+    return;
+  }
+
   std::list<string> conf_lines;
   string            resolved_path(file_name);
 
