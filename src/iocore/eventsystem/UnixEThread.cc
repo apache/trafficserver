@@ -405,17 +405,17 @@ EThread::fire_ready_events(ink_hrtime loop_start_time)
   // include the new ones and the timers set how long the thread sleeps.
   if (NegativeQueue.head) {
     // This turn has poll events: a thread with a periodic poll event always does, except while that poll waits out a
-    // missed lock. Run the immediate events here too, before those poll events, as the loop always has. The quiche UDP
-    // poll, the ET_UDP net handler and a NetAccept opened with frequent_accept off (TSNetAccept) put poll events on
-    // their threads. Http2ConnectionState's FINI wait was written for this order, which can run a FINI ahead of the
-    // frames queued before it.
+    // missed lock. Run the immediate events here too, before those poll events. The quiche UDP poll, the ET_UDP net
+    // handler and a NetAccept opened with frequent_accept off (TSNetAccept) put poll events on their threads.
+    // Http2ConnectionState's FINI wait was written for this order, which can run a FINI ahead of the frames queued
+    // before it.
     result.event_time = process_queue(&NegativeQueue, &result.ev_count, result.event_time);
   } else {
     // Otherwise leave the immediate events for the next turn, after a poll that waits at most DELAY_FOR_IMMEDIATE, so
     // that the network events which became ready while the timers ran are taken in first. Running them here instead
-    // cut OpenSSL QUIC HTTP/3 throughput from origin by about three quarters in benchmarks: each connection's timer
-    // hands off the work for the requests it read, and that work then ran ahead of the network reads that became ready
-    // meanwhile.
+    // cuts OpenSSL QUIC HTTP/3 throughput from origin by about three quarters in benchmarks: each connection's timer
+    // hands off the work for the requests it read, and that work then runs ahead of the network reads that became
+    // ready meanwhile.
     result.immediate_left = file_local_queue(&NegativeQueue, &result.ev_count, result.event_time);
   }
 

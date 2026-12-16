@@ -194,11 +194,12 @@ struct FollowUpTrial {
   ink_hrtime delay;
   /// How many polls the thread started in between.
   uint64_t polls_between;
-  /// How many times StandingPoll ran in between.
+  /// How many times StandingPoll ran in between; other poll continuations are not counted.
   uint64_t poll_runs_between;
-  /// The poll count when the follow-up ran.
+  /// SleepingTailHandler::polls when the follow-up ran: a count, not a difference.
   uint64_t polls_at_run;
-  /// The timeout the last poll before the follow-up asked for.
+  /// The timeout the last poll before the follow-up asked for. That poll came after the timed event only when
+  /// polls_between is at least 1.
   ink_hrtime last_timeout_at_run;
 };
 
@@ -212,10 +213,14 @@ run_follow_up_trial(EThread *thread)
   auto *timer     = new TimerSchedulingFollowUp{new_ProxyMutex(), *follow_up};
   thread->schedule_in(timer, HRTIME_MSECONDS(1));
   REQUIRE(follow_up->done.wait_until_set());
-  FollowUpTrial const trial{follow_up->ran_at.load() - timer->fired_at.load(),
-                            follow_up->polls_at_run.load() - timer->polls_at_fire.load(),
-                            follow_up->poll_runs_at_run.load() - timer->poll_runs_at_fire.load(), follow_up->polls_at_run.load(),
-                            follow_up->last_timeout_at_run.load()};
+  uint64_t const      polls_at_run = follow_up->polls_at_run.load();
+  FollowUpTrial const trial{
+    .delay               = follow_up->ran_at.load() - timer->fired_at.load(),
+    .polls_between       = polls_at_run - timer->polls_at_fire.load(),
+    .poll_runs_between   = follow_up->poll_runs_at_run.load() - timer->poll_runs_at_fire.load(),
+    .polls_at_run        = polls_at_run,
+    .last_timeout_at_run = follow_up->last_timeout_at_run.load(),
+  };
   delete timer;
   delete follow_up;
   return trial;
@@ -333,8 +338,8 @@ TEST_CASE("On a thread without poll events, an immediate event scheduled by a ti
           "[iocore][eventsystem]")
 {
   // Network events that became ready while the timed events ran are taken in first. Running the immediate events
-  // before that poll cut OpenSSL QUIC HTTP/3 throughput from origin by about three quarters in benchmarks: each
-  // connection's timer hands off the work for the requests it read, and that work then ran ahead of the network reads
+  // before that poll cuts OpenSSL QUIC HTTP/3 throughput from origin by about three quarters in benchmarks: each
+  // connection's timer hands off the work for the requests it read, and that work then runs ahead of the network reads
   // that became ready meanwhile.
   EThread *thread = test_thread();
 
