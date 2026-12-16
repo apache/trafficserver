@@ -310,6 +310,49 @@ def test_log_retention(ats_factory: ATSFactory, services: ServiceFactory, curl: 
     )
     ats.stop()
 
+    # Verify runtime updates via traffic_ctl config set reload logging for each rolling_min_count record.
+    ats = configure_ats({"proxy.config.log.max_space_mb_for_logs": 22})
+    ats.start()
+    assert_messages(ats, core_registrations(error=0, output=0, diagnostics=0))
+    for record, value, expected in (
+        ("proxy.config.log.rolling_min_count", "3", core_registrations(error=3, output=0, diagnostics=0)),
+        ("proxy.config.output.logfile.rolling_min_count", "4", core_registrations(error=3, output=4, diagnostics=0)),
+        ("proxy.config.diags.logfile.rolling_min_count", "5", core_registrations(error=3, output=4, diagnostics=5)),
+    ):
+        result = ats.traffic_ctl("config", "set", record, value)
+        assert result.returncode == 0, result.output
+        assert_messages(ats, expected)
+    ats.stop()
+
+    # Verify runtime rolling_min_count reload with fast buffering enabled and active custom-log traffic.
+    ats = configure_ats(
+        {
+            "proxy.config.log.max_space_mb_for_logs": 22,
+            "proxy.config.log.log_fast_buffer": 1,
+        },
+        (custom_log("test_fast_retention"),),
+    )
+    ats.start()
+    send_requests(ats, 10)
+    assert_messages(
+        ats,
+        (
+            r"Registering rotated log deletion for test_fast_retention\.log with min roll count 0",
+            *core_registrations(error=0, output=0, diagnostics=0),
+        ),
+    )
+    result = ats.traffic_ctl("config", "set", "proxy.config.log.rolling_min_count", "3")
+    assert result.returncode == 0, result.output
+    assert_messages(
+        ats,
+        (
+            r"Registering rotated log deletion for test_fast_retention\.log with min roll count 3",
+            *core_registrations(error=3, output=0, diagnostics=0),
+        ),
+    )
+    send_requests(ats, 10)
+    ats.stop()
+
     ats = configure_ats(
         {
             "proxy.config.log.auto_delete_rolled_files": 0,

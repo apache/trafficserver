@@ -140,6 +140,17 @@ public:
 
   void check_buffer_expiration(long time_now);
 
+  /** Hand the calling thread's pending fast-mode buffers to their log objects.
+
+      Fast-mode objects write into per-thread buffers. Each pending buffer holds a reference on its object, so
+      that an object retired by a configuration reload stays alive until the buffer has been flushed. In normal
+      operation, expired buffers are flushed periodically by the wakeup scheduled on ET_NET threads; this entry
+      point is for unit tests to drive that flush directly.
+
+      @param[in] expired_only Only flush the buffers that have expired. Pass false to flush them all.
+   */
+  static void flush_thread_local_buffers(bool expired_only = true);
+
   void            display(FILE *fd = stdout);
   static uint64_t compute_signature(LogFormat *format, char *filename, unsigned int flags);
 
@@ -246,7 +257,9 @@ public:
   inline void
   force_new_buffer()
   {
-    _checkout_write(nullptr, 0);
+    if (!m_fast) {
+      _checkout_write(nullptr, 0);
+    }
   }
 
   void flush_buffer(LogBuffer *);
