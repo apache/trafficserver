@@ -770,7 +770,12 @@ def test_origin_cut_while_waiting(ats_factory: ATSFactory, services: ServiceFact
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory for the origin process.
     """
-    proxy = start_proxy(ats_factory, services)
+    proxy = start_proxy(
+        ats_factory,
+        services,
+        remap_options="@plugin=header_rewrite.so @pparam=rww_fill_send_response.conf",
+        config_files={"rww_fill_send_response.conf": "cond %{SEND_RESPONSE_HDR_HOOK}\n  set-header X-Send-Response-Hook seen\n"},
+    )
     target = f"/cut-waiting?size={LARGE_SIZE}&cut_after=1000"
     response = fetch(proxy, target)
     second = fetch(proxy, target)
@@ -778,6 +783,9 @@ def test_origin_cut_while_waiting(ats_factory: ATSFactory, services: ServiceFact
     assert response.status == 502
     # The origin's 200 never reached the client, so none of its fields may leak into the 502.
     assert "x-origin" not in response.headers
+    # The SEND_RESPONSE_HDR hooks run for the 502 as for any error response.
+    assert response.headers.get("x-send-response-hook") == "seen"
+    assert b"Temporary Error" in response.body
     assert second.status == 502
     assert len(proxy.events(target, "request")) == 2
     assert proxy.fill_count() == 2
@@ -786,6 +794,7 @@ def test_origin_cut_while_waiting(ats_factory: ATSFactory, services: ServiceFact
 
     assert control.status == 200
     assert control.headers.get("x-origin") == "rww-fill"
+    assert control.headers.get("x-send-response-hook") == "seen"
 
 
 def test_ua1_waits_past_inactivity_timeout(ats_factory: ATSFactory, services: ServiceFactory) -> None:

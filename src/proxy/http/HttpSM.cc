@@ -8362,13 +8362,18 @@ HttpSM::state_rww_fill_wait(int event, void * /* data ATS_UNUSED */)
     tunnel.tunnel_run(p);
     break;
   }
-  case CACHE_EVENT_OPEN_READ_FAILED:
+  case CACHE_EVENT_OPEN_READ_FAILED: {
     SMDbg(dbg_ctl_http_rww_fill, "rww fill: reader failed, error %d", rww_read_cache_sm.get_last_error());
     rww_fill_reader_state = RWWFillReaderState::OPEN_FAILED;
     tunnel.kill_tunnel();
+    // The origin's response never reached the client, so the 502 takes none of its fields. Its SEND_RESPONSE_HDR hooks
+    // have run, and run again for the 502 as for any error response.
+    t_state.hdr_info.client_response.fields_clear();
     t_state.http_return_code = HTTPStatus::BAD_GATEWAY;
-    call_transact_and_set_next_state(HttpTransact::HandleApiErrorJump);
+    HttpTransact::build_error_response(&t_state, HTTPStatus::BAD_GATEWAY, "Cache Fill Failed", "cache#read_error");
+    set_next_state();
     break;
+  }
   case HTTP_TUNNEL_EVENT_DONE:
     // The reader reports next, from the cache if the fill succeeded.
     SMDbg(dbg_ctl_http_rww_fill, "rww fill: fill ended before the reader opened");
