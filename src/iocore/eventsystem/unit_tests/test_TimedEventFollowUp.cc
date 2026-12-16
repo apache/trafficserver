@@ -74,7 +74,8 @@ public:
   waitForActivity(ink_hrtime timeout) override
   {
     last_timeout.store(timeout, std::memory_order_relaxed);
-    polls.fetch_add(1, std::memory_order_relaxed);
+    // Release, so that a reader who sees the new count also sees last_timeout.
+    polls.fetch_add(1, std::memory_order_release);
     std::unique_lock<std::mutex> lock(this->_mutex);
     if (timeout > 0) {
       this->_cond.wait_for(lock, std::chrono::nanoseconds(timeout), [this] { return this->_signaled; });
@@ -308,8 +309,9 @@ TEST_CASE("On a thread without poll events, an immediate event scheduled by a ti
           "[iocore][eventsystem]")
 {
   // Network events that became ready while the timed events ran are taken in first. Running the immediate events
-  // before that poll cut OpenSSL QUIC HTTP/3 throughput from origin by about three quarters: each connection's timer
-  // hands off the work for the requests it read.
+  // before that poll cut OpenSSL QUIC HTTP/3 throughput from origin by about three quarters in benchmarks: each
+  // connection's timer hands off the work for the requests it read, and that work then ran ahead of the network reads
+  // that became ready meanwhile.
   EThread *thread = test_thread();
 
   int ran_before_poll = 0;
@@ -335,7 +337,7 @@ TEST_CASE("On a thread without poll events, the poll before an immediate event l
           "[iocore][eventsystem]")
 {
   // Not waiting at all would keep a thread on which some timer fires nearly every turn polling without pause. Once the
-  // event ran, the thread must sleep as long as before, not keep waking every DELAY_FOR_IMMEDIATE.
+  // event ran, the next poll must again ask for longer than DELAY_FOR_IMMEDIATE.
   EThread *thread = test_thread();
 
   int        bad           = 0;
@@ -410,7 +412,7 @@ TEST_CASE("A poll event a timed event starts still runs as a poll event", "[ioco
 TEST_CASE("On a thread with poll events, an immediate event scheduled by a timed event runs before the thread polls",
           "[iocore][eventsystem]")
 {
-  // An HTTP/2 session closing on such a thread relies on this order to wait for its queued frames.
+  // Http2ConnectionState's FINI wait was written for this order on such threads.
   EThread *thread = test_thread();
 
   // Freed only once it cancelled itself: if a wait fails it is leaked, not destroyed while the thread holds it.
@@ -419,7 +421,12 @@ TEST_CASE("On a thread with poll events, an immediate event scheduled by a timed
   // If a REQUIRE below fails, still take the poll off, so that cases run after this one see a thread without one.
   struct StopOnExit {
     StandingPoll *poll;
-    ~StopOnExit() { poll->stop.store(true); }
+    ~StopOnExit()
+    {
+      if (poll != nullptr) {
+        poll->stop.store(true);
+      }
+    }
   } stop_on_exit{poll};
   REQUIRE(poll->running.wait_until_set());
 
@@ -443,6 +450,7 @@ TEST_CASE("On a thread with poll events, an immediate event scheduled by a timed
   // The other cases need a thread without poll events, so take this one off before checking.
   poll->stop.store(true);
   REQUIRE(poll->stopped.wait_until_set());
+  stop_on_exit.poll = nullptr;
   delete poll;
 
   INFO(ran_after_poll << " of " << FOLLOW_UP_TRIALS << " follow-ups ran after the thread polled or its poll event ran");

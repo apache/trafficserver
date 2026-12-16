@@ -61,9 +61,10 @@ bool             thread_deferred_counters      = false;
 EThreadLoopHooks ethread_loop_hooks;
 int              loop_time_update_probability = 10;
 const ink_hrtime DELAY_FOR_RETRY              = HRTIME_MSECONDS(10);
-// The cap on the poll's wait while the timed events have left immediate events in the local queue. epoll_wait takes
-// whole milliseconds, so 1 ms is the shortest wait above zero there. Not waiting at all kept a busy OpenSSL QUIC
-// thread, on which some timer fires nearly every turn, polling without pause.
+// The cap on the poll's wait while the timed events have left immediate events in the local queue. The net poll rounds
+// its timeout down to whole milliseconds (PollCont::do_poll), so 1 ms is the shortest wait above zero on a net thread.
+// Not waiting at all kept a busy OpenSSL QUIC thread, on which some timer fires nearly every turn, polling without
+// pause.
 const ink_hrtime DELAY_FOR_IMMEDIATE = HRTIME_MSECONDS(1);
 
 // To define a class inherits from Thread:
@@ -405,14 +406,16 @@ EThread::fire_ready_events(ink_hrtime loop_start_time)
   if (NegativeQueue.head) {
     // This turn has poll events: a thread with a periodic poll event always does, except while that poll waits out a
     // missed lock. Run the immediate events here too, before those poll events, as the loop always has. The quiche UDP
-    // poll, NetAccept with accept_threads 0 and the ET_UDP threads put such events on their threads, and
-    // Http2ConnectionState's FINI wait relies on this order to send its queued frames first.
+    // poll, the ET_UDP net handler and a NetAccept opened with frequent_accept off (TSNetAccept) put poll events on
+    // their threads. Http2ConnectionState's FINI wait was written for this order, which can run a FINI ahead of the
+    // frames queued before it.
     result.event_time = process_queue(&NegativeQueue, &result.ev_count, result.event_time);
   } else {
     // Otherwise leave the immediate events for the next turn, after a poll that waits at most DELAY_FOR_IMMEDIATE, so
     // that the network events which became ready while the timers ran are taken in first. Running them here instead
-    // cut OpenSSL QUIC HTTP/3 throughput from origin by about three quarters: each connection's timer hands off the
-    // work for the requests it read.
+    // cut OpenSSL QUIC HTTP/3 throughput from origin by about three quarters in benchmarks: each connection's timer
+    // hands off the work for the requests it read, and that work then ran ahead of the network reads that became ready
+    // meanwhile.
     result.immediate_left = file_local_queue(&NegativeQueue, &result.ev_count, result.event_time);
   }
 
