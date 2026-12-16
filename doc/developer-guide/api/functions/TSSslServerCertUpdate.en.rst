@@ -42,3 +42,9 @@ to nullptr, the function will use :arg:`cert_path` for both certificate and priv
 :arg:`cert_path` is a valid cert, and the context is updated to use that cert. If the context of
 the common name was built from one of the entry's certificates alone, because not every certificate
 had the name, the updated context leaves out the entry's other certificates.
+
+For such a name, the update has to keep the key algorithm of the certificate, both as configured
+and as currently served, which can differ after a secret rotation. A different key size or curve is
+allowed. :func:`TSSslServerCertUpdate` returns `TS_ERROR` without changing the context if the
+algorithm differs, or if the context for the name is replaced while the update is being built, for
+example by a secret rotation.
