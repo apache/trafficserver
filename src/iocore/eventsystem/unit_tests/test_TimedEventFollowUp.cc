@@ -188,6 +188,39 @@ private:
   }
 };
 
+/// What the thread had done when a timed event fired and when the immediate event it scheduled ran.
+struct FollowUpTrial {
+  /// From the timed event firing to the follow-up running.
+  ink_hrtime delay;
+  /// How many polls the thread started in between.
+  uint64_t polls_between;
+  /// How many times StandingPoll ran in between.
+  uint64_t poll_runs_between;
+  /// The poll count when the follow-up ran.
+  uint64_t polls_at_run;
+  /// The timeout the last poll before the follow-up asked for.
+  ink_hrtime last_timeout_at_run;
+};
+
+/// Fires a timed event on @a thread that schedules an immediate follow-up there, and waits for the follow-up to run.
+FollowUpTrial
+run_follow_up_trial(EThread *thread)
+{
+  // On the heap and freed only once the follow-up ran: if the wait fails they are leaked, not destroyed under events
+  // the thread still holds.
+  auto *follow_up = new FollowUp{new_ProxyMutex()};
+  auto *timer     = new TimerSchedulingFollowUp{new_ProxyMutex(), *follow_up};
+  thread->schedule_in(timer, HRTIME_MSECONDS(1));
+  REQUIRE(follow_up->done.wait_until_set());
+  FollowUpTrial const trial{follow_up->ran_at.load() - timer->fired_at.load(),
+                            follow_up->polls_at_run.load() - timer->polls_at_fire.load(),
+                            follow_up->poll_runs_at_run.load() - timer->poll_runs_at_fire.load(), follow_up->polls_at_run.load(),
+                            follow_up->last_timeout_at_run.load()};
+  delete timer;
+  delete follow_up;
+  return trial;
+}
+
 // A timer that re-arms itself from its own handler for less than DELAY_FOR_RETRY.
 class RearmingTimer : public Continuation
 {
@@ -238,8 +271,7 @@ private:
 };
 
 // A timed event that starts a poll event on its own thread, so the poll lands in the local queue while the timed
-// events run. The loop must still run it as a poll event after it sorts that queue again. This case passes on the old
-// loop as well, which ran the poll one loop later; it guards that the extra sort keeps poll events running as polls.
+// events run. The loop sorts that queue again after the timed events and must still run the poll as a poll event.
 class TimerStartingPoll : public Continuation
 {
 public:
@@ -288,15 +320,7 @@ TEST_CASE("An immediate event scheduled by a timed event runs without waiting ou
 
   std::vector<ink_hrtime> delays;
   for (int trial = 0; trial < FOLLOW_UP_TRIALS; ++trial) {
-    // On the heap and freed only once the follow-up ran: if the wait fails they are leaked, not destroyed under events
-    // the thread still holds.
-    auto *follow_up = new FollowUp{new_ProxyMutex()};
-    auto *timer     = new TimerSchedulingFollowUp{new_ProxyMutex(), *follow_up};
-    thread->schedule_in(timer, HRTIME_MSECONDS(1));
-    REQUIRE(follow_up->done.wait_until_set());
-    delays.push_back(follow_up->ran_at.load() - timer->fired_at.load());
-    delete timer;
-    delete follow_up;
+    delays.push_back(run_follow_up_trial(thread).delay);
   }
 
   std::sort(delays.begin(), delays.end());
@@ -316,17 +340,9 @@ TEST_CASE("On a thread without poll events, an immediate event scheduled by a ti
 
   int ran_before_poll = 0;
   for (int trial = 0; trial < FOLLOW_UP_TRIALS; ++trial) {
-    // On the heap and freed only once the follow-up ran: if the wait fails they are leaked, not destroyed under events
-    // the thread still holds.
-    auto *follow_up = new FollowUp{new_ProxyMutex()};
-    auto *timer     = new TimerSchedulingFollowUp{new_ProxyMutex(), *follow_up};
-    thread->schedule_in(timer, HRTIME_MSECONDS(1));
-    REQUIRE(follow_up->done.wait_until_set());
-    if (follow_up->polls_at_run.load() == timer->polls_at_fire.load()) {
+    if (run_follow_up_trial(thread).polls_between == 0) {
       ++ran_before_poll;
     }
-    delete timer;
-    delete follow_up;
   }
 
   INFO(ran_before_poll << " of " << FOLLOW_UP_TRIALS << " follow-ups ran before the thread polled");
@@ -343,29 +359,22 @@ TEST_CASE("On a thread without poll events, the poll before an immediate event l
   int        bad           = 0;
   ink_hrtime timeout_after = -1;
   for (int trial = 0; trial < FOLLOW_UP_TRIALS; ++trial) {
-    // On the heap and freed only once the follow-up ran: if the wait fails they are leaked, not destroyed under events
-    // the thread still holds.
-    auto *follow_up = new FollowUp{new_ProxyMutex()};
-    auto *timer     = new TimerSchedulingFollowUp{new_ProxyMutex(), *follow_up};
-    thread->schedule_in(timer, HRTIME_MSECONDS(1));
-    REQUIRE(follow_up->done.wait_until_set());
-    uint64_t const   polls   = follow_up->polls_at_run.load() - timer->polls_at_fire.load();
-    ink_hrtime const timeout = follow_up->last_timeout_at_run.load();
+    FollowUpTrial const t       = run_follow_up_trial(thread);
+    uint64_t const      polls   = t.polls_between;
+    ink_hrtime const    timeout = t.last_timeout_at_run;
     if (polls != 1 || timeout <= 0 || timeout > IMMEDIATE_WAIT_MAX) {
       UNSCOPED_INFO("trial " << trial << ": " << polls << " polls, the last asked for " << ink_hrtime_to_usec(timeout) << " us");
       ++bad;
     }
     if (trial == FOLLOW_UP_TRIALS - 1) {
       // The thread polls again right after the follow-up ran, with nothing left in its queues.
-      uint64_t const ran  = follow_up->polls_at_run.load();
+      uint64_t const ran  = t.polls_at_run;
       auto const     stop = std::chrono::steady_clock::now() + std::chrono::seconds(1);
       while (SleepingTailHandler::polls.load() == ran && std::chrono::steady_clock::now() < stop) {
         std::this_thread::yield();
       }
       timeout_after = SleepingTailHandler::last_timeout.load();
     }
-    delete timer;
-    delete follow_up;
   }
 
   CHECK(bad == 0);
@@ -432,19 +441,11 @@ TEST_CASE("On a thread with poll events, an immediate event scheduled by a timed
 
   int ran_after_poll = 0;
   for (int trial = 0; trial < FOLLOW_UP_TRIALS; ++trial) {
-    // On the heap and freed only once the follow-up ran: if the wait fails they are leaked, not destroyed under events
-    // the thread still holds.
-    auto *follow_up = new FollowUp{new_ProxyMutex()};
-    auto *timer     = new TimerSchedulingFollowUp{new_ProxyMutex(), *follow_up};
-    thread->schedule_in(timer, HRTIME_MSECONDS(1));
-    REQUIRE(follow_up->done.wait_until_set());
+    FollowUpTrial const t = run_follow_up_trial(thread);
     // Neither a poll nor the poll event may come between the timer and its follow-up.
-    if (follow_up->polls_at_run.load() != timer->polls_at_fire.load() ||
-        follow_up->poll_runs_at_run.load() != timer->poll_runs_at_fire.load()) {
+    if (t.polls_between != 0 || t.poll_runs_between != 0) {
       ++ran_after_poll;
     }
-    delete timer;
-    delete follow_up;
   }
 
   // The other cases need a thread without poll events, so take this one off before checking.
