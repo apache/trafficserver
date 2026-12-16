@@ -14,13 +14,17 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
+import os
 import re
+import time
 
 import pytest
 
 from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceFactory
 
 DEPRECATED_WARNING = r"remap\.config is in a deprecated format\. ATS reads it in place of remap\.yaml for now"
+CONFLICT = "Not loading remap rules"
+RELOAD_TIMEOUT = 30
 
 
 def convert_command(ats: ATS) -> str:
@@ -100,6 +104,38 @@ def diags_matching(ats: ATS, pattern: str) -> list[str]:
     return [line for line in lines if "WARNING:" in line and re.search(pattern, line)]
 
 
+def write_after_startup(ats: ATS, name: str, lines: list[str]) -> None:
+    """Write a file in a running ATS's configuration directory with an mtime newer than any before.
+
+    :param ats: Traffic Server instance whose configuration directory receives the file.
+    :param name: Name of the file in the configuration directory.
+    :param lines: Lines of the file.
+    """
+    path = ats.config_directory / name
+    path.write_text("\n".join(lines) + "\n")
+    # Reload detection compares whole-second mtimes, so move the mtime clearly forward.
+    future = time.time() + 5
+    os.utime(path, (future, future))
+    ats.chown_for_ats(ats.config_directory)
+
+
+def assert_reload_refused(ats: ATS, token: str) -> None:
+    """Reload and require the remap load to fail on the file conflict.
+
+    :param ats: Traffic Server instance to reload.
+    :param token: Reload token used to read the reload's status.
+    """
+    ats.traffic_ctl("config", "reload", "-t", token)
+    deadline = time.monotonic() + RELOAD_TIMEOUT
+    status = ats.traffic_ctl("config", "status", "-t", token)
+    while CONFLICT not in status.output and time.monotonic() < deadline:
+        time.sleep(0.2)
+        status = ats.traffic_ctl("config", "status", "-t", token)
+    assert CONFLICT in status.output, status.output
+    assert convert_command(ats) in status.output, status.output
+    assert "remap.config failed to load" in ats.diags_log.read_text(errors="replace")
+
+
 def test_remap_config_only_warns_deprecated(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
     """A lone remap.config still loads, and the warning names the convert command.
 
@@ -156,6 +192,55 @@ def test_remap_yaml_only_is_quiet(ats_factory: ATSFactory, services: ServiceFact
     assert_routed(curl, ats, "yaml.example.com", "yaml")
     assert not (ats.config_directory / "remap.config").exists()
     assert not diags_matching(ats, DEPRECATED_WARNING)
+
+
+def test_remap_yaml_appears_after_startup(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    """A remap.yaml created beside a lone remap.config fails the reload and keeps the remap.config rules.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning the origin.
+    :param curl: Transport-aware request client.
+    """
+    origin = configure_origin(services)
+    ats = ats_factory.create("ats", disable_log_checks=True)
+    add_legacy_rule(ats, origin)
+    origin.start()
+    ats.start()
+
+    write_after_startup(
+        ats,
+        "remap.yaml",
+        [
+            "remap:",
+            "  - type: map",
+            "    from: {url: 'http://yaml.example.com/'}",
+            f"    to: {{url: 'http://127.0.0.1:{origin.port}/yaml/'}}",
+        ],
+    )
+    assert_reload_refused(ats, "remap_yaml_appears")
+
+    assert_routed(curl, ats, "legacy.example.com", "legacy")
+    assert_routed(curl, ats, "yaml.example.com", None)
+
+
+def test_remap_config_appears_after_startup(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    """A remap.config created beside remap.yaml fails the reload and keeps the remap.yaml rules.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning the origin.
+    :param curl: Transport-aware request client.
+    """
+    origin = configure_origin(services)
+    ats = ats_factory.create("ats", disable_log_checks=True)
+    add_yaml_rule(ats, origin)
+    origin.start()
+    ats.start()
+
+    write_after_startup(ats, "remap.config", [f"map http://legacy.example.com/ http://127.0.0.1:{origin.port}/legacy/"])
+    assert_reload_refused(ats, "remap_config_appears")
+
+    assert_routed(curl, ats, "yaml.example.com", "yaml")
+    assert_routed(curl, ats, "legacy.example.com", None)
 
 
 @pytest.mark.parametrize("use_yaml", (False, True), ids=("remap_config", "remap_yaml"))

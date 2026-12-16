@@ -85,9 +85,15 @@ UrlRewrite::get_acl_behavior_policy(ACLBehaviorPolicy &policy)
 bool
 UrlRewrite::load(ConfigContext ctx)
 {
-  // The resolver repeats on every load the check that check_legacy_config_files() made at startup,
-  // looking again at which files exist. A reload therefore follows the files as they are now: once
-  // remap.yaml appears beside remap.config, a reload reads remap.yaml.
+  // Startup refuses an ambiguous pair of remap files, but either one can appear after startup.
+  // Fail the load so a reload keeps the active rules rather than switching to remap.yaml.
+  if (std::string const conflict = legacy_config_conflict(ts::filename::REMAP_YAML); !conflict.empty()) {
+    CfgLoadLog(ctx, DL_Error, "Not loading remap rules: %s", conflict.c_str());
+    return false;
+  }
+
+  // The resolver applies the same choice that check_legacy_config_files() made at startup, so a
+  // reload reads the file that startup approved.
   std::string const    config_file_path = resolve_legacy_config_path(ts::filename::REMAP_YAML);
   ats_scoped_str const yaml_path{RecConfigReadConfigPath("proxy.config.url_remap_yaml.filename", ts::filename::REMAP_YAML)};
 
