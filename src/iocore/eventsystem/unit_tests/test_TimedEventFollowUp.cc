@@ -26,8 +26,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 using inkevent_test::AtomicFlag;
@@ -43,7 +45,8 @@ namespace
 // with room for a loaded or sanitized build.
 constexpr ink_hrtime FOLLOW_UP_DELAY_MAX = HRTIME_MSECONDS(5);
 constexpr int        FOLLOW_UP_TRIALS    = 20;
-// UnixEThread.cc's DELAY_FOR_IMMEDIATE: the longest the poll may wait before immediate events the timed events left run.
+// Must match DELAY_FOR_IMMEDIATE in UnixEThread.cc: the most the poll may wait while the timed events have left immediate
+// events in the local queue.
 constexpr ink_hrtime IMMEDIATE_WAIT_MAX = HRTIME_MSECONDS(1);
 
 // While the first timer bucket (events due within 5 ms) holds an event, the thread sleeps at most 2.5 ms and then fires everything
@@ -96,6 +99,9 @@ private:
   bool                    _signaled = false;
 };
 
+/// How many times StandingPoll has run, across every instance.
+std::atomic<uint64_t> standing_poll_runs{0};
+
 class InstallTailHandler : public Continuation
 {
 public:
@@ -137,6 +143,7 @@ public:
   std::atomic<ink_hrtime> ran_at{0};
   std::atomic<uint64_t>   polls_at_run{0};
   std::atomic<ink_hrtime> last_timeout_at_run{-1};
+  std::atomic<uint64_t>   poll_runs_at_run{0};
   AtomicFlag              done;
 
 private:
@@ -146,6 +153,7 @@ private:
     this->ran_at.store(ink_get_hrtime(), std::memory_order_relaxed);
     this->polls_at_run.store(SleepingTailHandler::polls.load(std::memory_order_relaxed), std::memory_order_relaxed);
     this->last_timeout_at_run.store(SleepingTailHandler::last_timeout.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    this->poll_runs_at_run.store(standing_poll_runs.load(std::memory_order_relaxed), std::memory_order_relaxed);
     this->done.set();
     return EVENT_DONE;
   }
@@ -163,6 +171,7 @@ public:
 
   std::atomic<ink_hrtime> fired_at{0};
   std::atomic<uint64_t>   polls_at_fire{0};
+  std::atomic<uint64_t>   poll_runs_at_fire{0};
 
 private:
   FollowUp &follow_up;
@@ -172,6 +181,7 @@ private:
   {
     this->fired_at.store(ink_get_hrtime(), std::memory_order_relaxed);
     this->polls_at_fire.store(SleepingTailHandler::polls.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    this->poll_runs_at_fire.store(standing_poll_runs.load(std::memory_order_relaxed), std::memory_order_relaxed);
     this_ethread()->schedule_imm(&this->follow_up);
     return EVENT_DONE;
   }
@@ -259,6 +269,7 @@ private:
   int
   on_event(int /* event ATS_UNUSED */, Event *e)
   {
+    standing_poll_runs.fetch_add(1, std::memory_order_relaxed);
     this->running.set();
     if (this->stop.load()) {
       e->cancel();
@@ -297,8 +308,8 @@ TEST_CASE("On a thread without poll events, an immediate event scheduled by a ti
           "[iocore][eventsystem]")
 {
   // Network events that became ready while the timed events ran are taken in first. Running the immediate events
-  // before that poll starved an OpenSSL QUIC thread's network reads, where each connection's timer hands off the work
-  // for the requests it read.
+  // before that poll cut OpenSSL QUIC HTTP/3 throughput from origin by about three quarters: each connection's timer
+  // hands off the work for the requests it read.
   EThread *thread = test_thread();
 
   int ran_before_poll = 0;
@@ -323,10 +334,12 @@ TEST_CASE("On a thread without poll events, an immediate event scheduled by a ti
 TEST_CASE("On a thread without poll events, the poll before an immediate event left by a timed event waits, but briefly",
           "[iocore][eventsystem]")
 {
-  // Not waiting at all would keep a thread on which some timer fires nearly every turn polling without pause.
+  // Not waiting at all would keep a thread on which some timer fires nearly every turn polling without pause. Once the
+  // event ran, the thread must sleep as long as before, not keep waking every DELAY_FOR_IMMEDIATE.
   EThread *thread = test_thread();
 
-  int bad = 0;
+  int        bad           = 0;
+  ink_hrtime timeout_after = -1;
   for (int trial = 0; trial < FOLLOW_UP_TRIALS; ++trial) {
     // On the heap and freed only once the follow-up ran: if the wait fails they are leaked, not destroyed under events
     // the thread still holds.
@@ -340,11 +353,22 @@ TEST_CASE("On a thread without poll events, the poll before an immediate event l
       UNSCOPED_INFO("trial " << trial << ": " << polls << " polls, the last asked for " << ink_hrtime_to_usec(timeout) << " us");
       ++bad;
     }
+    if (trial == FOLLOW_UP_TRIALS - 1) {
+      // The thread polls again right after the follow-up ran, with nothing left in its queues.
+      uint64_t const ran  = follow_up->polls_at_run.load();
+      auto const     stop = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+      while (SleepingTailHandler::polls.load() == ran && std::chrono::steady_clock::now() < stop) {
+        std::this_thread::yield();
+      }
+      timeout_after = SleepingTailHandler::last_timeout.load();
+    }
     delete timer;
     delete follow_up;
   }
 
   CHECK(bad == 0);
+  INFO("the poll after the last follow-up asked for " << ink_hrtime_to_usec(timeout_after) << " us");
+  CHECK(timeout_after > IMMEDIATE_WAIT_MAX);
 }
 
 TEST_CASE("A timer re-armed by its own event fires without waiting out the thread's sleep", "[iocore][eventsystem]")
@@ -392,6 +416,11 @@ TEST_CASE("On a thread with poll events, an immediate event scheduled by a timed
   // Freed only once it cancelled itself: if a wait fails it is leaked, not destroyed while the thread holds it.
   auto *poll = new StandingPoll{new_ProxyMutex()};
   thread->schedule_every(poll, -HRTIME_MSECONDS(1));
+  // If a REQUIRE below fails, still take the poll off, so that cases run after this one see a thread without one.
+  struct StopOnExit {
+    StandingPoll *poll;
+    ~StopOnExit() { poll->stop.store(true); }
+  } stop_on_exit{poll};
   REQUIRE(poll->running.wait_until_set());
 
   int ran_after_poll = 0;
@@ -402,7 +431,9 @@ TEST_CASE("On a thread with poll events, an immediate event scheduled by a timed
     auto *timer     = new TimerSchedulingFollowUp{new_ProxyMutex(), *follow_up};
     thread->schedule_in(timer, HRTIME_MSECONDS(1));
     REQUIRE(follow_up->done.wait_until_set());
-    if (follow_up->polls_at_run.load() != timer->polls_at_fire.load()) {
+    // Neither a poll nor the poll event may come between the timer and its follow-up.
+    if (follow_up->polls_at_run.load() != timer->polls_at_fire.load() ||
+        follow_up->poll_runs_at_run.load() != timer->poll_runs_at_fire.load()) {
       ++ran_after_poll;
     }
     delete timer;
@@ -414,6 +445,6 @@ TEST_CASE("On a thread with poll events, an immediate event scheduled by a timed
   REQUIRE(poll->stopped.wait_until_set());
   delete poll;
 
-  INFO(ran_after_poll << " of " << FOLLOW_UP_TRIALS << " follow-ups ran after the thread polled");
+  INFO(ran_after_poll << " of " << FOLLOW_UP_TRIALS << " follow-ups ran after the thread polled or its poll event ran");
   CHECK(ran_after_poll == 0);
 }
