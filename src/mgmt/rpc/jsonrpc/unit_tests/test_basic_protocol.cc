@@ -655,7 +655,10 @@ batch_of(int n)
 {
   std::string req = "[";
   for (int i = 0; i < n; ++i) {
-    req += (i ? "," : "") + count_calls_request(i + 1);
+    if (i) {
+      req += ',';
+    }
+    req += count_calls_request(i + 1);
   }
   return req + "]";
 }
@@ -841,7 +844,10 @@ TEST_CASE("Request size limits: elements after a total that lands exactly on the
   {
     std::string req = "[";
     for (int i = 0; i < 64; ++i) {
-      req += (i ? "," : "") + count_calls_request(i + 1, 1024);
+      if (i) {
+        req += ',';
+      }
+      req += count_calls_request(i + 1, 1024);
     }
     req += "]";
 
