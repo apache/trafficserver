@@ -70,14 +70,14 @@ Versions
 
 New structure:
 
-  =====  =============================
-  Value  Description
-  =====  =============================
+  ======  =============================
+  Value   Description
+  ======  =============================
   awsv2   AWS S3 version 2 (Default)
   awsv4   AWS S3 version 4
   awsv4a  AWS S3 version 4A (asymmetric, e.g. S3 Multi-Region Access Points)
   gcpv1   Google Storage
-  =====  =============================
+  ======  =============================
 
 Old structure (Deprecated):
 
