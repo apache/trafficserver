@@ -398,12 +398,18 @@ EThread::fire_ready_events(ink_hrtime loop_start_time)
   // Running the timed events above leaves work in the local queue: events they scheduled on this thread, the next
   // run of the periodic ones, and retries after a missed lock. Left there, a timer re-armed for less than
   // DELAY_FOR_RETRY would fire only every DELAY_FOR_RETRY on a thread whose tail handler sleeps as long as it is asked,
-  // as a net thread's does. So file the timers and the poll events now, with what other threads sent meanwhile: the
-  // poll events below include the new ones and the timers set how long the thread sleeps. The immediate events stay
-  // for the next turn, after a poll that waits at most DELAY_FOR_IMMEDIATE, so that the network events which became
-  // ready while the timers ran are taken in first. Running them here instead more than halved HTTP/3 throughput from origin, where
-  // each QUIC connection's timer hands off the work for the requests it read.
-  result.immediate_left = file_local_queue(&NegativeQueue, &result.ev_count, result.event_time);
+  // as a net thread's does. So sort the queue again now, with what other threads sent meanwhile: the poll events below
+  // include the new ones and the timers set how long the thread sleeps.
+  if (NegativeQueue.head) {
+    // A thread with poll events runs the immediate events here too, before those poll events, as it always has.
+    result.event_time = process_queue(&NegativeQueue, &result.ev_count, result.event_time);
+  } else {
+    // Any other thread leaves the immediate events for the next turn, after a poll that waits at most
+    // DELAY_FOR_IMMEDIATE, so that the network events which became ready while the timers ran are taken in first.
+    // Running them here instead more than halved HTTP/3 throughput from origin, where each QUIC connection's timer
+    // hands off the work for the requests it read.
+    result.immediate_left = file_local_queue(&NegativeQueue, &result.ev_count, result.event_time);
+  }
 
   // execute any negative (poll) events
   while (Event *e = NegativeQueue.dequeue()) {

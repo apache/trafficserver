@@ -262,7 +262,8 @@ TEST_CASE("An immediate event scheduled by a timed event runs before the thread 
   CHECK(median < FOLLOW_UP_DELAY_MAX);
 }
 
-TEST_CASE("An immediate event scheduled by a timed event runs after the thread polls", "[iocore][eventsystem]")
+TEST_CASE("On a thread without poll events, an immediate event scheduled by a timed event runs after the thread polls",
+          "[iocore][eventsystem]")
 {
   // Network events that became ready while the timed events ran are taken in first. Running the immediate events
   // before that poll more than halved HTTP/3 throughput from origin, where each QUIC connection's timer hands off the
