@@ -71,7 +71,7 @@ constexpr std::array LEGACY_CONFIG_FILES{
                    .replacement      = ts::filename::HOSTING,
                    .filename_record  = "proxy.config.cache.hosting_filename",
                    .legacy_extension = ".config",
-                   .convert_command  = "traffic_ctl config convert hosting hosting.config hosting.yaml",
+                   .convert_type     = "hosting",
                    },
 };
 

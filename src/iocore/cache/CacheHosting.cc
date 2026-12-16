@@ -211,6 +211,13 @@ CacheHostTable::BuildTable(const char *config_file_path, ConfigContext ctx)
 {
   CfgLoadLog(ctx, DL_Note, "%s loading ...", config_file_path);
 
+  // Startup refuses an ambiguous pair of hosting files, but either one can appear after
+  // startup. Keep the active volume assignments rather than switch to the YAML file.
+  if (std::string const conflict = legacy_config_conflict(ts::filename::HOSTING); !conflict.empty()) {
+    fail_load(ctx, config_file_path, conflict);
+    return 0;
+  }
+
   std::error_code ec;
   std::string     content{swoc::file::load(swoc::file::path{config_file_path}, ec)};
 

@@ -117,17 +117,19 @@ def request(ats: ATS, curl: Curl, path: str) -> None:
     assert result.stdout == "200", result.output
 
 
-def replace_hosting(ats: ATS, content: str) -> None:
-    """Rewrite hosting.yaml with an mtime the reload will notice.
+def replace_config_file(ats: ATS, content: str, name: str = "hosting.yaml") -> None:
+    """Write a file in the configuration directory with an mtime the reload will notice.
 
-    :param ats: Traffic Server whose hosting.yaml is replaced.
-    :param content: New hosting.yaml content.
+    :param ats: Traffic Server whose configuration directory holds the file.
+    :param content: Complete file contents.
+    :param name: Name of the file in the configuration directory.
     """
 
-    path = ats.config_directory / "hosting.yaml"
+    path = ats.config_directory / name
     path.write_text(content)
     mtime = max(int(path.stat().st_mtime), int(time.time())) + 2
     os.utime(path, (mtime, mtime))
+    ats.chown_for_ats(ats.config_directory)
 
 
 def test_hosting_yaml_selects_volumes_and_survives_bad_reload(ats_factory: ATSFactory, services: ServiceFactory) -> None:
@@ -150,7 +152,7 @@ def test_hosting_yaml_selects_volumes_and_survives_bad_reload(ats_factory: ATSFa
     assert selected_volume_count(ats, 1) == 0
 
     # Volume 9 is not in storage.yaml, so the reload fails and the volume 2 rule stays in effect.
-    replace_hosting(ats, hosting_yaml(rule_volume=9))
+    replace_config_file(ats, hosting_yaml(rule_volume=9))
     ats.traffic_ctl("config", "reload", "-m", "-T", "30s")
     wait_for_file_lines(
         ats.diags_log, r"hosting\.yaml failed to load: rule for '127\.0\.0\.1' at line 5: volume 9 is not configured", 1, timeout=15
@@ -160,7 +162,7 @@ def test_hosting_yaml_selects_volumes_and_survives_bad_reload(ats_factory: ATSFa
     wait_for_file_lines(ats.traffic_out, rf"Cache volume selected: 2 .*hostname='{ORIGIN_HOST}'", before + 1, timeout=15)
 
     # A valid reload takes effect.
-    replace_hosting(ats, hosting_yaml(rule_volume=1))
+    replace_config_file(ats, hosting_yaml(rule_volume=1))
     result = ats.traffic_ctl("config", "reload", "-m", "-T", "30s")
     assert result.returncode == 0, result.output
     request(ats, curl, PATHS[2])
@@ -183,7 +185,18 @@ def test_invalid_hosting_yaml_stops_startup(ats_factory: ATSFactory, services: S
 # The legacy-format equivalent of hosting_yaml(rule_volume=2).
 LEGACY_HOSTING = f"hostname={ORIGIN_HOST} volume=2\nhostname=* volume=1\n"
 DEPRECATION = "is in a deprecated format"
-CONVERT_COMMAND = "traffic_ctl config convert hosting hosting.config hosting.yaml"
+
+
+def convert_command(ats: ATS, legacy_name: str, yaml_name: str) -> str:
+    """The convert command ATS recommends for a legacy hosting file.
+
+    :param ats: Traffic Server whose configuration directory holds the files.
+    :param legacy_name: Name of the legacy file in the configuration directory.
+    :param yaml_name: Name of the YAML file to convert it into.
+    :return: The traffic_ctl command line, with each path shell-quoted.
+    """
+
+    return f"traffic_ctl config convert hosting '{ats.config_directory / legacy_name}' '{ats.config_directory / yaml_name}'"
 
 
 def test_hosting_legacy_file_read_alone(ats_factory: ATSFactory, services: ServiceFactory, tmp_path: Path) -> None:
@@ -210,7 +223,7 @@ def test_hosting_legacy_file_read_alone(ats_factory: ATSFactory, services: Servi
     wait_for_file_lines(ats.traffic_out, rf"Cache volume selected: 2 .*hostname='{ORIGIN_HOST}'", 1, timeout=15)
     diags = ats.diags_log.read_text(errors="replace")
     assert f"hosting.config {DEPRECATION}" in diags
-    assert CONVERT_COMMAND in diags
+    assert convert_command(ats, "hosting.config", "absent_hosting.yaml") in diags
 
 
 def test_hosting_record_names_legacy_file(ats_factory: ATSFactory, services: ServiceFactory, tmp_path: Path) -> None:
@@ -236,3 +249,70 @@ def test_hosting_record_names_legacy_file(ats_factory: ATSFactory, services: Ser
     wait_for_file_lines(ats.traffic_out, rf"Cache volume selected: 2 .*hostname='{ORIGIN_HOST}'", 1, timeout=15)
     diags = ats.diags_log.read_text(errors="replace")
     assert f"custom_hosting.config {DEPRECATION}" in diags
+    assert convert_command(ats, "custom_hosting.config", "custom_hosting.yaml") in diags
+    assert f"then set proxy.config.cache.hosting_filename to {ats.config_directory / 'custom_hosting.yaml'}" in diags
+
+
+def test_hosting_yaml_appears_after_startup(ats_factory: ATSFactory, services: ServiceFactory, tmp_path: Path) -> None:
+    """A YAML file created beside a lone hosting.config fails the reload and keeps the volume assignments.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param tmp_path: Directory holding the legacy file staged into the config directory.
+    """
+
+    origin = configure_origin(services)
+    ats = configure_ats(ats_factory, origin, "")
+    ats.records.update({"proxy.config.cache.hosting_filename": "absent_hosting.yaml"})
+    legacy = tmp_path / "hosting.config"
+    legacy.write_text(LEGACY_HOSTING)
+    ats.copy_to_config(legacy)
+    ats.allow_errors(r"absent_hosting\.yaml failed to load")
+    curl = Curl(ats_factory.run_directory)
+
+    origin.start()
+    ats.start()
+    request(ats, curl, PATHS[0])
+    wait_for_file_lines(ats.traffic_out, rf"Cache volume selected: 2 .*hostname='{ORIGIN_HOST}'", 1, timeout=15)
+
+    # A YAML file that would send the origin to volume 1 makes the pair ambiguous.
+    replace_config_file(ats, hosting_yaml(rule_volume=1), "absent_hosting.yaml")
+    ats.traffic_ctl("config", "reload", "-m", "-T", "30s")
+    wait_for_file_lines(ats.diags_log, r"absent_hosting\.yaml failed to load: .*both exist", 1, timeout=15)
+    diags = ats.diags_log.read_text(errors="replace")
+    assert convert_command(ats, "hosting.config", "absent_hosting.yaml") in diags
+
+    before = selected_volume_count(ats, 2)
+    request(ats, curl, PATHS[1])
+    wait_for_file_lines(ats.traffic_out, rf"Cache volume selected: 2 .*hostname='{ORIGIN_HOST}'", before + 1, timeout=15)
+    assert selected_volume_count(ats, 1) == 0
+
+
+def test_hosting_legacy_file_appears_after_startup(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """A hosting.config created beside hosting.yaml fails the reload and keeps the volume assignments.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+
+    origin = configure_origin(services)
+    ats = configure_ats(ats_factory, origin, hosting_yaml(rule_volume=2))
+    ats.allow_errors(r"hosting\.yaml failed to load")
+    curl = Curl(ats_factory.run_directory)
+
+    origin.start()
+    ats.start()
+    request(ats, curl, PATHS[0])
+    wait_for_file_lines(ats.traffic_out, rf"Cache volume selected: 2 .*hostname='{ORIGIN_HOST}'", 1, timeout=15)
+
+    # hosting.config is watched, so its appearance alone triggers the hosting reload.
+    replace_config_file(ats, f"hostname={ORIGIN_HOST} volume=1\nhostname=* volume=1\n", "hosting.config")
+    ats.traffic_ctl("config", "reload", "-m", "-T", "30s")
+    wait_for_file_lines(ats.diags_log, r"hosting\.yaml failed to load: .*both exist", 1, timeout=15)
+    diags = ats.diags_log.read_text(errors="replace")
+    assert convert_command(ats, "hosting.config", "hosting.yaml") in diags
+
+    before = selected_volume_count(ats, 2)
+    request(ats, curl, PATHS[1])
+    wait_for_file_lines(ats.traffic_out, rf"Cache volume selected: 2 .*hostname='{ORIGIN_HOST}'", before + 1, timeout=15)
+    assert selected_volume_count(ats, 1) == 0

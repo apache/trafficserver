@@ -43,7 +43,8 @@ still reads it, with a warning, when ``proxy.config.cache.hosting_filename``
 names a ``.config`` file, or when ``hosting.config`` is in the configuration
 directory and :file:`hosting.yaml` is not. |TS| refuses to start when both
 ``hosting.config`` and :file:`hosting.yaml` are present, since it cannot tell
-which one to read. Convert ``hosting.config`` with
+which one to read, and if one appears beside the other later, a reload fails and
+keeps the volume assignments in effect. Convert ``hosting.config`` with
 :option:`traffic_ctl config convert` and remove it::
 
     traffic_ctl config convert hosting hosting.config hosting.yaml

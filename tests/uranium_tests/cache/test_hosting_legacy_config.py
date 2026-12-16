@@ -15,7 +15,8 @@
 #  limitations under the License.
 """Traffic Server's choice between hosting.config and hosting.yaml.
 
-A lone hosting.config is still read, with a deprecation warning; see
+A lone hosting.config is still read, with a deprecation warning, and a reload
+refuses to switch files when the other one appears later; see
 test_hosting_yaml.py. When it sits next to a hosting.yaml, as after an upgrade
 that installs the stock, empty YAML file, Traffic Server refuses to start rather
 than guess which one assigns the volumes.
@@ -26,7 +27,6 @@ from pathlib import Path
 
 from tools.uranium.services import ATSFactory
 
-CONVERT_COMMAND = "traffic_ctl config convert hosting hosting.config hosting.yaml"
 LEGACY_LINE = "hostname=* volume=1\n"
 
 
@@ -42,9 +42,12 @@ def test_hosting_legacy_and_yaml_conflict(ats_factory: ATSFactory, tmp_path: Pat
 
     ats = ats_factory.create("ts", disable_log_checks=True)
     ats.copy_to_config(legacy)
+    command = (
+        f"traffic_ctl config convert hosting '{ats.config_directory / 'hosting.config'}' '{ats.config_directory / 'hosting.yaml'}'"
+    )
     # The Emergency is all the console shows, so it must name the convert command.
     ats.expect_start_failure(
-        r"EMERGENCY: Refusing to start: found 1 configuration file.*hosting\.yaml both exist.*" + re.escape(CONVERT_COMMAND),
+        r"EMERGENCY: Refusing to start: found 1 configuration file.*hosting\.yaml both exist.*" + re.escape(command),
         return_code=33,
     )
     ats.start()

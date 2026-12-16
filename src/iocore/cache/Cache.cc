@@ -251,6 +251,12 @@ Cache::open_done()
       },
       config::ConfigSource::FileOnly,           // no RPC content source. Legacy for now.
       {"proxy.config.cache.hosting_filename"}); // trigger records
+
+    // hosting.config is read in place of a missing hosting.yaml, so its edits must reload the
+    // volume assignments too. Its appearance beside the YAML file also triggers a reload, which
+    // the table refuses as ambiguous.
+    config::ConfigRegistry::Get_Instance().add_file_dependency(
+      "cache_hosting", nullptr, std::string{legacy_config_name(ts::filename::HOSTING)}.c_str(), false);
   }
 
   ReplaceablePtr<CacheHostTable>::ScopedReader hosttable(&this->hosttable);
