@@ -331,6 +331,23 @@ Ldone:
   return count;
 }
 
+namespace
+{
+/** Clears @a na's slot in @c naVec so that nothing reaches it once it deletes itself.
+
+    The slot is cleared rather than erased because @c TSAcceptorGetbyID() indexes @c naVec by acceptor ID.
+    Callers may hold the acceptor's action mutex, which orders it before @c naVecMutex.
+*/
+void
+unregister_acceptor(NetAccept *na)
+{
+  SCOPED_MUTEX_LOCK(lock, naVecMutex, this_ethread());
+  if (auto it = std::find(naVec.begin(), naVec.end(), na); it != naVec.end()) {
+    *it = nullptr;
+  }
+}
+} // namespace
+
 NetAccept *
 getNetAccept(int ID)
 {
@@ -416,6 +433,7 @@ NetAccept::init_accept(EThread *t)
   SET_HANDLER(&NetAccept::acceptEvent);
   period = -HRTIME_MSECONDS(net_accept_period);
   t->schedule_every(this, period);
+  periodic_accept = true;
 }
 
 int
@@ -509,6 +527,11 @@ NetAccept::init_accept_per_thread()
 void
 NetAccept::stop_accept()
 {
+  if (periodic_accept) {
+    // acceptEvent() cancels on its next pass, under the action's mutex as Action::cancel() requires.
+    action_->request_stop();
+    return;
+  }
   action_->cancel();
   server.close();
 }
@@ -549,6 +572,11 @@ NetAccept::retire()
   if (owned_by_accept_thread) {
     // The accept thread may already have left its loop; it only frees the acceptor once this call has also finished.
     release_dedicated();
+    return;
+  }
+
+  // acceptEvent() deletes it once it sees the cancel that stop_accept() requested.
+  if (periodic_accept) {
     return;
   }
 
@@ -772,10 +800,14 @@ NetAccept::acceptEvent(int event, void *ep)
 
   MUTEX_TRY_LOCK(lock, m, e->ethread);
   if (lock.is_locked()) {
+    if (action_->stop_requested() && !action_->cancelled) {
+      action_->cancel();
+    }
     if (action_->cancelled) {
       // Server was already closed by whoever called cancel().
       e->cancel();
       Metrics::Gauge::decrement(net_rsb.accepts_currently_open);
+      unregister_acceptor(this);
       delete this;
       return EVENT_DONE;
     }
@@ -790,6 +822,7 @@ NetAccept::acceptEvent(int event, void *ep)
               "connections on %d",
               ats_ip_port_host_order(&server.addr));
       e->cancel();
+      unregister_acceptor(this);
       delete this;
       return EVENT_DONE;
     }
