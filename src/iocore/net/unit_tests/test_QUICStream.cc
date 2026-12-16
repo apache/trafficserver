@@ -25,6 +25,7 @@
 #include "iocore/net/quic/QUICStreamAdapter.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <algorithm>
 #include <limits>
 
@@ -317,4 +318,31 @@ TEST_CASE("QUICStream::compute_fair_send_budget")
     CHECK(QUICStream::compute_fair_send_budget(boundary) == QUICStream::MIN_STREAM_SEND_BYTES_PER_EVENT);
     CHECK(QUICStream::compute_fair_send_budget(boundary + 1) == QUICStream::MIN_STREAM_SEND_BYTES_PER_EVENT);
   }
+}
+
+TEST_CASE("QUICStream::next_aggregate_limit keeps a write pass within the connection's per-event budget")
+{
+  constexpr size_t budget  = QUICStream::MAX_CONNECTION_SEND_BYTES_PER_EVENT;
+  constexpr size_t mtu     = 1452;     ///< The largest datagram the connection sends.
+  constexpr size_t quantum = 10 * mtu; ///< One aggregate's capacity.
+
+  struct AggregateCase {
+    char const *description; ///< What the case exercises.
+    size_t      capacity;    ///< What one aggregate can hold.
+    size_t      sent;        ///< Bytes the pass has sent so far.
+    size_t      expected;    ///< The most the next aggregate may carry.
+  };
+
+  auto const test = GENERATE(values<AggregateCase>({
+    {"a fresh pass gets a whole aggregate",                quantum, 0,                      quantum      },
+    {"less than an aggregate left of the budget",          quantum, budget - 3 * mtu - 100, 3 * mtu + 100},
+    {"exactly one datagram left of the budget",            quantum, budget - mtu,           mtu          },
+    {"less than one datagram left ends the pass",          quantum, budget - mtu + 1,       0            },
+    {"a spent budget ends the pass",                       quantum, budget,                 0            },
+    {"a pass past its budget gets nothing",                quantum, budget + 1,             0            },
+    {"an aggregate too small for one datagram sends none", mtu - 1, 0,                      0            },
+  }));
+  CAPTURE(test.description, test.capacity, test.sent);
+
+  CHECK(QUICStream::next_aggregate_limit(test.capacity, mtu, test.sent) == test.expected);
 }
