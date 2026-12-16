@@ -218,6 +218,34 @@ def test_ssl_multicert_yaml_appears_after_startup(ats_factory: ATSFactory, curl:
     assert_tls_served(ats, curl)
 
 
+def test_ssl_multicert_legacy_file_appears_after_startup(ats_factory: ATSFactory, curl: Curl) -> None:
+    """An ssl_multicert.config created beside ssl_multicert.yaml fails the reload and keeps the certificates.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param curl: Curl command helper.
+    """
+
+    if curl.uses_uds:
+        pytest.skip("the handshake check requires a TCP listener")
+    ats = ats_factory.create("ts", enable_tls=True, disable_log_checks=True)
+    ats.start()
+
+    # The legacy file is watched, so its appearance alone triggers the certificate reload.
+    change_config_file(ats, "ssl_multicert.config", LEGACY_LINE)
+    token = "multicert_legacy_appears"
+    ats.traffic_ctl("config", "reload", "-t", token)
+
+    expected = convert_command(ats, "ssl_multicert.config", "ssl_multicert.yaml")
+    deadline = time.monotonic() + RELOAD_TIMEOUT
+    status = ats.traffic_ctl("config", "status", "-t", token)
+    while "Not loading SSL certificates" not in status.output and time.monotonic() < deadline:
+        time.sleep(0.2)
+        status = ats.traffic_ctl("config", "status", "-t", token)
+    assert "Not loading SSL certificates" in status.output, status.output
+    assert expected in status.output, status.output
+    assert_tls_served(ats, curl)
+
+
 def test_ssl_multicert_record_names_legacy_file(ats_factory: ATSFactory, curl: Curl, tmp_path: Path) -> None:
     """A multicert filename record that names a .config file is read as a legacy file.
 
