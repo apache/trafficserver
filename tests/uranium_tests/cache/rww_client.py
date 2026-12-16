@@ -52,7 +52,8 @@ def main() -> int:
                 return 1
             received += chunk
         header, body = received.split(b'\r\n\r\n', 1)
-        print(header.split(b'\r\n')[0].decode(errors='replace'), flush=True)
+        # The status line, then the header fields, so a test can check either.
+        print(header.decode(errors='replace'), flush=True)
         body_bytes = len(body)
 
         if args.abort_after is not None:

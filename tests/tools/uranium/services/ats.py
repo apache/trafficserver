@@ -1090,6 +1090,23 @@ class ATS:
                 raise ATSConfigError(f"TLS file does not exist: {source}")
             shutil.copy2(source, paths["ssl"] / source.name)
 
+    @staticmethod
+    def _supplies_plugin_yaml(config: Mapping[str, Any], config_dir: Path) -> bool:
+        """Whether the test provides its own plugin.yaml, which the default empty one must not replace.
+
+        A test may write plugin.yaml as an inline file, make it a directory by
+        writing a file beneath it, or place a symbolic link there before start.
+        Writing through such a link would create its missing target.
+
+        :param config: Staged configuration in the ``urtest.ats`` schema.
+        :param config_dir: The run root's configuration directory.
+        """
+
+        plugin_yaml = config_dir / "plugin.yaml"
+        if plugin_yaml.is_symlink() or plugin_yaml.exists():
+            return True
+        return any(Path(str(name)).parts[:1] == ("plugin.yaml",) for name in config.get("inline_config_files", {}))
+
     def _write_configs(self, config: Mapping[str, Any], paths: dict[str, Path]) -> None:
         """Write plugin, remap, and the other staged configuration files into the run root.
 
@@ -1102,7 +1119,7 @@ class ATS:
         if config.get("legacy_plugin_config"):
             lines = [format_plugin_entry(entry) for entry in plugin_entries]
             (config_dir / "plugin.config").write_text("\n".join(lines) + ("\n" if lines else ""))
-        else:
+        elif plugin_entries or not self._supplies_plugin_yaml(config, config_dir):
             write_yaml(config_dir / "plugin.yaml", plugin_yaml_document(plugin_entries))
         for plugin_value in config.get("copy_custom_plugin", []):
             source = self._context.runtime.resolve_artifact(self._test_directory, str(plugin_value))

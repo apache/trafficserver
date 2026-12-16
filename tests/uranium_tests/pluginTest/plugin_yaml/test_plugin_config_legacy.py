@@ -101,3 +101,27 @@ def test_plugin_yaml_read_alone(ats_factory: ATSFactory, curl: Curl) -> None:
 
     assert_xdebug_loaded(ats, curl, "plugin-yaml-alone")
     assert "deprecated format" not in ats.diags_log.read_text(errors="replace")
+
+
+def test_verify_config_reports_plugin_config_and_yaml(ats_factory: ATSFactory) -> None:
+    """verify_config reports plugin.config next to plugin.yaml as a plugin load error, not an Emergency.
+
+    The startup check of legacy files is skipped in command mode, since
+    verify_config may check a directory other than the installed one, so the
+    plugin loader itself has to notice the conflict.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    """
+
+    ats = ats_factory.create("ts")
+    conflict = r"plugin\.config and \S*plugin\.yaml both exist"
+    ats.allow_errors(conflict)
+    ats.start()
+    # Written after start, which this conflict would stop.
+    (ats.config_directory / "plugin.config").write_text(f"{XDEBUG_LINE}\n")
+    result = ats.run("traffic_server", "-C", "verify_config")
+    # Under ASAN, LeakSanitizer replaces the exit status, so check the status the command prints.
+    assert "ERROR: Failed to load plugins, exitStatus 4" in result.stderr, result.output
+    diags = ats.diags_log.read_text(errors="replace")
+    assert re.search(r"ERROR: \S*" + conflict + r".*" + re.escape(CONVERT_COMMAND), diags), diags
+    assert "EMERGENCY" not in result.output + diags, result.output + diags

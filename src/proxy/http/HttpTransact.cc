@@ -24,6 +24,7 @@
 #include "proxy/http/HttpConfig.h"
 #include "tscore/ink_inet.h"
 #include "tsutil/ts_bw_format.h"
+#include "tsutil/LocalBuffer.h"
 
 #include "tscore/ink_platform.h"
 
@@ -1585,7 +1586,9 @@ HttpTransact::ModifyRequest(State *s)
   }
   // Copy out buf to a hostname just in case its heap header memory is freed during coalescing
   // due to later HdrHeap operations
-  char *hostname = static_cast<char *>(alloca(hostname_len + PORT_PADDING));
+  ts::LocalBuffer<char, 256> hostname_buf(hostname_len + PORT_PADDING);
+  char                      *hostname = hostname_buf.data();
+
   memcpy(hostname, buf.data(), hostname_len);
 
   // Make clang analyzer happy. hostname is non-null iff request.is_target_in_url().
@@ -2141,17 +2144,20 @@ HttpTransact::OSDNSLookup(State *s)
   if (s->redirect_info.redirect_in_process) {
     // If dns lookup was not successful, the code below will handle the error.
     RedirectEnabled::Action action = RedirectEnabled::Action::INVALID;
-    if (true == Machine::instance()->is_self(&s->dns_info.addr.sa)) {
+    // Classify, and check for self, by the IPv4 address a mapped IPv6 address embeds.
+    swoc::IPAddr const target = RedirectEnabled::classified_address(swoc::IPAddr(&s->dns_info.addr.sa));
+    IpEndpoint         target_ep{};
+    target.copy_to(&target_ep.sa);
+    if (true == Machine::instance()->is_self(&target_ep.sa)) {
       action = s->http_config_param->redirect_actions_self_action;
       TxnDbg(dbg_ctl_http_trans, "[OSDNSLookup] Self action - %d.", int(action));
     } else {
       ink_release_assert(s->http_config_param->redirect_actions_map != nullptr);
       auto &addrs = *(s->http_config_param->redirect_actions_map);
-      auto  spot  = addrs.find(swoc::IPAddr(&s->dns_info.addr.sa));
+      auto  spot  = addrs.find(target);
       ink_release_assert(spot != addrs.end()); // Should always find an entry.
       action = std::get<1>(*spot);
-      TxnDbg(dbg_ctl_http_trans, "[OSDNSLookup] Mapped action - %d for family %d.", int(action),
-             int(s->dns_info.active->data.ip.family()));
+      TxnDbg(dbg_ctl_http_trans, "[OSDNSLookup] Mapped action - %d for family %d.", int(action), int(target.family()));
     }
 
     if (action == RedirectEnabled::Action::FOLLOW) {
@@ -5864,8 +5870,8 @@ HttpTransact::check_request_validity(State *s, HTTPHdr *incoming_hdr)
     return RequestError_t::NON_EXISTANT_REQUEST_HEADER;
   }
 
-  // RFC 9112: If chunked is present in Transfer-Encoding, it must be the
-  // final encoding. Reject the request if chunked appears before other values.
+  // RFC 9112 6.1: chunked must be the final transfer coding and appear only once.
+  // The outer loop follows duplicate field lines, so the inner iterator must not.
   if (incoming_hdr->presence(MIME_PRESENCE_TRANSFER_ENCODING)) {
     MIMEField *field         = incoming_hdr->field_find(static_cast<std::string_view>(MIME_FIELD_TRANSFER_ENCODING));
     bool       found_chunked = false;
@@ -5873,13 +5879,18 @@ HttpTransact::check_request_validity(State *s, HTTPHdr *incoming_hdr)
     while (field) {
       HdrCsvIter  enc_val_iter;
       int         enc_val_len;
-      const char *enc_value = enc_val_iter.get_first(field, &enc_val_len);
+      const char *enc_value = enc_val_iter.get_first(field, &enc_val_len, false);
 
       while (enc_value) {
         const char *wks_value = hdrtoken_string_to_wks(enc_value, enc_val_len);
         if (wks_value == HTTP_VALUE_CHUNKED.c_str()) {
+          if (found_chunked) {
+            // chunked repeated
+            return RequestError_t::BAD_HTTP_HEADER_SYNTAX;
+          }
           found_chunked = true;
         } else if (found_chunked) {
+          // a coding after chunked, i.e. chunked not final
           return RequestError_t::BAD_HTTP_HEADER_SYNTAX;
         }
         enc_value = enc_val_iter.get_next(&enc_val_len);
@@ -7216,7 +7227,7 @@ HttpTransact::process_quick_http_filter(State *s, int method)
     std::string_view method_str;
 
     if (acl.isValid() && !acl.isAllowAll()) {
-      if (method != -1) {
+      if (IpAllow::ACL::IsMethodIdx(method)) {
         deny_request = !acl.isMethodAllowed(method);
       } else {
         method_str   = s->hdr_info.client_request.method_get();
@@ -7226,9 +7237,7 @@ HttpTransact::process_quick_http_filter(State *s, int method)
     if (deny_request) {
       if (dbg_ctl_ip_allow.on()) {
         ip_text_buffer ipb;
-        if (method != -1) {
-          method_str = std::string_view{hdrtoken_index_to_wks(method)};
-        } else if (method_str.empty()) {
+        if (method_str.empty()) {
           method_str = s->hdr_info.client_request.method_get();
         }
         TxnDbg(dbg_ctl_ip_allow, "Line %d denial for '%.*s' from %s", acl.source_line(), static_cast<int>(method_str.length()),
@@ -8463,8 +8472,10 @@ HttpTransact::build_request(State *s, HTTPHdr *base_request, HTTPHdr *outgoing_r
     // to the default port.
     int port = url->port_get();
     if (port != url_canonicalize_port(URLType::HTTP, 0)) {
-      auto  host_len{static_cast<int>(host.length())};
-      char *buf = static_cast<char *>(alloca(host_len + 15));
+      auto                       host_len{static_cast<int>(host.length())};
+      ts::LocalBuffer<char, 256> host_buf(host_len + 15);
+      char                      *buf = host_buf.data();
+
       memcpy(buf, host.data(), host_len);
       host_len += snprintf(buf + host_len, 15, ":%d", port);
       outgoing_request->value_set(static_cast<std::string_view>(MIME_FIELD_HOST),

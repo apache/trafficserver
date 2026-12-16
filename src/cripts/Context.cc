@@ -51,6 +51,9 @@ Context::reset()
   if (_server.request.Initialized()) {
     _server.request.Reset();
   }
+  if (_cache.response.Initialized()) {
+    _cache.response.Reset();
+  }
 
   // Release lazy URLs entirely — they get recreated on demand for the next txn.
   _urls.pristine.reset();
@@ -60,6 +63,11 @@ Context::reset()
 
   if (_cache.url.Initialized()) {
     _cache.url.Reset();
+  }
+
+  // The server connection can change between hooks, for example on a connect retry.
+  if (_server.connection.Initialized()) {
+    _server.connection.Reset();
   }
 }
 

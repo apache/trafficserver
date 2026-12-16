@@ -37,8 +37,11 @@ static_assert(RE_CASE_INSENSITIVE == PCRE2_CASELESS, "Update RE_CASE_INSENSITIVE
 static_assert(RE_UNANCHORED == PCRE2_MULTILINE, "Update RE_UNANCHORED for current PCRE2 version.");
 static_assert(RE_ANCHORED == PCRE2_ANCHORED, "Update RE_ANCHORED for current PCRE2 version.");
 static_assert(RE_NOTEMPTY == PCRE2_NOTEMPTY, "Update RE_NOTEMPTY for current PCRE2 version.");
+static_assert(RE_NEVER_UTF == PCRE2_NEVER_UTF, "Update RE_NEVER_UTF for current PCRE2 version.");
+static_assert((RE_NEVER_UTF & RE_FULL_MATCH) == 0, "RE_NEVER_UTF bit collides with the ATS-only RE_FULL_MATCH");
 
 static_assert(RE_ERROR_NOMATCH == PCRE2_ERROR_NOMATCH, "Update RE_ERROR_NOMATCH for current PCRE2 version.");
+static_assert(RE_ERROR_MATCHLIMIT == PCRE2_ERROR_MATCHLIMIT, "Update RE_ERROR_MATCHLIMIT for current PCRE2 version.");
 static_assert(RE_ERROR_NULL == PCRE2_ERROR_NULL, "Update RE_ERROR_NULL for current PCRE2 version.");
 
 // PCRE2 10.30 added PCRE2_ENDANCHORED. Older PCRE2 (e.g., CentOS 7 ships 10.23) lacks it.
