@@ -37,6 +37,7 @@
 
 #include <netinet/in.h>
 #include <quiche.h>
+#include <algorithm>
 #include <cstring>
 
 namespace
@@ -724,42 +725,59 @@ QUICNetVConnection::_handle_write_ready()
     quiche_stream_iter_free(writable);
   }
 
-  Ptr<IOBufferBlock> udp_payload;
-  quiche_send_info   send_info;
-  struct timespec    send_at_hint;
-  ssize_t            res;
-  ssize_t            written = 0;
-
-  size_t quantum              = quiche_conn_send_quantum(this->_quiche_con);
-  size_t max_udp_payload_size = quiche_conn_max_send_udp_payload_size(this->_quiche_con);
+  size_t const max_udp_payload_size = quiche_conn_max_send_udp_payload_size(this->_quiche_con);
+  size_t const send_quantum         = quiche_conn_send_quantum(this->_quiche_con);
 
   // This buffer size must be less than 64KB because it can be used for UDP GSO (UDP_SEGMENT)
-  udp_payload = new_IOBufferBlock();
-  udp_payload->alloc(buffer_size_to_index(quantum, BUFFER_SIZE_INDEX_32K));
-  quantum = std::min(static_cast<int64_t>(quantum), udp_payload->write_avail());
-  while (written + max_udp_payload_size <= quantum) {
-    res = quiche_conn_send(this->_quiche_con, reinterpret_cast<uint8_t *>(udp_payload->end()) + written, max_udp_payload_size,
-                           &send_info);
-#ifdef HAVE_SO_TXTIME
-    if (written == 0) {
-      memcpy(&send_at_hint, &send_info.at, sizeof(struct timespec));
-    }
-#endif
+  int64_t const buffer_index       = buffer_size_to_index(send_quantum, BUFFER_SIZE_INDEX_32K);
+  size_t const  aggregate_capacity = std::min(send_quantum, static_cast<size_t>(index_to_buffer_size(buffer_index)));
 
-    if (res > 0) {
-      written += res;
-    }
-    if (static_cast<size_t>(res) != max_udp_payload_size) {
+  // A pass sends what quiche has ready, in UDPPackets of up to a send quantum each, until quiche has nothing more or the
+  // next datagram would go past the connection's per-event budget. The next pass waits for the event loop to wake up again, for I/O
+  // or a timer, so stopping after one quantum would hold a connection to one quantum per wake-up.
+  size_t sent = 0;
+  bool   more = true;
+  while (more) {
+    size_t const limit = QUICStream::next_aggregate_limit(aggregate_capacity, max_udp_payload_size, sent);
+    if (limit == 0) {
       break;
     }
-  }
-  if (written > 0) {
+    struct timespec send_at_hint = {};
+    size_t          written      = 0;
+
+    Ptr<IOBufferBlock> udp_payload(new_IOBufferBlock());
+    udp_payload->alloc(buffer_index);
+    while (written + max_udp_payload_size <= limit) {
+      quiche_send_info send_info;
+      ssize_t const    res = quiche_conn_send(this->_quiche_con, reinterpret_cast<uint8_t *>(udp_payload->end()) + written,
+                                              max_udp_payload_size, &send_info);
+      if (res <= 0) {
+        more = false;
+        break;
+      }
+#ifdef HAVE_SO_TXTIME
+      if (written == 0) {
+        memcpy(&send_at_hint, &send_info.at, sizeof(struct timespec));
+      }
+#endif
+      written += res;
+      // The datagrams of one UDP_SEGMENT send all have the segment size but the last.
+      if (static_cast<size_t>(res) != max_udp_payload_size) {
+        break;
+      }
+    }
+    if (written == 0) {
+      break;
+    }
     udp_payload->fill(written);
     int segment_size = 0;
-    if (static_cast<size_t>(written) > max_udp_payload_size) {
+    if (written > max_udp_payload_size) {
       segment_size = max_udp_payload_size;
     }
     this->_packet_handler->send_packet(this->_udp_con, this->con.addr, udp_payload, segment_size, &send_at_hint);
+    sent += written;
+  }
+  if (sent > 0) {
     this->netActivity();
   }
 }
