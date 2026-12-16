@@ -870,6 +870,29 @@ select_certificate(TLSCertSwitchSupport *tcss, SSL *ssl, [[maybe_unused]] void *
   return tcss->selectCertificate(ssl, SSLCertContextType::GENERIC);
 }
 
+bool
+applySNISettingsAfterCertHooks(SSL *ssl, SSLNetVConnection *sslnetvc)
+{
+#if TS_HAS_TLS_SESSION_TICKET
+  // After replacing the SSL_CTX, make sure the overridden ca_cert_file is still set
+  if (sslnetvc) {
+    setClientCertCACerts(ssl, sslnetvc->get_ca_cert_file(), sslnetvc->get_ca_cert_dir());
+  }
+
+  if (!ssl_apply_sni_session_ticket_properties(ssl)) {
+    return false;
+  }
+#endif
+
+#if HAVE_SSL_CTX_SET_SELECT_CERTIFICATE_CB
+  // BoringSSL keeps the session id context with the certificate, so the SSL_CTX switch discards it
+  // too. This still runs ahead of BoringSSL's session lookup.
+  return bind_session_id_context_to_verify_scope(ssl);
+#else
+  return true;
+#endif
+}
+
 /**
  * Called before either the server or the client certificate is used
  * Return 1 on success, 0 on error, or -1 to pause, -2 to retry
@@ -941,18 +964,9 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
     }
   }
 
-#if TS_HAS_TLS_SESSION_TICKET
-  if (retval == 1) {
-    // After replacing the SSL_CTX, make sure the overridden ca_cert_file is still set
-    if (sslnetvc) {
-      setClientCertCACerts(ssl, sslnetvc->get_ca_cert_file(), sslnetvc->get_ca_cert_dir());
-    }
-
-    if (!ssl_apply_sni_session_ticket_properties(ssl)) {
-      retval = 0;
-    }
+  if (retval == 1 && !applySNISettingsAfterCertHooks(ssl, sslnetvc)) {
+    retval = 0;
   }
-#endif
 
 #if HAVE_SSL_CREDENTIAL_NEW_RAW_PUBLIC_KEY
   if (retval == 1) {
@@ -1791,12 +1805,6 @@ SSLMultiCertConfigLoader::_set_handshake_callbacks(SSL_CTX *ctx)
       ink_assert(!"unhandled cert result");
     }
 
-    // After ssl_cert_callback(), so this survives the SSL_CTX switch certificate selection performs,
-    // and still ahead of BoringSSL's session lookup.
-    if (res == ssl_select_cert_success && !bind_session_id_context_to_verify_scope(client_hello->ssl)) {
-      res = ssl_select_cert_error;
-    }
-
     return res;
   });
 #endif
@@ -2598,9 +2606,7 @@ SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSL
         Warning("(%s) Failed to insert SSL_CTX", this->_debug_tag());
       }
     } else {
-      if (!common_names.empty()) {
-        lookup->register_cert_secrets(data.cert_names_list, common_names);
-      }
+      lookup->register_cert_secrets(data.cert_names_list, sslMultCertSettings);
     }
   }
 
@@ -2621,7 +2627,7 @@ SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSL
                                        loadingctx.ctx_type, iter->second)) {
         retval = false;
       } else {
-        lookup->register_cert_secrets(data.cert_names_list, iter->second);
+        lookup->register_cert_secrets(data.cert_names_list, sslMultCertSettings);
       }
     }
   }

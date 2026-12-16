@@ -106,6 +106,10 @@ if(BUILD_TESTING)
   add_executable(test_ScheduleSpawn unit_tests/test_ScheduleSpawn.cc)
   target_link_libraries(test_ScheduleSpawn ts::inkevent configmanager Catch2::Catch2WithMain)
   add_catch2_test(NAME test_ScheduleSpawn COMMAND test_ScheduleSpawn)
+
+  add_executable(test_AssignAffinity unit_tests/test_AssignAffinity.cc)
+  target_link_libraries(test_AssignAffinity ts::inkevent configmanager Catch2::Catch2WithMain)
+  add_catch2_test(NAME test_AssignAffinity COMMAND test_AssignAffinity)
 endif()
 
 clang_tidy_check(inkevent)

@@ -357,7 +357,10 @@ Format::
     map_with_recv_port client-URL origin-server-URL
 
 ``map_with_recv_port`` supports two special URL schemes, ``http+unix`` and ``https+unix``.
-These are useful if you want to have different mapping rules or differnt plugin configuration for requests recevied via Unix Domain Socket.
+These are useful if you want to have different mapping rules or different plugin configuration for requests received via Unix Domain Socket.
+A request that a plugin makes inside |TS| with ``TSHttpConnect``, ``TSHttpConnectPlugin`` or ``TSFetchUrl``, such as an ESI include, has no receiving address.
+It never matches a ``map_with_recv_port`` rule, even when the request that caused it arrived on a Unix Domain Socket, and uses the other rules instead.
+A request made with ``TSHttpConnectTransparent`` is received on the server address the plugin passes, so it can match a ``map_with_recv_port`` rule for that port, but never an ``http+unix`` or ``https+unix`` rule.
 
 map_with_recv_port Examples
 ---------------------------

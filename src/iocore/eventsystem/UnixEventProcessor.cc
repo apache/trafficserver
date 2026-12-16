@@ -662,9 +662,12 @@ EventProcessor::assign_thread(EventType etype)
 // the type is different.
 //
 // Only assign new affinity when there is currently none.
+//
+// The caller must hold the continuation's mutex.
 EThread *
 EventProcessor::assign_affinity_by_type(Continuation *cont, EventType etype)
 {
+  ink_assert(cont->mutex && cont->mutex->thread_holding == this_ethread());
   EThread *ethread = cont->mutex->thread_holding;
   if (!ethread->is_event_type(etype)) {
     ethread = cont->getThreadAffinity();

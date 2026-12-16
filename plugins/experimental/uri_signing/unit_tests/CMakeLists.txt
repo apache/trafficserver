@@ -47,6 +47,9 @@ target_link_libraries(
     ts::inknet
     ts::overridable_txn_vars
 )
+# cjose allocates through jansson, which is built without frame pointers, so
+# the fast unwinder stops inside jansson and the libcjose.so suppression cannot
+# match those allocations. A full unwind keeps the libcjose frame in the stack.
 add_catch2_test(NAME uri_signing_test COMMAND uri_signing_test ENVIRONMENT
-                "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/uri_signing_test_leak_suppression.txt"
+                "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/uri_signing_test_leak_suppression.txt:fast_unwind_on_malloc=0"
 )

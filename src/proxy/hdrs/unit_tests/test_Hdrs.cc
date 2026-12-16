@@ -3390,6 +3390,65 @@ TEST_CASE("HTTPInfo::unmarshal rebuilds well-known string indices", "[proxy][hdr
   resp.destroy();
 }
 
+TEST_CASE("HTTPInfo::unmarshal drops a forged well-known index from a cached alternate", "[proxy][hdrtest][wks]")
+{
+  // A build without the WKS byte-compare could tokenize a hash/length collider
+  // as Transfer-Encoding and cache the alternate with that forged index plus
+  // the TE presence bit. Confirming the bytes changes what a stored index
+  // means, so the schema byte is bumped and the stored identity differs; on
+  // unmarshal the indices are recomputed and the collider is no longer seen as
+  // Transfer-Encoding.
+  static constexpr std::string_view collider = "X-CLASH-ABAZ0E7DR";
+
+  HTTPHdr req;
+  HTTPHdr resp;
+
+  parse_request(req, "GET /a HTTP/1.1\r\nHost: example.com\r\nX-CLASH-ABAZ0E7DR: chunked\r\n\r\n"sv);
+  req.url_get()->scheme_set(static_cast<std::string_view>(URL_SCHEME_HTTP));
+  parse_response(resp, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"sv);
+
+  // The parser leaves the collider untokenized; forge the index and presence
+  // bit a pre-fix writer would have stored for it.
+  MIMEField *forged = req.field_find(collider);
+  REQUIRE(forged != nullptr);
+  forged->m_wks_idx            = static_cast<int16_t>(MIME_WKSIDX_TRANSFER_ENCODING);
+  req.m_mime->m_presence_bits |= mime_field_presence_mask(MIME_WKSIDX_TRANSFER_ENCODING);
+  REQUIRE(forged->m_wks_idx == MIME_WKSIDX_TRANSFER_ENCODING);
+
+  HTTPInfo info;
+  info.create();
+  info.request_set(&req);
+  info.response_set(&resp);
+
+  int const             len = info.marshal_length();
+  std::vector<uint64_t> storage((len + sizeof(uint64_t) - 1) / sizeof(uint64_t), 0);
+  char *const           buf = reinterpret_cast<char *>(storage.data());
+
+  REQUIRE(info.marshal(buf, len) <= len);
+
+  // A build with a different schema wrote this alternate, so its identity differs.
+  uint64_t const other_identity = 0;
+  memcpy(buf + len - sizeof(other_identity), &other_identity, sizeof(other_identity));
+  REQUIRE(HTTPInfo::unmarshal(buf, len, nullptr) == len);
+
+  HTTPInfo got;
+  REQUIRE(got.get_handle(buf, len) > 0);
+
+  HTTPHdr *got_req = got.request_get();
+
+  // The forged identity is gone: no field answers to Transfer-Encoding, and the
+  // collider is back to an ordinary unknown header with its bytes intact.
+  CHECK(got_req->field_find(static_cast<std::string_view>(MIME_FIELD_TRANSFER_ENCODING)) == nullptr);
+  MIMEField *got_collider = got_req->field_find(collider);
+  REQUIRE(got_collider != nullptr);
+  CHECK(got_collider->m_wks_idx == -1);
+  CHECK(got_req->value_get(collider) == "chunked"sv);
+
+  info.destroy();
+  req.destroy();
+  resp.destroy();
+}
+
 TEST_CASE("http_parse_status overflow protection", "[proxy][hdrtest]")
 {
   SECTION("valid 3-digit status codes")

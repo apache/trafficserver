@@ -146,10 +146,11 @@ SSL/TLS
 
 .. ts:stat:: global proxy.process.ssl.total_handshake_time integer
    :type: counter
-   :units: milliseconds
+   :units: nanoseconds
 
-   The total amount of time spent performing SSL/TLS handshakes for new sessions
-   since statistics collection began.
+   The total amount of time spent performing SSL/TLS handshakes, inbound and
+   outbound, since statistics collection began. Handshakes that resume a session
+   are included.
 
 .. ts:stat:: global proxy.process.ssl.total_attempts_handshake_count_in integer
    :type: counter

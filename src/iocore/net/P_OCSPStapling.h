@@ -23,6 +23,11 @@
 
 #include <openssl/ssl.h>
 
+// Maximum OCSP stapling response size.
+// This should be the response for a single certificate and will typically include the responder certificate chain,
+// so 10K should be more than enough.
+constexpr int MAX_STAPLING_DER = 10240;
+
 void ssl_stapling_ex_init();
 // Sets up stapling for a certificate the context serves. The chain, which may be null when there is none, holds the
 // certificates loaded with it; its issuer is looked up there before the context's certificate store. The response file, if

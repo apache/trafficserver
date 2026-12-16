@@ -37,7 +37,7 @@ from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.events import ConnectionTerminated, DataReceived, ResponseReceived, StreamEnded, StreamReset, TrailersReceived
 from h2.settings import SettingCodes, Settings
-from tools.uranium.services import ATS, ATSFactory, ProcessService, ServiceFactory
+from tools.uranium.services import ATS, ATSFactory, ProcessService, ServiceFactory, wait_for_file_lines
 
 from .origin_test_helpers import configure_h2_origin, finish_origin
 
@@ -564,12 +564,13 @@ def test_h2_origin_end_stream_before_header_fails_at_once(ats_factory: ATSFactor
     origin.wait_for_output(r"^conn \d+ ended stream=\d+ path=/end-no-header$")
     assert get(ats, "/ok-after") == 200
     assert metric(ats, "proxy.process.http2.stream_errors") == 0
+    # ATS writes error.log entries from a buffer a second or two after logging them, and shutdown does not wait for
+    # that write, so the line has to be on disk before ATS stops.
+    wait_for_file_lines(ats.error_log, re.escape("Server closed connection while reading response header."), 1)
 
     finish_origin(services, origin, stop)
     ats.stop()
     assert "Traceback" not in origin.output, origin.output
-    error_log = ats.error_log.read_text(errors="replace")
-    assert "Server closed connection while reading response header." in error_log, error_log
     assert_clean_diags(ats)
 
 

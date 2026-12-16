@@ -90,6 +90,21 @@ Variables::_insert(StringHash &hash, const std::string &key, const std::string &
   }
 }
 
+bool
+Variables::_isHttpHeaderAllowed(const char *name, int name_len) const
+{
+  if (Utils::areEqual(name, name_len, "Cookie", 6)) {
+    return false;
+  }
+
+  for (const auto &allowed_header : _allowlistHeaders) {
+    if (Utils::areEqual(name, name_len, allowed_header)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void
 Variables::populate(const HttpHeader &header)
 {
@@ -120,10 +135,12 @@ Variables::populate(const HttpHeader &header)
         }
       }
     }
-    // Field names are case-insensitive (RFC 9110 section 5.1), and HTTP/2 and HTTP/3 always send them in lowercase, so
-    // the dictionary is keyed by the uppercased name. getValue() uppercases the requested name to match.
-    string name_key(header.name, name_len);
-    _insert(_dict_data[HTTP_HEADER], _toUpperCase(name_key), string(header.value, value_len));
+    if (_isHttpHeaderAllowed(header.name, name_len)) {
+      // Field names are case-insensitive (RFC 9110 section 5.1), and HTTP/2 and HTTP/3 always send them in lowercase, so
+      // the dictionary is keyed by the uppercased name. getValue() uppercases the requested name to match.
+      string name_key(header.name, name_len);
+      _insert(_dict_data[HTTP_HEADER], _toUpperCase(name_key), string(header.value, value_len));
+    }
   }
 }
 

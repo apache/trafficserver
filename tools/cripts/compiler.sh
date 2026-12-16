@@ -32,6 +32,10 @@ else
     : ${CXXFLAGS:="-x c++ -std=c++20"}
 fi
 
+# Cripts must compile against the OpenSSL headers ATS was built with, since some libcripts
+# signatures follow them. Searched before CXXFLAGS, which may hold another OpenSSL.
+: ${OPENSSL_INCLUDE_DIR:=""}
+
 # Probably don't need to change these ?
 STDFLAGS="-shared -fPIC -Wall -Werror -I${ATS_ROOT}/include -L${ATS_ROOT}/lib -lcripts"
 
@@ -85,7 +89,7 @@ if [ -d "$CACHE_DIR" ]; then
 fi
 
 # Compile the plugin
-${CXX} ${CXXFLAGS} ${STDFLAGS} -o "$DEST" "$SOURCE"
+${CXX} ${OPENSSL_INCLUDE_DIR:+"-I${OPENSSL_INCLUDE_DIR}"} ${CXXFLAGS} ${STDFLAGS} -o "$DEST" "$SOURCE"
 exit_code=$?
 
 if [ "$exit_code" -ne 0 ]; then

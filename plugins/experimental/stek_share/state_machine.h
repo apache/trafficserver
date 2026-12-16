@@ -20,7 +20,6 @@ limitations under the License.
 #pragma once
 
 #include <atomic>
-#include <cassert>
 #include <cstring>
 #include <iostream>
 #include <mutex>
@@ -53,17 +52,20 @@ public:
     void                     *byte_array = bs_data.get_bytes(len);
     // Dbg(dbg_ctl, "commit %lu: %s", log_idx, hex_str(std::string(reinterpret_cast<char *>(byte_array), len)).c_str());
 
+    // Update last committed index number.
+    last_committed_idx_ = log_idx;
+
     // The length is whatever the leader put in the entry, so it must be checked explicitly.
     if (len != SSL_TICKET_KEY_SIZE) {
       TSError("[%s] Ignoring a replicated STEK of %zu bytes, expected %zu", PLUGIN_NAME, len, SSL_TICKET_KEY_SIZE);
-    } else {
+      return nullptr;
+    }
+
+    {
       std::lock_guard<std::mutex> l(stek_lock_);
       std::memcpy(&stek_, byte_array, SSL_TICKET_KEY_SIZE);
       received_stek_ = true;
     }
-
-    // Update last committed index number.
-    last_committed_idx_ = log_idx;
 
     nuraft::ptr<nuraft::buffer> ret = nuraft::buffer::alloc(sizeof(log_idx));
     nuraft::buffer_serializer   bs_ret(ret);
@@ -138,6 +140,7 @@ public:
     // The length is whatever the leader put in the snapshot object, so it must be checked explicitly.
     if (len != SSL_TICKET_KEY_SIZE) {
       TSError("[%s] Ignoring a snapshot STEK of %zu bytes, expected %zu", PLUGIN_NAME, len, SSL_TICKET_KEY_SIZE);
+      obj_id++;
       return;
     }
 

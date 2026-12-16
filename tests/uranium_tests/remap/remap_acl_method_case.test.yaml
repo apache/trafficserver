@@ -1,0 +1,359 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# HTTP/1 method tokenizing is case sensitive, but remap.config @method=
+# values are tokenized case insensitively. A remap ACL rule must match the case
+# variants of the methods it lists. Under the modern ACL behavior policy, a rule
+# that matches on IP but not on method also skips ip_allow.yaml, so a case
+# variant the rule missed would get past ip_allow.yaml's DELETE deny as well.
+# Allow rules keep the exact match, as ip_allow.yaml allow lists do, so a case
+# variant of an allowed method is denied rather than allowed. An allow rule
+# that lists two spellings of a method allows each of them.
+
+meta:
+  version: "1.0"
+
+  blocks:
+  - standard_response: &standard_response
+      server-response:
+        status: 200
+        reason: OK
+        headers:
+          fields:
+          - [ Content-Length, 20 ]
+
+urtest:
+  description: "Remap ACL @method= rules match case variants of the listed methods"
+  server:
+    name: origin
+  client:
+    name: client
+  ats:
+    name: ts
+    process_config:
+      enable_cache: false
+      enable_tls: true
+    records_config:
+      proxy.config.url_remap.acl_behavior_policy: 1
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: http|url_rewrite|ip_allow
+    ip_allow_yaml:
+      ip_allow:
+        - apply: in
+          ip_addrs: 0/0
+          action: set_deny
+          methods: [DELETE]
+    remap_config:
+      - "map http://example.com/ http://127.0.0.1:{SERVER_HTTP_PORT}/ @action=set_deny @method=DELETE"
+      - "map https://example.com/ http://127.0.0.1:{SERVER_HTTP_PORT}/ @action=set_deny @method=DELETE"
+      - "map http://fetch.example.com/ http://127.0.0.1:{SERVER_HTTP_PORT}/ @action=set_deny @method=FETCH"
+      - "map http://allow.example.com/ http://127.0.0.1:{SERVER_HTTP_PORT}/ @action=set_allow @method=GET @method=FETCH"
+      - "map https://allow.example.com/ http://127.0.0.1:{SERVER_HTTP_PORT}/ @action=set_allow @method=GET @method=FETCH"
+      - "map http://spellings.example.com/ http://127.0.0.1:{SERVER_HTTP_PORT}/ @action=set_allow @method=fetch @method=FETCH"
+
+sessions:
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /test/get
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, get ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "DELETE"
+      version: "1.1"
+      url: /test/delete_upper
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, delete_upper ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "delete"
+      version: "1.1"
+      url: /test/delete_lower
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, delete_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "DeLeTe"
+      version: "1.1"
+      url: /test/delete_mixed
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, delete_mixed ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+# A nonstandard @method= value matches case insensitively too.
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "FETCH"
+      version: "1.1"
+      url: /test/fetch_upper
+      headers:
+        fields:
+        - [ Host, fetch.example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, fetch_upper ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "fetch"
+      version: "1.1"
+      url: /test/fetch_lower
+      headers:
+        fields:
+        - [ Host, fetch.example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, fetch_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /test/fetch_host_get
+      headers:
+        fields:
+        - [ Host, fetch.example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, fetch_host_get ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+# Allow rules match only the exact spelling of the methods they list.
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /test/allow_get
+      headers:
+        fields:
+        - [ Host, allow.example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, allow_get ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "get"
+      version: "1.1"
+      url: /test/allow_get_lower
+      headers:
+        fields:
+        - [ Host, allow.example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, allow_get_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "Get"
+      version: "1.1"
+      url: /test/allow_get_mixed
+      headers:
+        fields:
+        - [ Host, allow.example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, allow_get_mixed ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "FETCH"
+      version: "1.1"
+      url: /test/allow_fetch
+      headers:
+        fields:
+        - [ Host, allow.example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, allow_fetch ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "fetch"
+      version: "1.1"
+      url: /test/allow_fetch_lower
+      headers:
+        fields:
+        - [ Host, allow.example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, allow_fetch_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "FETCH"
+      version: "1.1"
+      url: /test/spellings_fetch_upper
+      headers:
+        fields:
+        - [ Host, spellings.example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, spellings_fetch_upper ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "fetch"
+      version: "1.1"
+      url: /test/spellings_fetch_lower
+      headers:
+        fields:
+        - [ Host, spellings.example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, spellings_fetch_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "Fetch"
+      version: "1.1"
+      url: /test/spellings_fetch_mixed
+      headers:
+        fields:
+        - [ Host, spellings.example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, spellings_fetch_mixed ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http2
+    tls:
+      sni: allow.example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", GET ]
+        - [ ":scheme", https ]
+        - [ ":authority", allow.example.com ]
+        - [ ":path", /test/h2_allow_get ]
+        - [ uuid, h2_allow_get ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+- protocol:
+    stack: http2
+    tls:
+      sni: allow.example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", get ]
+        - [ ":scheme", https ]
+        - [ ":authority", allow.example.com ]
+        - [ ":path", /test/h2_allow_get_lower ]
+        - [ uuid, h2_allow_get_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http2
+    tls:
+      sni: example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", delete ]
+        - [ ":scheme", https ]
+        - [ ":authority", example.com ]
+        - [ ":path", /test/h2_delete_lower ]
+        - [ uuid, h2_delete_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403

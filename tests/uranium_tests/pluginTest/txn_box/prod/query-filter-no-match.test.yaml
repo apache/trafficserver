@@ -1,0 +1,67 @@
+meta:
+  version: "1.0"
+
+  txn_box:
+    global:
+    - when: ua-req
+      do:
+      - ua-req-query:
+        - ua-req-query
+        - query-filter:
+          - match<nc>: "remove-me"
+            drop:
+
+  blocks:
+  - base-req: &base-req
+      version: "1.1"
+      method: "GET"
+  - base-rsp: &base-rsp
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Type, html/plaintext ]
+        - [ Content-Length, 96 ]
+
+sessions:
+- protocol:
+    stack: http
+  transactions:
+  - all: { headers: { fields: [[ uuid, unmatched-query-pair ]]}}
+    client-request:
+      <<: *base-req
+      url: "/page.html?keep-me=1"
+      headers:
+        fields:
+        - [ Host, one.ex ]
+    proxy-request:
+      <<: *base-req
+      url:
+      - [ query, { as: absent } ]
+    server-response:
+      <<: *base-rsp
+    proxy-response:
+      status: 200
+
+urtest:
+  description: Verify txn_box query filters drop unmatched pairs without dereferencing a missing case
+  requires:
+    plugins:
+    - txn_box.so
+  server:
+    name: txn-box-query-filter-no-match-origin
+  client:
+    name: txn-box-query-filter-no-match-client
+  ats:
+    name: txn-box-query-filter-no-match-ts
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: txn_box
+      proxy.config.http.cache.http: 0
+    copy_to_config_dir:
+    - query-filter-no-match.test.yaml
+    remap_config:
+    - map / http://127.0.0.1:{SERVER_HTTP_PORT}
+    plugin_config:
+    - txn_box.so
+    - txn_box.so --key meta.txn_box.global {CONFIG_DIR}/query-filter-no-match.test.yaml

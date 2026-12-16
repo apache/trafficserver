@@ -545,18 +545,20 @@ XpackDynamicTable::_make_space(uint64_t extra_space_needed)
 
   // Check to see if we need more space and that we have entries to evict
   while (extra_space_needed > freed && this->_entries_head != tail) {
-    tail = this->_calc_index(tail, 1); // Move to the next entry
+    uint32_t const next = this->_calc_index(tail, 1);
 
-    if (this->_entries[tail].ref_count) {
+    // Every entry through tail gets evicted, so stop before a referenced one.
+    if (this->_entries[next].ref_count) {
       break;
     }
-    freed += this->_entries[tail].name_len + this->_entries[tail].value_len + ADDITIONAL_32_BYTES;
+    freed += this->_entries[next].name_len + this->_entries[next].value_len + ADDITIONAL_32_BYTES;
+    tail   = next;
   }
 
   // Evict
   if (freed > 0) {
     XPACKDbg("Evict entries: from %u to %u", this->_entries[this->_calc_index(this->_entries_tail, 1)].index,
-             this->_entries[tail - 1].index);
+             this->_entries[tail].index);
     this->_available    += freed;
     this->_entries_tail  = tail;
 
