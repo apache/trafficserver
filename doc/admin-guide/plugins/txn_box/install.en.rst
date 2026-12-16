@@ -109,32 +109,73 @@ default key "txn_box" is used as the root for each file.
        params:
          - txn_box/*.yaml
 
-As the previous, except use "txb" as the root key for all of the files. ::
+As the previous, except use "txb" as the root key for all of the files.
 
-   txn_box.so --key txb txn_box/*.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - --key
+         - txb
+         - txn_box/*.yaml
 
 Load all the ".yaml" files with a prefix of "ycpi" from the "/home/y/conf/ts" directory. This ignores
-the |TS| configuration directory because it is an absolute path. ::
+the |TS| configuration directory because it is an absolute path.
 
-   txn_box.so /home/y/conf/ts/ycpi.*.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - /home/y/conf/ts/ycpi.*.yaml
 
 All of these can be combined. If the goal is to load from "/home/y/conf/ts" and the "txn_box" directory
 under the |TS| configuration directory, using the "ycpi" key for the former, and loading those first,
-it would be ::
+it would be
 
-   txn_box.so --key ycpi /home/y/conf/ts/ycpi.*.yaml --key txn_box txn_box/*.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - --key
+         - ycpi
+         - /home/y/conf/ts/ycpi.*.yaml
+         - --key
+         - txn_box
+         - txn_box/*.yaml
 
 The explicit reversion to the "txn_box" root key is needed because of the preceeding "--key ycpi". If
-the loading order where the other way it would be ::
+the loading order where the other way it would be
 
-   txn_box.so txn_box/*.yaml --key global /home/y/conf/ts/ycpi.*.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - txn_box/*.yaml
+         - --key
+         - global
+         - /home/y/conf/ts/ycpi.*.yaml
 
 Suppose that was wanted, except the "/home/y/conf/ycpi.security.yaml" file should be
-loaded first. Then ::
+loaded first. Then
 
-   txn_box.so --key "global" /home/y/conf/ts/ycpi.security.yaml \
-              --key "txn_box" txn_box/*.yaml \
-              --key "global" /home/y/conf/ts/ycpi.*.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - --key
+         - global
+         - /home/y/conf/ts/ycpi.security.yaml
+         - --key
+         - txn_box
+         - txn_box/*.yaml
+         - --key
+         - global
+         - /home/y/conf/ts/ycpi.*.yaml
 
 The file "ycpi.security.yaml" will only be loaded once. When it is specified again by the third
 configuration argument, it will be noted as having already been loaded and not reloaded. Note: this

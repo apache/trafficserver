@@ -270,11 +270,14 @@ information and register hooks for event notification.
 
 The ``TSPluginInit`` function has two arguments:
 
--  The ``argc`` argument represents the number of arguments defined in
-   the ``params`` of that plugin's :file:`plugin.yaml` entry
+-  The ``argc`` argument is the number of elements in ``argv``. It is
+   always at least 1, since ``argv[0]`` holds the plugin path even for
+   an entry without ``params``.
 
--  The ``argv`` argument is an array of pointers to the actual arguments
-   defined in the ``params`` of that plugin's :file:`plugin.yaml` entry
+-  The ``argv`` argument is an array of pointers to the arguments: the
+   plugin path in ``argv[0]``, then the path of the generated file in
+   ``argv[1]`` if the entry has an inline ``config``, then each of the
+   entry's ``params`` in order.
 
 See :func:`TSPluginInit` for details about ``TSPluginInit``.
 
