@@ -145,6 +145,18 @@ struct SSLCertLookup : public ConfigInfo {
   SSLCertContext *find(const IpEndpoint &address) const;
   SSLCertContext *find(const IpEndpoint &address, [[maybe_unused]] SSLCertContextType ctxType) const;
 
+  /** Find the certificate context for a client connecting to @a address.
+      Where each key type has its own context, a client classified as EC is looked up as by find(): an EC
+      context for the address and port, else for the address alone, then the same for RSA. A client
+      classified as RSA, which may be able to use an RSA certificate and isn't recognized as able to use
+      EC, gets the most specific entry for the address (address and port before address alone), and that
+      entry's RSA context if it has one, else its EC one.
+      @param address The address the client connected to.
+      @param ctxType The key type the client was classified as; GENERIC where contexts are not split by key type.
+      @return @c A pointer to the matched context, @c nullptr if no match is found.
+  */
+  SSLCertContext *find_for_client(const IpEndpoint &address, SSLCertContextType ctxType) const;
+
   /** Find certificate context by name (FQDN).
       Exact matches have priority, then wildcards. Only destination based matches are checked.
       @return @c A pointer to the matched context, @c nullptr if no match is found.
@@ -169,7 +181,7 @@ struct SSLCertLookup : public ConfigInfo {
   unsigned        count(SSLCertContextType ctxType = SSLCertContextType::GENERIC) const;
   SSLCertContext *get(unsigned i, SSLCertContextType ctxType = SSLCertContextType::GENERIC) const;
 
-  void register_cert_secrets(std::vector<std::string> const &cert_secrets, std::set<std::string> &lookup_names);
+  void register_cert_secrets(std::vector<std::string> const &cert_secrets, const shared_SSLMultiCertConfigParams &policy);
   void getPolicies(const std::string &secret_name, std::set<shared_SSLMultiCertConfigParams> &policies) const;
 
   SSLCertLookup();
@@ -179,8 +191,8 @@ private:
   mutable ts::bravo::shared_mutex default_ctx_mutex;
   mutable shared_SSL_CTX          ssl_default;
 
-  // Map cert_secret name to lookup keys
-  std::unordered_map<std::string, std::vector<std::string>> cert_secret_registry;
+  // Keep the owning policies so secret updates do not use hostname or certificate-type fallback.
+  std::unordered_map<std::string, std::set<shared_SSLMultiCertConfigParams>> cert_secret_registry;
 };
 
 void                  ticket_block_free(void *ptr);

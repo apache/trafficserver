@@ -938,6 +938,17 @@ Thread Variables
    should improve the situation. Note that this setting should only be used by expert
    system tuners, and will not be beneficial with random fiddling.
 
+.. ts:cv:: CONFIG proxy.config.stats.deferred_counters INT 1
+
+   When enabled, each event thread sums its counter increments locally and applies them to the
+   shared counter metrics once per event loop turn. Every transaction updates dozens of counters,
+   and when every thread does that directly they contend for the same cache lines. As a result, a
+   counter read through :program:`traffic_ctl` or a stats plugin can lag the true value by one
+   event loop turn of the thread that incremented it, and code that increments a counter and
+   reads it back on the same thread may not see its own increment until the turn ends. Gauges,
+   such as current connection counts, are always updated immediately. Set to ``0`` to update
+   counters directly.
+
 Network
 =======
 
@@ -1486,7 +1497,10 @@ uds-group
    This setting is not a destination host or address policy. Use outbound rules in
    :file:`ip_allow.yaml` to control which destination IP addresses may be used for ``CONNECT``
    tunnels. The default :file:`ip_allow.yaml` denies ``CONNECT`` tunnels to unspecified,
-   loopback, private, link-local, and IPv4-mapped IPv6 destination ranges.
+   loopback, private, link-local, and IPv4-mapped IPv6 destination ranges. It also denies
+   inbound ``CONNECT`` requests from clients other than ``127.0.0.1`` and ``::1``; see
+   :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>` to accept
+   ``CONNECT`` from a client network.
 
 
 .. ts:cv:: CONFIG proxy.config.http.forward_connect_method INT 0
@@ -2359,13 +2373,18 @@ HTTP Redirection
    Key           Description
    ============= ===============================================================
    ``self``      Addresses of the host's interfaces
-   ``loopback``  IPv4 ``127.0.0.0/8`` and IPv6 ``::1``
+   ``loopback``  IPv4 ``0.0.0.0/8`` ``127.0.0.0/8`` and IPv6 ``::1``
    ``private``   IPv4 ``10.0.0.0/8`` ``100.64.0.0/10`` ``172.16.0.0/12`` ``192.168.0.0/16`` and IPv6 ``fc00::/7``
    ``multicast`` IPv4 ``224.0.0.0/4`` and IPv6 ``ff00::/8``
    ``linklocal`` IPv4 ``169.254.0.0/16`` and IPv6 ``fe80::/10``
    ``routable``  All publicly routable addresses
    ``default``   All address ranges not configured specifically
    ============= ===============================================================
+
+   An IPv4-mapped IPv6 address (``::ffff:0:0/96``) is classified by the IPv4
+   address it embeds, so ``::ffff:127.0.0.1`` is a ``loopback`` address,
+   ``::ffff:10.0.0.1`` is a ``private`` one, and the mapped form of one of the
+   host's own IPv4 addresses is ``self``.
 
    The following are valid values:
 
@@ -2471,10 +2490,21 @@ Origin Server Connect Attempts
    Limits the number of socket connections across all origin servers to the
    value specified. To disable, set to zero (``0``).
 
-   This value is used in determining when and if to prune active origin
+   This value is used in determining when and if to prune idle origin
    sessions. Without this value set, connections to origins can consume all the
    way up to :ts:cv:`proxy.config.net.connections_throttle` connections, which
    in turn can starve incoming requests from available connections.
+
+   When a request needs a new origin connection and the limit is reached, |TS|
+   closes idle keep-alive connections in the session pools. This applies to
+   each pool type of :ts:cv:`proxy.config.http.server_session_sharing.pool`.
+   |TS| closes only the number of connections over the limit, and it closes
+   the connections that were idle for the longest time first. If no idle
+   connection is available, the request fails.
+
+   The limit counts HTTP/1 connections to origins. HTTP/2 connections to
+   origins do not count toward the limit, and |TS| does not close them to make
+   room.
 
 .. ts:cv:: CONFIG proxy.config.http.per_server.connection.max INT 0
    :reloadable:
@@ -3054,8 +3084,11 @@ IP Allow
 
    Specifies the list of data sources for getting client's IP address for ACL.
    The value is a comma separated string, and the first available data source
-   will be used. If you configure a port to enable PROXY protocol, you probably
-   need to adjust this setting to have ``PROXY`` in the list.
+   will be used. A data source is available only when it has an IP address for
+   the current transaction. If none of the listed data sources is available,
+   the IP address of the peer is used. If you configure a port to enable PROXY
+   protocol, you probably need to adjust this setting to have ``PROXY`` in the
+   list.
 
    ============= ======================================================================
    Value         Description
@@ -3071,6 +3104,7 @@ Cache Control
 
 .. ts:cv:: CONFIG proxy.config.cache.enable_read_while_writer INT 1
    :reloadable:
+   :overridable:
 
    Specifies when to enable the ability to read a cached object while another
    connection is completing the write to cache for that same object. The goal
@@ -3089,11 +3123,18 @@ Cache Control
    The ``2`` option is useful to avoid delaying requests which can not easily
    be satisfied by the partially written response.
 
+   When overridden per transaction, :ts:cv:`proxy.config.http.background_fill_completed_threshold`
+   must be ``0.0`` for the transaction and :ts:cv:`proxy.config.cache.max_doc_size`
+   must be ``0``, otherwise read while writing stays disabled.
+   The transaction writing the object finishes the background fill once a
+   reader has attached to it, whatever its own threshold.
+
    Several other configuration values need to be set for this to be
    usable. See :ref:`admin-configuration-reducing-origin-requests`.
 
 .. ts:cv:: CONFIG proxy.config.cache.read_while_writer.max_retries INT 10
    :reloadable:
+   :overridable:
 
    Specifies how many retries trafficserver attempts to trigger read_while_writer on failing
    to obtain the write VC mutex or until the first fragment is downloaded for the
@@ -3102,6 +3143,7 @@ Cache Control
 
 .. ts:cv:: CONFIG proxy.config.cache.read_while_writer_retry.delay INT 50
    :reloadable:
+   :overridable:
 
    Specifies the delay in msec, trafficserver waits to reattempt read_while_writer
    on failing to obtain the write VC mutex or until the first fragment is downloaded
@@ -3143,6 +3185,47 @@ Cache Control
    :overridable:
 
    Enables (``1``) or disables (``0``) caching of HTTP POST requests.
+
+.. ts:cv:: CONFIG proxy.config.http.cache.query_method INT 0
+   :reloadable:
+   :overridable:
+
+   Enables (``1``) or disables (``0``) caching of HTTP QUERY requests.
+
+   The content of a QUERY request is part of the resource it identifies. Thus
+   the cache key includes a digest of the request content and of the
+   ``Content-Type`` and ``Content-Encoding`` request fields. |TS| holds the full
+   request content in memory before the cache lookup, as
+   :ts:cv:`proxy.config.http.request_buffer_enabled` does.
+
+   |TS| sends a QUERY request to the origin and does not use the cache when one
+   of these conditions is true:
+
+   - The request has no ``Content-Length``, for example because the content is
+     chunked.
+   - The content is empty.
+   - The request has no ``Content-Type``.
+   - The content is larger than :ts:cv:`proxy.config.http.post_copy_size`.
+   - :ts:cv:`proxy.config.http.post_copy_size` is ``0``.
+
+   When :ts:cv:`proxy.config.http.request_buffer_enabled` is ``1``, a request
+   with content larger than :ts:cv:`proxy.config.http.post_copy_size` fails.
+   This applies to each method that has content, not only to QUERY.
+
+   |TS| caches a QUERY response only when it has explicit freshness
+   information. This is ``max-age`` or ``s-maxage`` in ``Cache-Control``, an
+   ``Expires`` field, or a ``ttl-in-cache`` rule in :file:`cache.config`. |TS|
+   does not apply heuristic freshness to a QUERY response.
+
+   A ``PURGE`` request, or a request with an unsafe method such as ``POST``,
+   does not remove the cached QUERY responses for the same URL. To invalidate
+   them, change :ts:cv:`proxy.config.http.cache.generation` for the remap rule
+   of the URL. A change of the global value invalidates all the cached objects,
+   not only the QUERY responses.
+
+   When a cached QUERY response is stale, |TS| sends a conditional QUERY to the
+   origin with the validators of the cached response. A ``304`` response gives
+   the cached response a new lifetime.
 
 .. ts:cv:: CONFIG proxy.config.http.cache.generation INT -1
    :reloadable:
@@ -5977,7 +6060,7 @@ HTTP/2 Configuration
    were initialized, including for streams opened after the reload. Close and
    reopen a connection to use the new policy.
 
-.. ts:cv:: CONFIG proxy.config.http2.flow_control.policy_out INT 0
+.. ts:cv:: CONFIG proxy.config.http2.flow_control.policy_out INT 1
    :reloadable:
 
    Specifies the mechanism |TS| uses to maintain flow control via the HTTP/2

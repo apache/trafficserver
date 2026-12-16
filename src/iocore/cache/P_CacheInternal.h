@@ -95,15 +95,15 @@ struct EvacuationBlock;
 
 #define CONT_SCHED_LOCK_RETRY(_c) _c->mutex->thread_holding->schedule_in_local(_c, HRTIME_MSECONDS(cache_config_mutex_retry_delay))
 
-#define VC_SCHED_WRITER_RETRY()                                           \
-  do {                                                                    \
-    ink_assert(!trigger);                                                 \
-    writer_lock_retry++;                                                  \
-    ink_hrtime _t = HRTIME_MSECONDS(cache_read_while_writer_retry_delay); \
-    if (writer_lock_retry > 2)                                            \
-      _t = HRTIME_MSECONDS(cache_read_while_writer_retry_delay) * 2;      \
-    trigger = mutex->thread_holding->schedule_in_local(this, _t);         \
-    return EVENT_CONT;                                                    \
+#define VC_SCHED_WRITER_RETRY(_delay_ms)                          \
+  do {                                                            \
+    ink_assert(!trigger);                                         \
+    writer_lock_retry++;                                          \
+    ink_hrtime _t = HRTIME_MSECONDS(_delay_ms);                   \
+    if (writer_lock_retry > 2)                                    \
+      _t = HRTIME_MSECONDS(_delay_ms) * 2;                        \
+    trigger = mutex->thread_holding->schedule_in_local(this, _t); \
+    return EVENT_CONT;                                            \
   } while (0)
 
 extern CacheStatsBlock cache_rsb;
@@ -239,8 +239,9 @@ free_CacheVCCommon(CacheVC *cont)
   cont->alternate_index = CACHE_ALT_INDEX_DEFAULT;
 
   ats_free(cont->scan_stripe_map);
+  cont->scan_stripe_map = nullptr;
 
-  memset(reinterpret_cast<char *>(&cont->vio), 0, cont->size_to_init);
+  // Region C is reset by the constructor when this CacheVC is allocated again.
 #ifdef DEBUG
   SET_CONTINUATION_HANDLER(cont, &CacheVC::dead);
 #endif
@@ -266,6 +267,9 @@ free_CacheEvacuateDocVC(CacheEvacuateDocVC *cont)
 inline int
 CacheVC::calluser(int event)
 {
+  if (stripe) {
+    Mutex_release_unadopted(stripe->mutex.get(), this_ethread());
+  }
   recursive++;
   ink_assert(!stripe || this_ethread() != stripe->mutex->thread_holding);
   vio.cont->handleEvent(event, &vio);
@@ -280,6 +284,9 @@ CacheVC::calluser(int event)
 inline int
 CacheVC::callcont(int event)
 {
+  if (stripe) {
+    Mutex_release_unadopted(stripe->mutex.get(), this_ethread());
+  }
   recursive++;
   ink_assert(!stripe || this_ethread() != stripe->mutex->thread_holding);
   _action.continuation->handleEvent(event, this);

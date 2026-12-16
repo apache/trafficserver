@@ -34,6 +34,8 @@
 #include "proxy/http3/Http3ProtocolEnforcer.h"
 #include "proxy/http/HttpSM.h"
 
+#include <utility>
+
 #define NetVC2QUICCon(netvc) netvc->get_service<QUICSupport>()->get_quic_connection()
 
 #define Http3TransDebug(fmt, ...)                                                                                  \
@@ -547,17 +549,20 @@ Http3Transaction::state_stream_open(int event, Event *edata)
   this->_event_handler_active = true;
 
   switch (event) {
-  case VC_EVENT_READ_READY:
+  case VC_EVENT_READ_READY: {
     Http3TransVDebug("%s (%d)", get_vc_event_name(event), event);
     this->_close_read_ready_event(edata);
-    // if no progress, don't need to signal
-    if (this->_process_read_vio() > 0) {
+    // Signal only on progress: new bytes, or a header block that finished decoding after its frame was read.
+    int64_t const nread          = this->_process_read_vio();
+    bool const    header_decoded = std::exchange(this->_header_decoded_unsignaled, false);
+    if (nread > 0 || header_decoded) {
       this->_signal_read_event();
     }
     if (!this->_is_closed()) {
       this->_info.read_vio->reenable();
     }
     break;
+  }
   case VC_EVENT_READ_COMPLETE: {
     Http3TransVDebug("%s (%d)", get_vc_event_name(event), event);
     this->_close_read_complete_event(edata);
@@ -668,7 +673,32 @@ Http3Transaction::_is_closed() const
 void
 Http3Transaction::on_header_decode_complete()
 {
+  this->_header_decoded_unsignaled = true;
   this->_schedule_read_event();
+}
+
+void
+Http3Transaction::on_header_decode_failed(Http3ErrorCode error_code)
+{
+  ink_release_assert(this->_thread == this_ethread());
+  SCOPED_MUTEX_LOCK(lock, this->mutex, this_ethread());
+
+  if (this->_header_decode_failed || this->_is_closed() || this->_is_stream_closed()) {
+    return;
+  }
+  this->_header_decode_failed = true;
+
+  Http3TransDebug("Header decoding failed: error code 0x%x", static_cast<unsigned>(error_code));
+  ip_port_text_buffer ipb;
+  Error("HTTP/3 connection error code=0x%x client_ip=%s session_id=%" PRId64 " stream_id=%" PRIu64
+        " request header section could not be decoded",
+        static_cast<unsigned>(error_code), ats_ip_ntop(this->_proxy_ssn->get_remote_addr(), ipb, sizeof(ipb)),
+        this->_proxy_ssn->connection_id(), this->get_quic_stream_id());
+  // The QUIC layer cannot reset a single stream, so the request is refused by closing the connection (RFC 9114,
+  // Section 8). As in _process_write_vio(), the transaction is not marked done: the HttpSM waiting for the request still
+  // holds it, and learns of the close from the session.
+  NetVC2QUICCon(this->_proxy_ssn->get_netvc())
+    ->close_quic_connection(std::make_unique<QUICConnectionError>(QUICErrorClass::APPLICATION, static_cast<uint16_t>(error_code)));
 }
 
 bool
@@ -772,6 +802,11 @@ Http3Transaction::has_request_body(int64_t content_length, bool /* is_chunked_se
     return true;
   }
 
+  // HttpSM may have framed the origin request for the body reported earlier, so keep reporting it.
+  if (this->_request_body_reported) {
+    return true;
+  }
+
   if (this->_is_stream_closed()) {
     return false;
   }
@@ -788,6 +823,7 @@ Http3Transaction::has_request_body(int64_t content_length, bool /* is_chunked_se
   // }
 
   // If the stream is open and trailer header hasn't been received, there may be DATA.
+  this->_request_body_reported = true;
   return true;
 }
 

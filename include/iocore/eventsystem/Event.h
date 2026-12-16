@@ -262,9 +262,10 @@ class EThread;
   handler of a one-shot Event returns without rescheduling it.
 
   @par Thread Safety
-  Not thread-safe. Concurrent accessors must hold @c mutex. The Event
-  System holds @c mutex while it runs the handler; if @c mutex is null,
-  the handler runs without a lock.
+  Not thread-safe. Concurrent accessors must hold @c mutex, except that
+  any thread may read @c cancelled. The Event System holds @c mutex while
+  it runs the handler; if @c mutex is null, the handler runs without a
+  lock.
 */
 class Event : public Action
 {
@@ -461,7 +462,8 @@ public:
     timeout_at   = atimeout_at;
     period       = aperiod;
     immediate    = !period && !atimeout_at;
-    cancelled    = false;
+    // No other thread can see this Event yet; handing it to an EThread publishes this store.
+    cancelled.store(false, std::memory_order_relaxed);
     return this;
   }
 

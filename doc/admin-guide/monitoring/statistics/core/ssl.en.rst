@@ -146,10 +146,11 @@ SSL/TLS
 
 .. ts:stat:: global proxy.process.ssl.total_handshake_time integer
    :type: counter
-   :units: milliseconds
+   :units: nanoseconds
 
-   The total amount of time spent performing SSL/TLS handshakes for new sessions
-   since statistics collection began.
+   The total amount of time spent performing SSL/TLS handshakes, inbound and
+   outbound, since statistics collection began. Handshakes that resume a session
+   are included.
 
 .. ts:stat:: global proxy.process.ssl.total_attempts_handshake_count_in integer
    :type: counter
@@ -174,6 +175,31 @@ SSL/TLS
 
    The total number of outbound SSL/TLS handshakes successfully performed since
    statistics collection began.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_sslv3 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated SSLv3.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_tlsv1 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated TLSv1.0.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_tlsv11 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated TLSv1.1.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_tlsv12 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated TLSv1.2.
+
+.. ts:stat:: global proxy.process.ssl.origin_server_total_tlsv13 integer
+   :type: counter
+
+   The number of successful outbound handshakes that negotiated TLSv1.3.
 
 .. ts:stat:: global proxy.process.ssl.total_ticket_keys_renewed integer
    :type: counter

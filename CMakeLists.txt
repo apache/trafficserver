@@ -494,6 +494,8 @@ if(EXTERNAL_LIBSWOC)
   message(STATUS "Looking for external libswoc")
   find_package(libswoc REQUIRED)
 endif()
+# Lets tests that need fixes made in lib/swoc skip on a system libswoc.
+set(TS_USE_EXTERNAL_LIBSWOC ${EXTERNAL_LIBSWOC})
 
 if(ENABLE_HIGHWAY_DISPATCH)
   if(EXTERNAL_HWY)
@@ -955,7 +957,6 @@ add_custom_target(
   clang-format-install
   COMMAND ${CMAKE_SOURCE_DIR}/tools/clang-format.sh --install
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-  BYPRODUCTS ${GIT_COMMON_DIR}/fmt/.clang-format-installed
   COMMENT "Installing clang-format"
   VERBATIM
 )

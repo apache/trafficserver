@@ -469,7 +469,7 @@ PluginVC::transfer_bytes(MIOBuffer *transfer_to, IOBufferReader *transfer_from, 
 
   // Attribute the bytes moved across this intercept to the owning plugin.
   if (core_obj->_bytes != nullptr && total_added > 0) {
-    core_obj->_bytes->increment(total_added);
+    ts::Metrics::Counter::increment(core_obj->_bytes, total_added);
   }
 
   return total_added;
@@ -513,7 +513,24 @@ PluginVC::process_write_side()
 
   Dbg(dbg_ctl_pvc, "[%u] %s: process_write_side; act_on %" PRId64 "", core_obj->id, PVC_TYPE, act_on);
 
-  // Check read_state of other side
+  // A read VIO has no mutex until the peer starts a read.
+  Ptr<ProxyMutex> read_side_mutex = other_side->read_state.vio.mutex;
+  if (!read_side_mutex) {
+    write_state.vio.cont->handleEvent(VC_EVENT_ERROR, &write_state.vio);
+    return;
+  }
+
+  EThread *my_ethread = mutex->thread_holding;
+  ink_assert(my_ethread != nullptr);
+  MUTEX_TRY_LOCK(lock, read_side_mutex, my_ethread);
+  if (!lock.is_locked() || read_side_mutex != other_side->read_state.vio.mutex) {
+    Dbg(dbg_ctl_pvc_event, "[%u] %s: process_write_side peer read lock unavailable, retrying", core_obj->id, PVC_TYPE);
+    // Retry the writer directly so a completed peer read cannot suppress the retry.
+    need_write_process = true;
+    setup_event_cb(PVC_LOCK_RETRY_TIME, &core_lock_retry_event);
+    return;
+  }
+
   if (other_side->read_state.vio.op != VIO::READ || other_side->closed || other_side->read_state.shutdown) {
     write_state.vio.cont->handleEvent(VC_EVENT_ERROR, &write_state.vio);
     return;
@@ -528,27 +545,12 @@ PluginVC::process_write_side()
     return;
   }
 
-  // Check the state of the other side read buffer as well as ntodo
+  // The peer may have changed its read limit before we acquired the lock.
   int64_t other_ntodo = other_side->read_state.vio.ntodo();
   if (other_ntodo == 0) {
     return;
   }
   act_on = std::min(act_on, other_ntodo);
-
-  // Other side read_state is open
-  //  obtain the proper mutexes on other side
-  EThread *my_ethread = mutex->thread_holding;
-  ink_assert(my_ethread != nullptr);
-  MUTEX_TRY_LOCK(lock, other_side->read_state.vio.mutex, my_ethread);
-  if (!lock.is_locked()) {
-    Dbg(dbg_ctl_pvc_event, "[%u] %s: process_read_side from other side lock miss, retrying", other_side->core_obj->id,
-        ((other_side->vc_type == PluginVC_t::ACTIVE) ? "Active" : "Passive"));
-
-    // set need_read_process to enforce the read processing
-    other_side->need_read_process = true;
-    other_side->setup_event_cb(PVC_LOCK_RETRY_TIME, &other_side->core_lock_retry_event);
-    return;
-  }
 
   // Bytes available, setting up other side read state writer
   MIOBuffer *output_buffer = other_side->read_state.vio.get_writer();
@@ -572,7 +574,7 @@ PluginVC::process_write_side()
 
   // Count a write-side pass for the owning plugin only when data actually moved to the peer.
   if (core_obj->_transfers != nullptr && added > 0) {
-    core_obj->_transfers->increment(1);
+    ts::Metrics::Counter::increment(core_obj->_transfers);
   }
 
   write_state.vio.ndone            += added;

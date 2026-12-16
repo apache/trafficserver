@@ -149,10 +149,24 @@ public:
   void do_io_close(int lerrno = -1) override;
   void on_header_decode_complete();
 
+  /** Report that the header block on this stream could not be decoded.
+   *
+   * @param[in] error_code The HTTP/3 or QPACK error the connection is closed with.
+   */
+  void on_header_decode_failed(Http3ErrorCode error_code);
+
   bool is_response_header_sent() const;
   bool is_response_body_sent() const;
 
-  // TODO:  Just a place holder for now
+  /** Whether the request has a body to forward.
+   *
+   * While the request stream is open and no DATA frame has arrived, a body may still follow, so this reports one.
+   * Once it has, it keeps doing so even if the FIN then shows that the body is empty: HttpSM asks again as it
+   * forwards the request, and a request it framed for a body must also have that body forwarded.
+   *
+   * @param[in] content_length The request's Content-Length, or a negative value when it has none.
+   * @param[in] is_chunked_set Unused: HTTP/3 has no chunked transfer coding.
+   */
   bool has_request_body(int64_t content_length, bool is_chunked_set) const override;
 
 private:
@@ -169,6 +183,18 @@ private:
   Http3DataFramer           _data_framer;
   Http3HeaderVIOAdaptor     _header_handler;
   Http3StreamDataVIOAdaptor _data_handler;
+
+  // Set once a header decode failure has closed the connection. A decoder that has already failed returns the failure
+  // from decode() and also reports it asynchronously, and only the first report should act.
+  bool _header_decode_failed = false;
+
+  // Set when the request header block finished decoding after its frame was
+  // consumed, so the next READ_READY must signal the reader even though it
+  // finds no new bytes on the stream.
+  bool _header_decoded_unsignaled = false;
+
+  // Set once has_request_body() has reported that a body may follow the request headers.
+  mutable bool _request_body_reported = false;
 };
 
 /**

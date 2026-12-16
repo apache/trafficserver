@@ -202,7 +202,6 @@ struct Dir {
 LINK_FORWARD_DECLARATION(CacheVC, opendir_link) // forward declaration
 struct OpenDirEntry {
   DLL<CacheVC, Link_CacheVC_opendir_link> writers; // list of all the current writers
-  DLL<CacheVC, Link_CacheVC_opendir_link> readers; // list of all the current readers - not used
   CacheHTTPInfoVector                     vector;  // Vector for the http document. Each writer
                                                    // maintains a pointer to this vector and
                                                    // writes it down to disk.
@@ -226,16 +225,12 @@ struct OpenDirEntry {
   }
 };
 
-struct OpenDir : public Continuation {
-  Queue<CacheVC, Link_CacheVC_opendir_link> delayed_readers;
-  DLL<OpenDirEntry>                         bucket[OPEN_DIR_BUCKETS];
+struct OpenDir {
+  DLL<OpenDirEntry> bucket[OPEN_DIR_BUCKETS];
 
   int           open_write(CacheVC *c, int allow_if_writers, int max_writers);
   int           close_write(CacheVC *c);
   OpenDirEntry *open_read(const CryptoHash *key) const;
-  int           signal_readers(int event, Event *e);
-
-  OpenDir();
 };
 
 struct CacheSync : public Continuation {
@@ -340,10 +335,12 @@ public:
    * yet deleting those entries pushes them back onto the same free list and loops it.
    */
   bool segment_links_valid(int s) const;
-  /// Wipes every segment failing segment_links_valid() and returns how many. Recovery only, like clear_range().
-  int clear_corrupt_segments();
+  /// Wipes every segment that fails segment_links_valid() or has an entry with an offset above @a max_offset, the offset
+  /// of the last block of the stripe. Returns how many. Recovery only, like clear_range().
+  int clear_corrupt_segments(off_t max_offset);
 
 private:
+  bool segment_offsets_valid(int s, off_t max_offset) const;
   void unlink_from_freelist(Dir *e, int s);
   /// Counted over the segment's rows: the chains are corrupt wherever this is used.
   int segment_entries_used(int s) const;

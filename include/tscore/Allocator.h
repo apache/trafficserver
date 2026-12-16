@@ -41,6 +41,7 @@
 
 #include <cstdlib>
 #include <utility>
+#include "tscore/ink_memory.h"
 #include "tscore/ink_queue.h"
 #include "tscore/ink_resource.h"
 #include "tsutil/Metrics.h"
@@ -138,9 +139,9 @@ public:
   {
     void *ptr = nullptr;
     if (alignment) {
-      ptr = aligned_alloc(alignment, element_size);
+      ptr = ats_memalign(alignment, element_size);
     } else {
-      ptr = malloc(element_size);
+      ptr = ats_malloc(element_size);
     }
     if (advice) {
       madvise(ptr, element_size, advice);

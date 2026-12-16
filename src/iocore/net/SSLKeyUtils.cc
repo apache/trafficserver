@@ -20,7 +20,7 @@
  */
 
 #include "SSLKeyUtils.h"
-#include "P_SSLUtils.h"
+#include "tscore/ScopedOpenSSL.h"
 
 #include <tscore/Diags.h>
 #ifdef OPENSSL_IS_AT_LEAST_OPENSSL3

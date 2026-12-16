@@ -154,12 +154,10 @@ public:
 
   int recover_data();
 
-  int open_write(CacheVC *cont, int allow_if_writers, int max_writers);
-  int open_write_lock(CacheVC *cont, int allow_if_writers, int max_writers);
-  int close_write(CacheVC *cont);
-  int begin_read(CacheVC *cont) const;
-  // unused read-write interlock code
-  // currently http handles a write-lock failure by retrying the read
+  int           open_write(CacheVC *cont, int allow_if_writers, int max_writers);
+  int           open_write_lock(CacheVC *cont, int allow_if_writers, int max_writers);
+  int           close_write(CacheVC *cont);
+  int           begin_read(CacheVC *cont) const;
   OpenDirEntry *open_read(const CryptoHash *key) const;
   int           close_read(CacheVC *cont) const;
 
@@ -292,6 +290,11 @@ public:
 
 private:
   mutable PreservationTable _preserved_dirs;
+
+  /// @internal Whether the directory read from disk has the stripe magic, a supported version, and write positions in the stripe.
+  bool _dir_header_is_valid() const;
+  /// @internal Clears each directory segment that recovery cannot use safely.
+  void _clear_corrupt_dir_segments();
 
   int _agg_copy(CacheVC *vc);
   int _copy_writer_to_aggregation(CacheVC *vc);

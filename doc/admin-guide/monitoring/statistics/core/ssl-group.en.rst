@@ -25,6 +25,17 @@ TLS Negotiated Group
 The following statistics provide individual counters for the number of TLS negotiated group with client.
 Some groups do not appear if linked TLS library doesn't support them.
 
+Each ``proxy.process.ssl.group.user_agent.<group>`` counter has a
+``proxy.process.ssl.group.origin_server.<group>`` counterpart that counts
+successful outbound handshakes with origin servers that negotiated that group,
+such as :ts:stat:`proxy.process.ssl.group.origin_server.X25519MLKEM768`.
+
+.. ts:stat:: global proxy.process.ssl.group.origin_server.X25519MLKEM768 integer
+   :type: counter
+
+.. ts:stat:: global proxy.process.ssl.group.origin_server.OTHER integer
+   :type: counter
+
 .. ts:stat:: global proxy.process.ssl.group.user_agent.ffdhe2048 integer integer
    :type: counter
 

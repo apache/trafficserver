@@ -58,6 +58,7 @@ ProxyTransaction::new_transaction(bool from_early_data)
 
   // Defensive programming, make sure nothing persists across
   // connection re-use
+  _verified_addr = {};
 
   ink_release_assert(_proxy_ssn != nullptr);
   if (_proxy_ssn->acceptor != nullptr) {
@@ -291,6 +292,12 @@ ProxyTransaction::expect_receive_trailer() const
 void
 ProxyTransaction::set_expect_receive_trailer()
 {
+}
+
+int64_t
+ProxyTransaction::get_received_trailer_length() const
+{
+  return 0;
 }
 
 bool

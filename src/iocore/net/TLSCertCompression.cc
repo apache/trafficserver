@@ -218,7 +218,7 @@ cert_compress_cache_invalidate(SSL_CTX *ctx)
 #endif
 
 #if HAVE_SSL_CTX_SET1_CERT_COMP_PREFERENCE
-void
+static void
 cert_compress_compress_certs(SSL_CTX *ctx)
 {
   for (unsigned int i = 0; i < countof(supported_algs); ++i) {
@@ -233,12 +233,13 @@ cert_compress_compress_certs(SSL_CTX *ctx)
 #endif
 
 void
-cert_compress_invalidate_or_recompress(SSL_CTX *ctx)
+cert_compress_invalidate(SSL_CTX *ctx)
 {
 #if HAVE_SSL_CTX_ADD_CERT_COMPRESSION_ALG
   cert_compress_cache_invalidate(ctx);
 #elif HAVE_SSL_CTX_SET1_CERT_COMP_PREFERENCE
-  cert_compress_compress_certs(ctx);
+  // OpenSSL compresses ahead of time without the OCSP staple, so its compressed messages never go stale.
+  (void)ctx;
 #else
   (void)ctx;
 #endif
@@ -249,6 +250,11 @@ register_certificate_compression_preference(SSL_CTX *ctx, const std::vector<std:
 {
   ink_assert(ctx != nullptr);
   if (specified_algs.empty()) {
+#if defined(SSL_OP_NO_RX_CERTIFICATE_COMPRESSION) && defined(SSL_OP_NO_TX_CERTIFICATE_COMPRESSION)
+    // OpenSSL negotiates certificate compression with every algorithm it was built with unless told not to.
+    // An empty list means certificate compression is disabled, so turn it off explicitly.
+    SSL_CTX_set_options(ctx, SSL_OP_NO_RX_CERTIFICATE_COMPRESSION | SSL_OP_NO_TX_CERTIFICATE_COMPRESSION);
+#endif
     return 1;
   }
 

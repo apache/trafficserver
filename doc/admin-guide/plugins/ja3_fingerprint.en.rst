@@ -30,7 +30,7 @@ Description
 The JA3 fingerprint plugin calculates JA3 fingerprints for incoming SSL traffic. "JA3" is a method
 for creating SSL/TLS client fingerprints by concatenating values in the `TLS Client Hello
 <https://tools.ietf.org/html/rfc5246#section-7.4.1.2>`__ and hashing the result using `MD5
-<https://www.openssl.org/docs/man1.1.0/man3/MD5_Init.html>`__ to produce a 32 character fingerprint.
+<https://docs.openssl.org/1.1.1/man3/MD5_Init/>`__ to produce a 32 character fingerprint.
 A particular instance of malware tends to use the same encryption code/client, which makes it an
 effective way to detect malicious clients even when superficial details are modified. More info about
 JA3 is available `here <https://github.com/salesforce/ja3>`__.

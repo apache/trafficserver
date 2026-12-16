@@ -39,6 +39,13 @@ When the plugin sees an incoming HTTPS request, it does:
 #. Look up the SNI in `SslLRUList` and set up the context if a valid context exists. Otherwise, it will schedule a thread to retrieve such context from disk (or generate). If such a thread is already scheduled, it will put this SSL connection onto the queue.
 #. The retriever thread will first try to load the cert from disk. If no such certs exist and dynamic generation is enabled, the thread will generate a certificate with provided SNI and sign it with root CA passed in from config options. The signed certificate is then written to the disk and all queued up SSL connections are set up with correct context and enabled.
 
+Every certificate the plugin serves is issued for a single leaf key pair, kept in ``certifier-leaf.key`` at the root of the
+certificate store. The plugin creates this file, readable only by its owner, the first time it starts with a store that lacks
+one. TLS handshakes are completed with the leaf key, so the root CA private key is only used to sign certificates. A
+certificate in the store that was not issued for the leaf key cannot be served: when dynamic generation is enabled the
+plugin issues a replacement and overwrites it, and otherwise the plugin does not handle that SNI. Certificates placed in
+the store by hand must therefore be issued for the leaf key.
+
 Setup
 =====
 * Cert and key:
@@ -66,7 +73,8 @@ Plugin Configuration
 * Specify the certificates management related settings.
    .. option:: --store <path_to_certs_dir>
 
-   (`required`, default:empty) - specifies the directory to use as the root of file system certificates storage.
+   (`required`, default:empty) - specifies the directory to use as the root of file system certificates storage. The
+   leaf key pair, ``certifier-leaf.key``, is kept here as well, so the directory should be writable only by the |TS| user.
 
    .. option:: --max <N>
 

@@ -109,9 +109,10 @@ resolve strategies once during ``TSRemapNewInstance`` with the new
 traffic_ctl Changes
 -------------------
 
-:program:`traffic_ctl` grades a server error by the severity of its annotations, see
-:option:`traffic_ctl --error-level`. An annotation without a severity counts as an error, so with
-the default level, ``error``, the exit status only changes in these cases:
+:program:`traffic_ctl` grades a server error by the severity of its annotations, and the outcome of
+a configuration reload by its state and log entries, see :option:`traffic_ctl --error-level`. An
+annotation without a severity counts as an error, and so does a reload that ended ``fail`` or
+``timeout``, so with the default level, ``error``, the exit status only changes in these cases:
 
 * ``traffic_ctl server drain`` on a server that is already draining, and ``traffic_ctl server drain
   --undo`` on one that is not, report a warning and exit ``0``. They used to exit ``2``. Pass
@@ -121,6 +122,10 @@ the default level, ``error``, the exit status only changes in these cases:
 * ``traffic_ctl server debug enable --append`` sets nothing when the request that reads the current
   tags fails, and exits ``2``, or ``75`` when the error is below the level. It used to set the new
   tags on their own, replacing the current ones.
+* ``traffic_ctl config status`` exits ``2`` when the newest reload it shows ended ``fail`` or
+  ``timeout``. It used to exit ``0`` for every reload it showed. It and ``traffic_ctl config reload
+  --monitor`` also exit ``2`` for a reload that reports ``success`` while one of its sub-tasks
+  ended ``fail`` or ``timeout``, which |TS| itself does not report.
 
 Annotations that carry a severity are printed with it, for example ``- [3000] Warn: Server already
 draining.``, and a JSONRPC error ``data`` entry carries a ``severity`` field when its handler sets
@@ -154,6 +159,15 @@ Changed Defaults
   ranges, add a more specific ``apply: out`` allow rule *before* the deny rule:
   the first matching range determines the outcome.
 
+* :file:`ip_allow.yaml` now also denies inbound ``CONNECT`` requests from every
+  client address except ``127.0.0.1`` and ``::1``, answering them with ``403``.
+  A forward proxy, a parent proxy that receives ``CONNECT`` from child proxies,
+  and a ``tls_bridge`` ingress or peer must add an ``apply: in`` rule for their
+  client networks *before* the ``0/0`` and ``::/0`` rules; see
+  :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>`.
+  Blind tunnel ports and the SNI ``tunnel_route``, ``forward_route`` and
+  ``partial_blind_route`` actions are not affected.
+
 * :ts:cv:`proxy.config.http2.default_buffer_water_mark` now defaults to ``32768``
   instead of ``-1``, and its accepted range is now ``1024`` to ``4294967295``. A
   configuration that explicitly set this to ``-1``, or to any value below
@@ -171,6 +185,26 @@ Changed Defaults
   :ts:cv:`proxy.config.http.header_field_max_size` accepts ``0`` to ``65535``, and
   :ts:cv:`proxy.config.hostdb.round_robin_max_count` accepts ``1`` to ``1024``.
 
+* Leaving :ts:cv:`proxy.config.ssl.server.cert_compression.algorithms` or
+  :ts:cv:`proxy.config.ssl.client.cert_compression.algorithms` unset or empty now
+  turns TLS certificate compression off, as documented (CVE-2026-150580). On
+  OpenSSL 3.2 and later it previously stayed on, with every algorithm OpenSSL was
+  built with. A deployment that relied on that should list the algorithms it
+  wants.
+
+* Log fields whose values are supplied by a peer -- ``cssn``, the client SNI
+  (CVE-2026-150530), and the PROXY protocol fields ``ppa`` (CVE-2026-63717),
+  ``pptc``, ``pptv`` and ``pptg`` -- are now written with ``hex`` escaping when a
+  log format does not set ``escape``, so a control character, ``"``, ``\`` or a
+  byte at or above ``0x7f`` appears as ``\xHH``. Set ``escape: none`` on the
+  format to keep the previous output. See :ref:`admin-logging-defining-format`.
+
+* In :ts:cv:`proxy.config.http.redirect.actions`, ``0.0.0.0/8`` is now a
+  ``loopback`` range, and an IPv4-mapped IPv6 address takes the class of the IPv4
+  address it embeds. Both previously took the ``routable`` action, so under the
+  default ``routable:follow`` a redirect to either form was followed
+  (CVE-2026-150579).
+
 Stricter Request and Response Validation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -187,7 +221,7 @@ The common theme is framing that can be read two ways.
 
 * Chunked parsing is stricter in two further ways: a bare ``LF`` terminating a
   chunked trailer is rejected under strict parsing, and a chunk extension
-  quoted-string value containing ``CR`` or ``LF`` is rejected.
+  quoted-string value containing ``CR`` or ``LF`` is rejected (CVE-2026-24033).
 
 * A header field longer than the 16-bit field-length limit is rejected rather
   than silently truncated to its low 16 bits. A ``Host`` header longer than its
@@ -219,15 +253,30 @@ The common theme is framing that can be read two ways.
 * HTTP/2 origin trailers are no longer forwarded to HTTP/1 clients, which cannot
   frame them.
 
+* A request that applies the ``chunked`` transfer coding more than once, including
+  across duplicate ``Transfer-Encoding`` field lines, is rejected
+  (CVE-2026-150577).
+
+* HTTP/2 and HTTP/3 field names are checked with the same rule the HTTP/1 parser
+  applies, so a name containing a colon or another character not valid in a
+  field name is rejected. A field value containing a control character is
+  rejected, in trailers as well as in headers.
+
+* With :ts:cv:`proxy.config.http2.initial_window_size_in` set below ``65535``,
+  |TS| shrinks the HTTP/2 connection receive window by withholding
+  ``WINDOW_UPDATE``, and now enforces connection-level flow control while it does.
+  A client that sends more ``DATA`` than the window allows is closed with
+  ``FLOW_CONTROL_ERROR`` (CVE-2026-150545).
+
 Headers Now Removed
 ~~~~~~~~~~~~~~~~~~~
 
 * Client-supplied headers whose name begins with ``@`` are stripped before any
-  plugin hook runs, in both directions. ``@`` headers are |TS| internal, and
-  accepting one from a client let a request set state a plugin would read as
-  |TS|'s own. A plugin that relied on reading a client-supplied ``@`` header will
-  no longer see it. The log line reporting a strip is throttled, so a client
-  sending them in volume does not flood the diagnostics (CVE-2026-33267).
+  plugin hook runs, in both directions (CVE-2026-33267). ``@`` headers are |TS|
+  internal, and accepting one from a client let a request set state a plugin would
+  read as |TS|'s own. A plugin that relied on reading a client-supplied ``@``
+  header will no longer see it. The log line reporting a strip is throttled, so a
+  client sending them in volume does not flood the diagnostics (CVE-2026-111810).
 
 * Headers named in the ``Connection`` field are removed per RFC 9110 section
   7.6.1, rather than being forwarded to the next hop.
@@ -251,9 +300,37 @@ These rules now apply as written. Re-check any configuration that relies on them
 
 * Nonstandard method matching in remap ACL filtering applies as written.
 
+* Method rules in :file:`ip_allow.yaml` and remap ACL filters deny every case
+  variant of a denied method, so ``deny`` with ``DELETE`` also denies ``delete``
+  (CVE-2026-150582). Allow lists admit only the spelling they name: an
+  :file:`ip_allow.yaml` ``allow`` list with ``FETCH`` no longer allows ``fetch``.
+  List each spelling your clients send.
+
+* A ``deny`` rule in :file:`ip_allow.yaml` whose ``methods`` list names only
+  nonstandard methods, such as ``FETCH``, denies those methods, and a rule that
+  denies every method also denies nonstandard methods when it is checked after
+  remap, as happens when a remap rule deactivates the ip_allow filter. A
+  well-known header or directive name sent as the method, such as ``Date`` or
+  ``s-maxage``, is checked against an ``allow`` list as a nonstandard method
+  (CVE-2026-150582).
+
 * The client SNI action test in ``SNI_IpAllow`` applies as written.
 
 * Loop detection is retained on outbound-transparent ports.
+
+* With ``PLUGIN`` in :ts:cv:`proxy.config.acl.subjects`, remap ACL filtering uses
+  the plugin-verified address only when a plugin has set one for the transaction
+  (CVE-2026-150543). Otherwise the next listed subject is used, or the peer
+  address. A verified address is also cleared at the start of each transaction on
+  a keep-alive connection, which affects every reader of it: remap ACLs,
+  ``header_rewrite``'s ``PLUGIN`` IP source, the verified-address log field and
+  ``TSHttpTxnVerifiedAddrGet()``.
+
+* ``map_with_recv_port`` rules, including the ``http+unix`` and ``https+unix``
+  forms, no longer match a request a plugin makes inside |TS| through
+  ``TSHttpConnect()``, ``TSHttpConnectPlugin()`` or ``TSFetchUrl()``, such as an
+  ESI include (CVE-2026-150583). Those requests use the other mapping rules. See
+  :file:`remap.config`.
 
 Connection Reuse and TLS
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -280,6 +357,32 @@ Connection Reuse and TLS
 * The outbound ``server_name`` SNI policy is validated before use, and the bytes
   it names are owned across a configuration reload rather than referenced into a
   freed configuration.
+
+* :ts:cv:`proxy.config.http.server_max_connections` now closes idle origin
+  connections in the per thread pools, which is the default pool type
+  (:ts:cv:`proxy.config.http.server_session_sharing.pool` set to ``thread``).
+  In earlier versions the limit closed idle connections only in the global
+  pool, so with the per thread pools each request that needed a new origin
+  connection failed while the limit was reached. Now |TS| closes the idle
+  connections over the limit, the longest idle first, and the request can open
+  its connection. An installation that sets this limit can see fewer failed
+  requests and more new origin connections when the limit is reached.
+
+* Certificate name verification no longer falls back to the Common Name once the
+  certificate presents a ``dNSName`` or ``iPAddress`` subject alternative name,
+  per :rfc:`9525` (CVE-2026-150537). Origin certificates that only matched via
+  their Common Name are now rejected under ``verify_server_properties`` of
+  ``NAME`` or ``ALL``, with a ``not in certificate`` warning in :file:`diags.log`.
+  See :file:`sni.yaml`.
+
+* When a ``TS_SSL_CERT_HOOK`` plugin pauses the handshake, the server name's
+  ``verify_client_ca_certs`` and session ticket settings from :file:`sni.yaml` are
+  applied before the handshake resumes (CVE-2026-150551). For a name served by an
+  :file:`ssl_multicert.yaml` entry other than the default, such a handshake
+  previously verified the client certificate against
+  :ts:cv:`proxy.config.ssl.CA.cert.filename` instead. A client certificate trusted
+  only by that global bundle is now refused, and one issued by the name's own CA
+  is now accepted.
 
 Origin Selection
 ~~~~~~~~~~~~~~~~
@@ -325,6 +428,138 @@ Plugins
   behavior. ``regex_map`` in :file:`remap.config` and ``fqdn`` in
   :file:`sni.yaml` already require a whole-subject match and are unaffected by
   the setting (CVE-2026-22068).
+
+* ``uri_signing`` requires ``alg`` on every configured key, and a configuration
+  carrying a key without one fails to load. The plugin documentation already
+  listed ``alg`` as required. A token is verified only against a key whose ``alg``
+  matches the token's own, and a token whose ``alg`` is ``none`` is rejected. No
+  claim in the token is acted on until its signature has been verified, and its
+  ``iss`` must then name the issuer of the key that verified it (CVE-2026-150535).
+
+* ``esi`` no longer expands request headers through ``$(HTTP_HEADER{...})`` unless
+  they are listed in the handler configuration with ``allowlistHeader``
+  (CVE-2026-150546). An ESI document that inserted request header values will
+  expand them to nothing until those headers are allowlisted. There is no
+  wildcard, and ``Cookie`` cannot be allowlisted this way. See
+  :doc:`../admin-guide/plugins/esi.en`.
+
+* ``authproxy`` authorizes internal requests made by other plugins, such as ESI
+  includes or ``background_fetch``, like any other request; only its own
+  authorization requests are exempt (CVE-2026-150525). It also removes every
+  client request header matching ``--forward-header-prefix``, duplicates included,
+  before adding the headers from the authorization response (CVE-2026-150526). See
+  :ref:`admin-plugins-authproxy`.
+
+* ``regex_remap`` refuses, with ``403``, a substituted URL whose authority
+  contains more ``@`` characters than the rule itself writes there, and a rule
+  that places a substitution before an ``@`` in the authority fails to load
+  (CVE-2026-150578). Refusals are counted by the new
+  ``plugin.regex_remap.userinfo_refused`` metric. Write a ``/`` between the
+  authority and a substitution, as in ``http://backend:8080/$1``. See
+  :ref:`admin-plugins-regex-remap`.
+
+* ``cachekey`` percent-encodes the host in the default prefix and in the
+  ``--canonical-prefix`` input to ``--capture-prefix``, and, with
+  ``--canonical-prefix``, the strings captured by ``--capture-prefix-uri``
+  (CVE-2026-150527). Cache keys change for hosts containing an escaped character,
+  such as an IPv6 literal (``[`` and ``]``), ``%`` or ``~``, and for
+  ``--capture-prefix-uri`` captures containing one, so those objects are fetched
+  again after the upgrade. Ordinary DNS names and IPv4 addresses keep their keys.
+  A ``cachekey`` replacement string ending in a bare ``$`` now fails to compile.
+
+* ``rate_limit`` checks the IP reputation sizing: ``buckets`` must be ``1`` to
+  ``31`` and a non-zero ``size`` must be at least ``buckets - 1`` and at most
+  ``30``. Any other combination fails the configuration load. A ``size`` of ``0``
+  still disables IP reputation (CVE-2026-150550). See
+  :ref:`admin-plugins-rate-limit`.
+
+* ``webp_transform`` does not cache a response it passes through in the original
+  format. It is still served to the requesting client, with the correct
+  ``Content-Type``.
+
+* ``stale_response`` removes client-supplied ``X-CCExtensions-Intercept`` headers
+  from the requests it issues to refresh a stale object, and accepts the header
+  only in the eight hexadecimal digit form the plugin itself sends
+  (CVE-2026-150549).
+
+* ``lua``'s ``ts.fetch()`` derives a ``Host`` header only from a URL that has
+  ``://``, and ends the host at the first ``/``, ``?`` or ``#`` (CVE-2026-150522).
+  A URL without an authority no longer adds an empty ``Host``.
+
+* ``txn_box`` no longer stops |TS| when a directive throws, for example when a
+  string interpolates a duplicated header field. The error is logged and only the
+  affected transaction fails. A duplicated field interpolated into a string is
+  rendered with its values joined by a comma and a space.
+
+Management API
+~~~~~~~~~~~~~~
+
+* The JSON-RPC management socket bounds how much one request may carry, a request
+  being the whole JSON document sent on the socket and a message being one entry
+  of it when that document is a batch. A batch of more than 64 messages is refused
+  with ``-32600``, and a request whose ``params`` hold more than 1024 elements in
+  total across its messages is refused with ``-32602``. Both refusals name the
+  limit in ``error.data``. An element is one array element or object member of a
+  message's ``params``, counted once per YAML alias reference, and only messages
+  the server accepts for dispatch are counted. A refused request runs none of its
+  messages, so a client that sends more than this must split the work across
+  requests. The |TS| clients that send a fixed number of elements stay well inside
+  the limit: the largest, ``traffic_top``, sends 101 per refresh. The one that
+  scales with the deployment is ``traffic_ctl config reset``, which sends one
+  element per record whose value differs from its default; on an instance with
+  more than 1024 such records it is now refused whole and resets nothing, so reset
+  by path there. On the command line the same count is visible as arguments: every
+  name given to ``traffic_ctl config get``, ``config describe``, ``metric get`` or
+  ``metric describe`` is one element, so 1024 names run and 1025 are refused with
+  ``-32602`` having run nothing.
+
+* One JSON-RPC request is answered with at most 10,000 records in total, counted
+  across every ``params`` element of every message in it. A request that reaches
+  the limit still succeeds: the records collected are returned and an
+  ``errorList`` entry with the new code ``2012`` (``RESPONSE_TRUNCATED``) reports
+  the list as a partial one. The record lookup commands -- ``config get``,
+  ``config match``, ``config describe``, ``metric get``, ``metric match``,
+  ``metric describe`` -- exit non-zero on it. The ``rpc`` pass-through commands do
+  not: ``rpc file`` and ``rpc invoke`` print the response and exit zero, and
+  ``rpc input`` under ``--format json`` prints nothing at all. Clients that read
+  ``errorList`` should treat ``2012`` the way they treat ``2011``.
+
+  On a default instance the limit is not reached: one element matching every
+  record returns on the order of a thousand. It is reachable on an instance whose
+  metric store is large, because the metric store is not bounded the way the
+  config store is and a plugin that registers metrics per host or per remap rule
+  -- ``remap_stats`` is the in-tree one -- can take it past 10,000. On such an
+  instance ``traffic_ctl metric match .`` now returns the first 10,000 metrics and
+  exits 2 where it previously returned all of them and exited 0, and a monitoring
+  client that ignores ``errorList`` sees a silently short set. Which records a
+  truncated answer carries is not specified: the walk stops where it is, so the
+  result is a store-walk subset rather than a stable prefix.
+
+* A ``record_name_regex`` lookup caps backtracking steps per record name, scaled
+  to the length of that name rather than flat (CVE-2026-150538). An expression
+  whose ambiguous groups compose can exceed the budget on short names where it
+  previously resolved; the lookup then reports a partial result through
+  ``errorList`` rather than silently omitting records, and ``traffic_ctl`` exits
+  non-zero. See :ref:`admin_lookup_records`.
+
+* The ``restricted_api`` setting in :file:`jsonrpc.yaml` defaults to ``false``,
+  which creates the socket with ``0777`` permissions and lets any local process
+  make read-only calls. Earlier documentation stated a default of ``true``, but the
+  code default has not changed. Set ``restricted_api: true`` to restrict the
+  socket to root and its owner.
+
+Plugin API
+~~~~~~~~~~
+
+* ``TSMimeHdrFieldNext()`` called on a field that has been destroyed returns the
+  field that followed it, so a loop can destroy the current field and continue. It
+  previously skipped that field (CVE-2026-150581).
+
+* In the ``wasm`` plugin the ``upstream.*`` TLS properties describe the connection
+  to the parent or origin. They previously described the client connection.
+  Likewise, in Cripts ``cripts::Server::Connection`` refers to the transaction's
+  server connection, and has no connection on a cache hit or before |TS| has
+  connected, for example in ``do_remap()``.
 
 Configuration Changes
 ---------------------
@@ -396,8 +631,52 @@ check at or after its deadline. So a value raised to relieve load now only
 delays timeouts by up to that interval. If you tuned it for that reason,
 returning it to the default of 1 costs nothing and restores accuracy.
 
+The following :file:`sni.yaml` changes have been made:
+
+- A ``tunnel_route``, ``forward_route`` or ``partial_blind_route`` port must be a number from 1 to 65535 with no
+  leading zero, a port template that is the whole port, or a match group that names a ``*`` in a wildcard ``fqdn``.
+  Before, an empty port, ``0``, a multiple of 65536 or a misspelled template such as ``{inbound_port}`` fell back to
+  the inbound port, any other port above 65535 wrapped around, a leading zero was read as octal, and text after the
+  digits was dropped. A destination with no host, such as ``:443``, logged a warning on each connection and tunnelled
+  to the server name. An empty destination loaded with no route, and a key with no value, such as
+  ``forward_route:``, routed to a host named ``null``. Any of those now stops |TS| at startup, or fails a reload of
+  :file:`sni.yaml` and keeps the previous configuration.
+- A match group anywhere in a destination, in the host as well as the port, must be ``$`` and one digit that names a
+  ``*`` in a wildcard ``fqdn``, followed by ``.``, ``:`` or the end of the destination, and any other ``$`` is
+  refused, so ``$1-backend.example.com:443`` no longer loads. Before, a match group under an ``fqdn`` with no ``*``,
+  such as ``$1.backend.example.com:443`` for ``route.example.com``, logged a warning on each connection and tunnelled
+  to the server name, and one naming a ``*`` the ``fqdn`` does not have, such as ``$0`` or ``$2`` in the host for
+  ``*.example.com``, was not filled in as configured. A ``$`` that starts no match group, such as ``${1}`` or
+  ``back$end``, was kept as written under a wildcard ``fqdn``, and under an exact one the connection tunnelled to the
+  server name. These now stop |TS| at startup, or fail a reload of :file:`sni.yaml`.
+- A destination filled in from a match group must keep the shape it was configured with, name a host, and have a port
+  from 1 to 65535 with no leading zero once the server name fills it in, or |TS| fails the TLS handshake. Before, |TS|
+  tunnelled to the port's leading digits, wrapped a port above 65535 around, read a leading zero as octal, or fell
+  back to the inbound port.
+- With pre-warming on, a ``tunnel_prewarm`` destination with a match group was pre-warmed at the wrong destination:
+  ``127.0.0.1:4$1`` at port 4, and ``$1.example.com`` as that literal host. A port template, or a bracketed IPv6
+  destination such as ``[::1]:443``, stopped |TS| at startup with an uncaught exception. A destination whose host or
+  port is filled in for each connection is now not pre-warmed, and a fixed bracketed IPv6 destination is.
+
+A relative ``#include`` path in :file:`strategies.yaml` is now resolved against
+the configuration directory, the same way :file:`remap.config` resolves its
+``.include`` directive. Earlier releases resolved it against the
+:program:`traffic_server` working directory, which is the install prefix. A
+relative include that is missing from the configuration directory is temporarily
+retried relative to the install prefix and logs a deprecation warning with the
+replacement spelling. This fallback will be removed in ATS 12.0.0. For example,
+update ``#include etc/trafficserver/strategy_hosts.yaml`` to
+``#include strategy_hosts.yaml``, and give a file outside the configuration
+directory an absolute path. Absolute include paths are unaffected.
+
 Plugins
 -------
+
+The :ref:`admin-plugins-access_control` plugin now supports path-prefix scope
+enforcement using the ``scope`` claim in access tokens. Scope enforcement is
+disabled by default for backward compatibility with deployments issuing tokens
+with non-path scopes. To enable scope enforcement, pass ``--enforce-scope=true``
+as a plugin parameter.
 
 The :ref:`admin-plugins-stats-over-http` plugin prints gauge values as signed
 integers in its JSON, CSV and Prometheus output. Earlier versions printed a

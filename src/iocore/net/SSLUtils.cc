@@ -50,6 +50,7 @@
 #include "tscore/SimpleTokenizer.h"
 #include "tscore/Layout.h"
 #include "tscore/LogMessage.h"
+#include "tscore/ScopedOpenSSL.h"
 #include "tscore/ink_assert.h"
 #include "tscore/ink_cap.h"
 #include "tscore/ink_mutex.h"
@@ -347,8 +348,10 @@ SSL_locking_callback(int mode, int type, const char *file, int line)
 }
 #endif
 
+// Adds every certificate in the BIO to the chain of the context's current certificate, and a reference to each to the given
+// chain, which collects the certificates loaded with that certificate.
 static bool
-SSL_CTX_add_extra_chain_cert_bio(SSL_CTX *ctx, BIO *bio)
+SSL_CTX_add_extra_chain_cert_bio(SSL_CTX *ctx, BIO *bio, STACK_OF(X509) * chain)
 {
   X509 *cert;
 
@@ -369,16 +372,24 @@ SSL_CTX_add_extra_chain_cert_bio(SSL_CTX *ctx, BIO *bio)
       X509_free(cert);
       return false;
     }
+    // The context holds the reference read above now; the chain gets its own.
+    if (X509_up_ref(cert) != 1) {
+      return false;
+    }
+    if (sk_X509_push(chain, cert) == 0) {
+      X509_free(cert);
+      return false;
+    }
   }
 
   return true;
 }
 
 static bool
-SSL_CTX_add_extra_chain_cert_file(SSL_CTX *ctx, const char *chainfile)
+SSL_CTX_add_extra_chain_cert_file(SSL_CTX *ctx, const char *chainfile, STACK_OF(X509) * chain)
 {
   scoped_BIO bio(BIO_new_file(chainfile, "r"));
-  return SSL_CTX_add_extra_chain_cert_bio(ctx, bio.get());
+  return SSL_CTX_add_extra_chain_cert_bio(ctx, bio.get(), chain);
 }
 
 // Callback function for verifying client certificate
@@ -776,7 +787,7 @@ ssl_client_hello_callback(const SSL_CLIENT_HELLO *client_hello)
         }
       } while (es->resuming_client_hello_hooks());
     }
-    if (SSLNetVConnection *netvc = SSLNetVCAccess(s); netvc && netvc->getSSLHandShakeRejected()) {
+    if (es->is_handshake_rejected()) {
       return CLIENT_HELLO_ERROR;
     }
   } else {
@@ -816,6 +827,73 @@ ssl_msg_callback(int write_p, int /* version ATS_UNUSED */, int content_type, co
 #endif
 
 /**
+ * Selects the connection's certificate for the key type the client can use.
+ *
+ * @param[in,out] tcss The connection's certificate selection.
+ * @param[in,out] ssl The connection, which gets the selected context.
+ * @param[in] arg The ClientHello where the library passes one to ssl_cert_callback; nullptr otherwise.
+ * @return 1 to continue the handshake, 0 to fail it, as selectCertificate returns.
+ */
+static int
+select_certificate(TLSCertSwitchSupport *tcss, SSL *ssl, [[maybe_unused]] void *arg)
+{
+#ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
+  if (arg != nullptr) {
+    const SSL_CLIENT_HELLO *client_hello = static_cast<const SSL_CLIENT_HELLO *>(arg);
+
+    // A client that can't use RSA, such as one that supports only P-384, can only be served an EC certificate.
+    if (BoringSSLUtils::isClientEcdsaCapable(client_hello) || !BoringSSLUtils::isClientRsaCapable(client_hello)) {
+      return tcss->selectCertificate(ssl, SSLCertContextType::EC);
+    }
+
+    int const          retval   = tcss->selectCertificate(ssl, SSLCertContextType::RSA);
+    SSLNetVConnection *sslnetvc = dynamic_cast<SSLNetVConnection *>(tcss);
+
+    // A connection that the lookup turned into a blind tunnel serves no certificate, so there is nothing to select again.
+    // Where renegotiation isn't allowed, as by default, a second selection would also take the tunnel's finished handshake
+    // for a renegotiation and fail the connection.
+    if (retval != 1 || (sslnetvc != nullptr && sslnetvc->attributes == HttpProxyPort::TRANSPORT_BLIND_TUNNEL)) {
+      return retval;
+    }
+
+    EVP_PKEY const *key = SSL_get_privatekey(ssl);
+
+    // Asked with the chosen key, isClientRsaCapable tells whether the server may be able to complete the handshake on it.
+    // Where it can't, the client is served as one that can't use RSA.
+    if (key != nullptr && EVP_PKEY_id(key) == EVP_PKEY_RSA && BoringSSLUtils::isRsaKeyTooSmallForSomeScheme(key) &&
+        !BoringSSLUtils::isClientRsaCapable(client_hello, key)) {
+      return tcss->selectCertificate(ssl, SSLCertContextType::EC);
+    }
+    return retval;
+  }
+#endif
+  return tcss->selectCertificate(ssl, SSLCertContextType::GENERIC);
+}
+
+bool
+applySNISettingsAfterCertHooks(SSL *ssl, SSLNetVConnection *sslnetvc)
+{
+#if TS_HAS_TLS_SESSION_TICKET
+  // After replacing the SSL_CTX, make sure the overridden ca_cert_file is still set
+  if (sslnetvc) {
+    setClientCertCACerts(ssl, sslnetvc->get_ca_cert_file(), sslnetvc->get_ca_cert_dir());
+  }
+
+  if (!ssl_apply_sni_session_ticket_properties(ssl)) {
+    return false;
+  }
+#endif
+
+#if HAVE_SSL_CTX_SET_SELECT_CERTIFICATE_CB
+  // BoringSSL keeps the session id context with the certificate, so the SSL_CTX switch discards it
+  // too. This still runs ahead of BoringSSL's session lookup.
+  return bind_session_id_context_to_verify_scope(ssl);
+#else
+  return true;
+#endif
+}
+
+/**
  * Called before either the server or the client certificate is used
  * Return 1 on success, 0 on error, or -1 to pause, -2 to retry
  */
@@ -852,15 +930,6 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
     return 0;
   }
 
-  SSLCertContextType ctxType = SSLCertContextType::GENERIC;
-#ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
-  if (arg != nullptr) {
-    const SSL_CLIENT_HELLO *client_hello         = (const SSL_CLIENT_HELLO *)arg;
-    const bool              client_ecdsa_capable = BoringSSLUtils::isClientEcdsaCapable(client_hello);
-    ctxType                                      = client_ecdsa_capable ? SSLCertContextType::EC : SSLCertContextType::RSA;
-  }
-#endif
-
   if (tcss) {
     if (tes) {
       bool const hooks_finished = tes->finished_cert_hooks();
@@ -868,7 +937,7 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
       // On retry, keep a context selected by a completed cert hook. A new handshake
       // must retain the existing certificate lookup behavior.
       if ((!hooks_finished || is_renegotiation) && !tes->calledHooks(TS_EVENT_SSL_CERT)) {
-        retval = tcss->selectCertificate(ssl, ctxType);
+        retval = select_certificate(tcss, ssl, arg);
         if (retval != 1) {
           return retval;
         }
@@ -882,12 +951,12 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
         // stop the accept processing
         if (!reenabled) {
           retval = -1; // Pause
-        } else if (sslnetvc && sslnetvc->getSSLHandShakeRejected()) {
+        } else if (tes->is_handshake_rejected()) {
           retval = 0; // A plugin rejected the handshake
         }
       }
     } else {
-      if (tcss->selectCertificate(ssl, ctxType) == 1) {
+      if (select_certificate(tcss, ssl, arg) == 1) {
         retval = 1;
       } else {
         retval = 0;
@@ -895,18 +964,9 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
     }
   }
 
-#if TS_HAS_TLS_SESSION_TICKET
-  if (retval == 1) {
-    // After replacing the SSL_CTX, make sure the overridden ca_cert_file is still set
-    if (sslnetvc) {
-      setClientCertCACerts(ssl, sslnetvc->get_ca_cert_file(), sslnetvc->get_ca_cert_dir());
-    }
-
-    if (!ssl_apply_sni_session_ticket_properties(ssl)) {
-      retval = 0;
-    }
+  if (retval == 1 && !applySNISettingsAfterCertHooks(ssl, sslnetvc)) {
+    retval = 0;
   }
-#endif
 
 #if HAVE_SSL_CREDENTIAL_NEW_RAW_PUBLIC_KEY
   if (retval == 1) {
@@ -1745,12 +1805,6 @@ SSLMultiCertConfigLoader::_set_handshake_callbacks(SSL_CTX *ctx)
       ink_assert(!"unhandled cert result");
     }
 
-    // After ssl_cert_callback(), so this survives the SSL_CTX switch certificate selection performs,
-    // and still ahead of BoringSSL's session lookup.
-    if (res == ssl_select_cert_success && !bind_session_id_context_to_verify_scope(client_hello->ssl)) {
-      res = ssl_select_cert_error;
-    }
-
     return res;
   });
 #endif
@@ -2014,6 +2068,34 @@ setClientCertCACerts(SSL *ssl, const char *file, const char *dir)
   }
 }
 
+#ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
+/** The entries of one certificate of a line, for a context that holds only that certificate.
+    @param data The entries of every certificate of the line.
+    @param index The position of the certificate in the line.
+    @return The certificate with its key, chain, OCSP response and key type, each where the line has one.
+*/
+static SSLMultiCertConfigLoader::CertLoadData
+certificate_load_data(SSLMultiCertConfigLoader::CertLoadData const &data, size_t index)
+{
+  SSLMultiCertConfigLoader::CertLoadData single;
+
+  single.cert_names_list.push_back(data.cert_names_list[index]);
+  if (index < data.key_list.size()) {
+    single.key_list.push_back(data.key_list[index]);
+  }
+  if (index < data.ca_list.size()) {
+    single.ca_list.push_back(data.ca_list[index]);
+  }
+  if (index < data.ocsp_list.size()) {
+    single.ocsp_list.push_back(data.ocsp_list[index]);
+  }
+  if (index < data.cert_type_list.size()) {
+    single.cert_type_list.push_back(data.cert_type_list[index]);
+  }
+  return single;
+}
+#endif
+
 /**
    Initialize SSL_CTX for server
    This is public function because of used by SSLCreateServerContext.
@@ -2021,49 +2103,39 @@ setClientCertCACerts(SSL *ssl, const char *file, const char *dir)
 std::vector<SSLLoadingContext>
 SSLMultiCertConfigLoader::init_server_ssl_ctx(CertLoadData const &data, const SSLMultiCertConfigParams *sslMultCertSettings)
 {
-  std::vector<std::vector<std::string>> cert_names;
-  std::vector<std::vector<std::string>> key_names;
-  std::vector<std::string>              key_names_list;
+  // The certificates of each context to create, with their keys, chains and OCSP responses.
+  std::vector<CertLoadData> contexts_data;
 
   bool generate_default_ctx = data.cert_names_list.empty();
   if (!generate_default_ctx) {
 #ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
-    for (auto const &name : data.cert_names_list) {
-      cert_names.emplace_back(std::vector({name}));
-    }
-    for (auto const &name : data.key_list) {
-      key_names.emplace_back(std::vector({name}));
+    for (size_t i = 0; i < data.cert_names_list.size(); i++) {
+      contexts_data.push_back(certificate_load_data(data, i));
     }
 #else
-    if (!data.cert_names_list.empty()) {
-      cert_names.emplace_back(data.cert_names_list);
-      key_names.emplace_back(data.key_list);
-    }
+    contexts_data.push_back(data);
 #endif
   } else {
     // In the case of no cert_names, we still want to create a
     // ctx with all the bells and whistles (as much as possible)
-    cert_names.emplace_back(std::vector({std::string("default")}));
-    key_names.emplace_back(std::vector({std::string("default")}));
+    CertLoadData default_data;
+
+    default_data.cert_names_list.emplace_back("default");
+    default_data.key_list.emplace_back("default");
+    contexts_data.push_back(std::move(default_data));
   }
 
   SSLCertContextType             ctx_type = SSLCertContextType::GENERIC;
   std::vector<SSLLoadingContext> ret;
-  unsigned int                   i   = 0;
   SSL_CTX                       *ctx = nullptr;
-  for (auto const &cert_names_list : cert_names) {
-    if (i < key_names.size()) {
-      key_names_list = key_names[i];
-    } else {
-      key_names_list.clear();
-    }
-
+  for (auto const &ctx_data : contexts_data) {
     ctx = this->default_server_ssl_ctx();
 
-    ctx_type = (!generate_default_ctx && i < data.cert_type_list.size()) ? data.cert_type_list[i] : SSLCertContextType::GENERIC;
+    ctx_type =
+      (!generate_default_ctx && !ctx_data.cert_type_list.empty()) ? ctx_data.cert_type_list[0] : SSLCertContextType::GENERIC;
 
-    Dbg(dbg_ctl_ssl_load, "Creating new context %p cert_count=%ld initial: %s", ctx, cert_names_list.size(),
-        cert_names_list[0].c_str());
+    Dbg(dbg_ctl_ssl_load, "Creating new context %p cert_count=%ld initial: %s", ctx, ctx_data.cert_names_list.size(),
+        ctx_data.cert_names_list[0].c_str());
 
     SSL_CTX_set_min_proto_version(ctx, TLS1_VERSION);
     SSL_CTX_set_options(ctx, _params->ssl_ctx_options);
@@ -2101,7 +2173,8 @@ SSLMultiCertConfigLoader::init_server_ssl_ctx(CertLoadData const &data, const SS
       }
 
       if (sslMultCertSettings->cert && !generate_default_ctx) {
-        if (!SSLMultiCertConfigLoader::load_certs(ctx, cert_names_list, key_names_list, data, _params, sslMultCertSettings)) {
+        if (!SSLMultiCertConfigLoader::load_certs(ctx, ctx_data.cert_names_list, ctx_data.key_list, ctx_data, _params,
+                                                  sslMultCertSettings)) {
           goto fail;
         }
       }
@@ -2189,7 +2262,6 @@ SSLMultiCertConfigLoader::init_server_ssl_ctx(CertLoadData const &data, const SS
     }
 
     ret.emplace_back(SSLLoadingContext(ctx, ctx_type));
-    i++;
   }
   return ret;
 
@@ -2431,6 +2503,21 @@ SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigPa
           ctx = nullptr;
         }
       }
+      // Stapling was set up for the line's certificates; the replaced one must not keep its response, and the new one
+      // gets its own.
+      if (ctx && SSLConfigParams::ssl_ocsp_enabled) {
+        // The certificate just loaded is the context's current one; its chain is the one the context holds for it.
+        X509 *cert            = SSL_CTX_get0_certificate(ctx.get());
+        STACK_OF(X509) *chain = nullptr;
+
+        if (SSL_CTX_get0_chain_certs(ctx.get(), &chain) != 1) {
+          chain = nullptr;
+        }
+        ssl_stapling_remove_replaced_certs(ctx.get());
+        if (!ssl_stapling_init_cert(ctx.get(), cert, chain, cert_path, nullptr)) {
+          Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", cert_path);
+        }
+      }
     }
   }
   return ctx.release();
@@ -2479,6 +2566,7 @@ SSLMultiCertConfigLoader::_prep_ssl_ctx(const shared_SSLMultiCertConfigParams  &
 bool
 SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSLMultiCertConfigParams &sslMultCertSettings)
 {
+  ink_assert(sslMultCertSettings);
   bool                                           retval = true;
   std::set<std::string>                          common_names;
   std::unordered_map<int, std::set<std::string>> unique_names;
@@ -2499,13 +2587,12 @@ SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSL
   // without the lock, allowing parallel cert loading across threads.
   std::lock_guard<std::mutex> lock(_loader_mutex);
 
-  if (sslMultCertSettings && sslMultCertSettings->rpk_enabled) {
+  if (sslMultCertSettings->rpk_enabled) {
     lookup->has_raw_public_keys = true;
   }
 
   for (const auto &loadingctx : ctxs) {
-    if (!sslMultCertSettings ||
-        !this->_store_single_ssl_ctx(lookup, sslMultCertSettings, shared_SSL_CTX{loadingctx.ctx, SSL_CTX_free}, loadingctx.ctx_type,
+    if (!this->_store_single_ssl_ctx(lookup, sslMultCertSettings, shared_SSL_CTX{loadingctx.ctx, SSL_CTX_free}, loadingctx.ctx_type,
                                      common_names)) {
       if (!common_names.empty()) {
         std::string names;
@@ -2519,9 +2606,7 @@ SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSL
         Warning("(%s) Failed to insert SSL_CTX", this->_debug_tag());
       }
     } else {
-      if (!common_names.empty()) {
-        lookup->register_cert_secrets(data.cert_names_list, common_names);
-      }
+      lookup->register_cert_secrets(data.cert_names_list, sslMultCertSettings);
     }
   }
 
@@ -2542,7 +2627,7 @@ SSLMultiCertConfigLoader::_store_ssl_ctx(SSLCertLookup *lookup, const shared_SSL
                                        loadingctx.ctx_type, iter->second)) {
         retval = false;
       } else {
-        lookup->register_cert_secrets(data.cert_names_list, iter->second);
+        lookup->register_cert_secrets(data.cert_names_list, sslMultCertSettings);
       }
     }
   }
@@ -3222,8 +3307,15 @@ SSLMultiCertConfigLoader::load_certs(SSL_CTX *ctx, const std::vector<std::string
       return false;
     }
 
+    // The certificates loaded with this one, which its OCSP issuer lookup searches.
+    scoped_X509_STACK chain(sk_X509_new_null());
+    if (!chain) {
+      SSLError("failed to allocate the certificate chain for %s", cert_names_list[i].c_str());
+      return false;
+    }
+
     // Load up any additional chain certificates
-    if (!SSL_CTX_add_extra_chain_cert_bio(ctx, bio.get())) {
+    if (!SSL_CTX_add_extra_chain_cert_bio(ctx, bio.get(), chain.get())) {
       Dbg(dbg_ctl_ssl_load, "couldn't add chain to %p", ctx);
       SSLError("failed to load intermediate certificate chain from %s", cert_names_list[i].c_str());
       return false;
@@ -3246,7 +3338,7 @@ SSLMultiCertConfigLoader::load_certs(SSL_CTX *ctx, const std::vector<std::string
     // though it only makes sense in one chain
     if (params->serverCertChainFilename) {
       std::string completeServerCertChainPath(Layout::relative_to(params->serverCertPathOnly, params->serverCertChainFilename));
-      if (!SSL_CTX_add_extra_chain_cert_file(ctx, completeServerCertChainPath.c_str())) {
+      if (!SSL_CTX_add_extra_chain_cert_file(ctx, completeServerCertChainPath.c_str(), chain.get())) {
         SSLError("failed to load global certificate chain from %s", completeServerCertChainPath.c_str());
         return false;
       }
@@ -3260,7 +3352,7 @@ SSLMultiCertConfigLoader::load_certs(SSL_CTX *ctx, const std::vector<std::string
       const char *ca_name = data.ca_list[i].c_str();
       if (ca_name != nullptr) {
         std::string completeServerCertChainPath(Layout::relative_to(params->serverCertPathOnly, ca_name));
-        if (!SSL_CTX_add_extra_chain_cert_file(ctx, completeServerCertChainPath.c_str())) {
+        if (!SSL_CTX_add_extra_chain_cert_file(ctx, completeServerCertChainPath.c_str(), chain.get())) {
           SSLError("failed to load certificate chain from %s", completeServerCertChainPath.c_str());
           return false;
         }
@@ -3273,11 +3365,11 @@ SSLMultiCertConfigLoader::load_certs(SSL_CTX *ctx, const std::vector<std::string
       if (sslMultCertSettings->ocsp_response) {
         const char *ocsp_response_name = data.ocsp_list[i].c_str();
         std::string completeOCSPResponsePath(Layout::relative_to(params->ssl_ocsp_response_path_only, ocsp_response_name));
-        if (!ssl_stapling_init_cert(ctx, cert.get(), cert_names_list[i].c_str(), completeOCSPResponsePath.c_str())) {
+        if (!ssl_stapling_init_cert(ctx, cert.get(), chain.get(), cert_names_list[i].c_str(), completeOCSPResponsePath.c_str())) {
           Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", cert_names_list[i].c_str());
         }
       } else {
-        if (!ssl_stapling_init_cert(ctx, cert.get(), cert_names_list[i].c_str(), nullptr)) {
+        if (!ssl_stapling_init_cert(ctx, cert.get(), chain.get(), cert_names_list[i].c_str(), nullptr)) {
           Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", cert_names_list[i].c_str());
         }
       }

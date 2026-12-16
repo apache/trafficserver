@@ -51,6 +51,7 @@ def generate_flat(path):
         net("8.8.8.0/24"),
         {
             "country_code": "US",
+            "continent": "NA",
             "autonomous_system_number": MmdbU32(15169),
             "autonomous_system_organization": "GOOGLE",
         },
@@ -59,6 +60,7 @@ def generate_flat(path):
         net("1.2.3.0/24"),
         {
             "country_code": "KR",
+            "continent": "AS",
             "autonomous_system_number": MmdbU32(9286),
             "autonomous_system_organization": "KINX",
         },
@@ -73,6 +75,7 @@ def generate_nested(path):
         net("8.8.8.0/24"),
         {
             "country": {"iso_code": "US", "names": {"en": "United States"}},
+            "continent": {"code": "NA", "names": {"en": "North America"}},
             "autonomous_system_number": MmdbU32(15169),
             "autonomous_system_organization": "GOOGLE",
         },
@@ -81,6 +84,7 @@ def generate_nested(path):
         net("1.2.3.0/24"),
         {
             "country": {"iso_code": "KR", "names": {"en": "South Korea"}},
+            "continent": {"code": "AS", "names": {"en": "Asia"}},
             "autonomous_system_number": MmdbU32(9286),
             "autonomous_system_organization": "KINX",
         },

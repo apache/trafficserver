@@ -279,7 +279,8 @@ ThreadAffinityInitializer::set_affinity(int, Event *)
 #else
     Dbg(dbg_ctl_iocore_thread, "EThread: %d %s: %d", _name, obj->logical_index);
 #endif // HWLOC_API_VERSION
-    hwloc_set_thread_cpubind(ink_get_topology(), t->tid, obj->cpuset, HWLOC_CPUBIND_STRICT);
+    // This initializer runs on the new thread before its creator has necessarily stored tid.
+    hwloc_set_thread_cpubind(ink_get_topology(), ink_thread_self(), obj->cpuset, HWLOC_CPUBIND_STRICT);
   } else {
     Warning("hwloc returned an unexpected number of objects -- CPU affinity disabled");
   }
@@ -574,22 +575,25 @@ EventProcessor::spawn_thread(Continuation *cont, const char *thr_name, size_t st
 
      This logic covers both situations. For write/write the actual array update is locked. The
      potentially expensive set up is done outside the lock making the time spent locked small. For
-     read/write it suffices to do the active count increment after initializing the array
-     element. It's not a problem if, for one cycle, a new thread is skipped.
+     read/write it suffices to publish the active count with release ordering after initializing
+     the array element, which readers load with acquire ordering. It's not a problem if, for one
+     cycle, a new thread is skipped.
   */
 
   // Do as much as possible outside the lock. Until the array element and count is changed
   // this is thread safe.
   Event *e = eventAllocator.alloc();
   e->init(cont, 0, 0);
-  e->ethread  = new EThread(DEDICATED, e);
-  e->mutex    = e->ethread->mutex;
-  cont->mutex = e->ethread->mutex;
+  e->callback_event = EVENT_IMMEDIATE;
+  e->ethread        = new EThread(DEDICATED, e);
+  e->mutex          = e->ethread->mutex;
+  cont->mutex       = e->ethread->mutex;
   {
     ink_scoped_mutex_lock lock(dedicated_thread_spawn_mutex);
-    ink_release_assert(n_dthreads < MAX_EVENT_THREADS);
-    all_dthreads[n_dthreads] = e->ethread;
-    ++n_dthreads; // Be very sure this is after the array element update.
+    int const             n = n_dthreads.load(std::memory_order_relaxed);
+    ink_release_assert(n < MAX_EVENT_THREADS);
+    all_dthreads[n] = e->ethread;
+    n_dthreads.store(n + 1, std::memory_order_release);
   }
 
   e->ethread->start(thr_name, nullptr, stacksize);
@@ -682,6 +686,7 @@ EventProcessor::schedule(Event *e, EventType etype)
   ink_assert(etype < MAX_EVENT_TYPES);
 
   if (TSSystemState::is_event_system_shut_down()) {
+    e->free();
     return nullptr;
   }
 

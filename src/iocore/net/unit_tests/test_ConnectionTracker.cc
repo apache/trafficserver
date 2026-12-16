@@ -22,7 +22,6 @@
  */
 
 #include "iocore/net/ConnectionTracker.h"
-#include "iocore/net/Net.h"
 #include "tscore/ink_inet.h"
 #include "tsutil/Metrics.h"
 
@@ -123,7 +122,6 @@ test_config()
   static bool                            initialized = false;
 
   if (!initialized) {
-    ink_net_init(NET_SYSTEM_MODULE_PUBLIC_VERSION);
     ConnectionTracker::config_init(&global, &txn, [](const char *, RecDataT, RecData, void *) -> int { return REC_ERR_OKAY; });
     initialized = true;
   }
@@ -297,6 +295,94 @@ TEST_CASE("ConnectionTracker aggregate metric publication", "[libinknet][Connect
   }
 }
 
+TEST_CASE("ConnectionTracker keeps a group that a transaction did not reserve yet", "[libinknet][ConnectionTracker]")
+{
+  auto &txn          = test_config();
+  txn.server_match   = ConnectionTracker::MATCH_IP;
+  txn.metric_enabled = 0;
+
+  IpEndpoint addr;
+  REQUIRE(ats_ip_pton("10.9.8.6:443", &addr) == 0);
+
+  auto first = ConnectionTracker::obtain_outbound(txn, FQDN, addr);
+  first.reserve();
+  auto connection = first.drop();
+
+  auto second = ConnectionTracker::obtain_outbound(txn, FQDN, addr);
+  connection->release();
+  connection.reset();
+  CHECK(second.reserve() == 1);
+
+  auto third = ConnectionTracker::obtain_outbound(txn, FQDN, addr);
+  CHECK(third.reserve() == 2);
+
+  third.drop()->release();
+  second.drop()->release();
+}
+
+TEST_CASE("ConnectionTracker reserves on the group that replaced an erased group", "[libinknet][ConnectionTracker]")
+{
+  auto &txn          = test_config();
+  txn.server_match   = ConnectionTracker::MATCH_IP;
+  txn.metric_enabled = 0;
+
+  IpEndpoint addr;
+  REQUIRE(ats_ip_pton("10.9.8.7:443", &addr) == 0);
+
+  auto first = ConnectionTracker::obtain_outbound(txn, FQDN, addr);
+  first.reserve();
+  auto connection = first.drop();
+
+  auto second = ConnectionTracker::obtain_outbound(txn, FQDN, addr);
+  connection->release();
+  connection.reset();
+
+  auto third = ConnectionTracker::obtain_outbound(txn, FQDN, addr);
+  CHECK(third.reserve() == 1);
+  CHECK(second.reserve() == 2);
+
+  auto third_group  = third.drop();
+  auto second_group = second.drop();
+  CHECK(second_group.get() == third_group.get());
+
+  third_group->release();
+  second_group->release();
+}
+
+TEST_CASE("ConnectionTracker keeps the replacement group when a late release runs", "[libinknet][ConnectionTracker]")
+{
+  auto &txn          = test_config();
+  txn.server_match   = ConnectionTracker::MATCH_IP;
+  txn.metric_enabled = 0;
+
+  IpEndpoint addr;
+  REQUIRE(ats_ip_pton("10.9.7.1:443", &addr) == 0);
+
+  auto x = ConnectionTracker::obtain_outbound(txn, FQDN, addr);
+  x.reserve();
+  auto g1    = x.drop();
+  g1->_count = 0; // X decremented the count and did not take the table lock yet.
+
+  auto b = ConnectionTracker::obtain_outbound(txn, FQDN, addr);
+  CHECK(b.reserve() == 1);
+  b.drop()->release();
+
+  auto c = ConnectionTracker::obtain_outbound(txn, FQDN, addr);
+  CHECK(c.reserve() == 1);
+  auto g2 = c.drop();
+
+  g1->_count = 1; // The release of X, from the same decrement to zero.
+  g1->release();
+
+  auto d = ConnectionTracker::obtain_outbound(txn, FQDN, addr);
+  CHECK(d.reserve() == 2);
+  auto g3 = d.drop();
+  CHECK(g3.get() == g2.get());
+
+  g3->release();
+  g2->release();
+}
+
 TEST_CASE("Connection tracker client exempt list", "[libinknet][ConnectionTracker]")
 {
   test_config();
@@ -327,4 +413,38 @@ TEST_CASE("Connection tracker client exempt list", "[libinknet][ConnectionTracke
 
   ConnectionTracker::clear_client_exempt_list();
   CHECK_FALSE(ConnectionTracker::is_client_exempt(addr_in));
+}
+
+TEST_CASE("Connection tracker client exempt list remove covering range", "[libinknet][ConnectionTracker]")
+{
+#if defined(TS_TEST_EXTERNAL_LIBSWOC)
+  // The erase fix is in lib/swoc/include/swoc/DiscreteRange.h, which this build does not use.
+  SKIP("built against an external libswoc, which may not have the DiscreteSpace::erase fix");
+#endif
+  test_config();
+
+  IpEndpoint covered;
+  IpEndpoint above;
+  REQUIRE(ats_ip_pton("192.168.1.100", &covered) == 0);
+  REQUIRE(ats_ip_pton("192.168.2.1", &above) == 0);
+
+  ConnectionTracker::clear_client_exempt_list();
+  swoc::IPRange host;
+  REQUIRE(host.load("192.168.1.100"));
+  CHECK(ConnectionTracker::add_client_exempt_range(host));
+  swoc::IPRange other;
+  REQUIRE(other.load("192.168.2.1"));
+  CHECK(ConnectionTracker::add_client_exempt_range(other));
+  REQUIRE(ConnectionTracker::is_client_exempt(covered));
+  REQUIRE(ConnectionTracker::is_client_exempt(above));
+
+  // Removing a network that starts below every entry un-exempts the entry it covers and
+  // leaves the entry above it.
+  swoc::IPRange net;
+  REQUIRE(net.load("192.168.1.0/24"));
+  CHECK(ConnectionTracker::remove_client_exempt_range(net));
+  CHECK_FALSE(ConnectionTracker::is_client_exempt(covered));
+  CHECK(ConnectionTracker::is_client_exempt(above));
+
+  ConnectionTracker::clear_client_exempt_list();
 }

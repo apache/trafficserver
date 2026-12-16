@@ -27,11 +27,8 @@
 #include "swoc/MemSpan.h"
 #include "tscore/Diags.h"
 #include "tscore/Ptr.h"
+#include "tscore/ScopedOpenSSL.h"
 
-#ifdef OPENSSL_IS_AT_LEAST_OPENSSL3
-#include <openssl/decoder.h>
-#include <openssl/evp.h>
-#endif
 #define OPENSSL_THREAD_DEFINES
 #if __has_include(<openssl/opensslconf.h>)
 #include <openssl/opensslconf.h>
@@ -136,6 +133,14 @@ struct ClientTrust : public RefCountObjInHeap {
  */
 bool setClientTrust(SSL *ssl, ClientTrust *trust);
 
+/** Apply the sni.yaml client CA and session ticket settings once the TS_EVENT_SSL_CERT hooks finish.
+
+    Certificate selection and the hooks can switch the SSL_CTX, which discards the client CA store.
+
+    @return false if the handshake must fail.
+ */
+bool applySNISettingsAfterCertHooks(SSL *ssl, SSLNetVConnection *sslnetvc);
+
 /** Digest the client CA scope named by @a file and @a dir, for the session id context.
 
     @return The digest, or no value when neither location is set. A set location that cannot be read
@@ -152,55 +157,6 @@ std::string get_sni_addr(SSL *ssl);
 // Helper functions to retrieve server verify policy and properties from a SSL object
 // Used as part of the lookup key into the origin server session cache
 std::string get_verify_str(SSL *ssl);
-
-namespace ssl
-{
-namespace detail
-{
-  struct X509Deleter {
-    void
-    operator()(X509 *p)
-    {
-      X509_free(p);
-    }
-  };
-
-  struct BIODeleter {
-    void
-    operator()(BIO *p)
-    {
-      BIO_free(p);
-    }
-  };
-
-  struct PKEYDeleter {
-    void
-    operator()(EVP_PKEY *p)
-    {
-      EVP_PKEY_free(p);
-    }
-  };
-
-#ifdef OPENSSL_IS_AT_LEAST_OPENSSL3
-  struct PKEYCTXDeleter {
-    void
-    operator()(EVP_PKEY_CTX *pctx)
-    {
-      EVP_PKEY_CTX_free(pctx);
-    }
-  };
-
-  struct DecoderCTXDeleter {
-    void
-    operator()(OSSL_DECODER_CTX *dctx)
-    {
-      OSSL_DECODER_CTX_free(dctx);
-    }
-  };
-#endif
-
-} // namespace detail
-} // namespace ssl
 
 struct ats_wildcard_matcher {
   ats_wildcard_matcher()
@@ -220,14 +176,6 @@ struct ats_wildcard_matcher {
 private:
   Regex regex;
 };
-
-using scoped_X509 = std::unique_ptr<X509, ssl::detail::X509Deleter>;
-using scoped_BIO  = std::unique_ptr<BIO, ssl::detail::BIODeleter>;
-using scoped_PKEY = std::unique_ptr<EVP_PKEY, ssl::detail::PKEYDeleter>;
-#ifdef OPENSSL_IS_AT_LEAST_OPENSSL3
-using scoped_PKEY_CTX    = std::unique_ptr<EVP_PKEY_CTX, ssl::detail::PKEYCTXDeleter>;
-using scoped_Decoder_CTX = std::unique_ptr<OSSL_DECODER_CTX, ssl::detail::DecoderCTXDeleter>;
-#endif
 
 /** Reads a PEM private key without setting it on a context.
 

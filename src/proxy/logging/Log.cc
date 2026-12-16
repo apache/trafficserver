@@ -460,7 +460,7 @@ Log::init_fields()
     new LogField("cache_key_hash", "ckh", LogField::Type::STRING, &LogAccess::marshal_cache_key_hash, &LogAccess::unmarshal_str));
 
   register_field(new LogField("client_sni_server_name", "cssn", LogField::Type::STRING, &LogAccess::marshal_client_sni_server_name,
-                              &LogAccess::unmarshal_str));
+                              &LogAccess::unmarshal_str_untrusted));
 
   register_field(new LogField("client_ssl_cert_provided", "cscert", LogField::Type::sINT, &LogAccess::marshal_client_provided_cert,
                               &LogAccess::unmarshal_int_to_str));
@@ -703,6 +703,15 @@ Log::init_fields()
   register_field(new LogField("proxy_req_ssl_reused", "pqssr", LogField::Type::sINT, &LogAccess::marshal_proxy_req_ssl_reused,
                               &LogAccess::unmarshal_int_to_str));
 
+  register_field(new LogField("proxy_req_sec_protocol", "pqssv", LogField::Type::STRING,
+                              &LogAccess::marshal_proxy_req_security_protocol, &LogAccess::unmarshal_str));
+
+  register_field(new LogField("proxy_req_cipher_suite", "pqssc", LogField::Type::STRING, &LogAccess::marshal_proxy_req_cipher_suite,
+                              &LogAccess::unmarshal_str));
+
+  register_field(new LogField("proxy_req_group", "pqssg", LogField::Type::STRING, &LogAccess::marshal_proxy_req_security_group,
+                              &LogAccess::unmarshal_str));
+
   register_field(new LogField("proxy_request_all_header_fields", "pqah", LogField::Type::STRING,
                               &LogAccess::marshal_proxy_req_all_header_fields, &LogUtils::unmarshalMimeHdr));
 
@@ -839,16 +848,16 @@ Log::init_fields()
                               &LogAccess::unmarshal_ip_to_str));
 
   register_field(new LogField("proxy_protocol_authority", "ppa", LogField::Type::STRING,
-                              &LogAccess::marshal_proxy_protocol_authority, &LogAccess::unmarshal_str));
+                              &LogAccess::marshal_proxy_protocol_authority, &LogAccess::unmarshal_str_untrusted));
 
   register_field(new LogField("proxy_protocol_tls_cipher", "pptc", LogField::Type::STRING,
-                              &LogAccess::marshal_proxy_protocol_tls_cipher, &LogAccess::unmarshal_str));
+                              &LogAccess::marshal_proxy_protocol_tls_cipher, &LogAccess::unmarshal_str_untrusted));
 
   register_field(new LogField("proxy_protocol_tls_version", "pptv", LogField::Type::STRING,
-                              &LogAccess::marshal_proxy_protocol_tls_version, &LogAccess::unmarshal_str));
+                              &LogAccess::marshal_proxy_protocol_tls_version, &LogAccess::unmarshal_str_untrusted));
 
   register_field(new LogField("proxy_protocol_tls_group", "pptg", LogField::Type::STRING,
-                              &LogAccess::marshal_proxy_protocol_tls_group, &LogAccess::unmarshal_str));
+                              &LogAccess::marshal_proxy_protocol_tls_group, &LogAccess::unmarshal_str_untrusted));
 
   register_field(new LogField("version_build_number", "vbn", LogField::Type::STRING, &LogAccess::marshal_version_build_number,
                               &LogAccess::unmarshal_str));

@@ -25,7 +25,19 @@
 # matching IP range determines the rule used for that connection, so add
 # explicit exceptions before broader deny rules.
 #
-# Allow anything on localhost, limit destructive and debug methods elsewhere.
+# Allow anything on localhost, limit destructive and debug methods elsewhere,
+# and deny CONNECT tunnels from clients that are not on localhost. To run a
+# forward proxy that accepts CONNECT from a client network, add a rule for
+# that network before the 0/0 and ::/0 rules that denies the same methods
+# without CONNECT, for example:
+#
+#   - apply: in
+#     ip_addrs: 192.0.2.0/24
+#     action: deny
+#     methods: [PURGE, PUSH, DELETE, TRACE]
+#
+# SNI tunnel_route and blind tunnel ports are not affected by the inbound
+# CONNECT rule.
 ip_allow:
   - apply: in
     ip_addrs: 127.0.0.1
@@ -43,6 +55,7 @@ ip_allow:
       - PUSH
       - DELETE
       - TRACE
+      - CONNECT
   - apply: in
     ip_addrs: ::/0
     action: deny
@@ -51,6 +64,7 @@ ip_allow:
       - PUSH
       - DELETE
       - TRACE
+      - CONNECT
   # Deny CONNECT tunnels to unspecified, loopback, private, and link-local
   # destination addresses by default. If you intentionally proxy CONNECT to
   # one of these ranges, add a more specific outbound allow rule before this

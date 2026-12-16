@@ -48,9 +48,59 @@ In addition, clients can specify not to use Traffic Server for certain
 sites - in such cases, requests to the listed sites go directly to the
 origin server. The procedures for manual configuration vary among
 browser versions; refer to specific browser documentation for complete
-proxy configuration instructions. You do not need to set any special
-configuration options on Traffic Server if you want to accept requests
-from manually-configured browsers.
+proxy configuration instructions.
+
+By default, Traffic Server answers ``404`` to a request that matches no
+:file:`remap.config` rule. To forward requests for any origin, set
+:ts:cv:`proxy.config.url_remap.remap_required` to ``0``, or add map rules
+for the origins clients may reach. To let browsers reach HTTPS sites, see
+:ref:`forward-proxy-connect`.
+
+.. _forward-proxy-connect:
+
+Allowing HTTPS Through the Proxy
+================================
+
+Browsers reach HTTPS sites through a forward proxy with the ``CONNECT``
+method: the browser asks Traffic Server to open a tunnel to the origin
+and then runs TLS through it. The default :file:`ip_allow.yaml` denies
+inbound ``CONNECT`` from every client address except ``127.0.0.1`` and
+``::1``, so a forward proxy for other clients must allow it.
+
+The recommended way is to allow ``CONNECT`` only from your client
+networks. Add a rule for each network before the ``0/0`` and ``::/0``
+rules. The rule denies the same methods as the default rules, without
+``CONNECT``::
+
+   ip_allow:
+     - apply: in
+       ip_addrs: 192.0.2.0/24
+       action: deny
+       methods: [ PURGE, PUSH, DELETE, TRACE ]
+     - apply: in
+       ip_addrs: 2001:db8::/32
+       action: deny
+       methods: [ PURGE, PUSH, DELETE, TRACE ]
+     # ... the default 127.0.0.1, ::1, 0/0 and ::/0 rules follow
+
+If every client that can reach the proxy should be able to tunnel,
+remove ``CONNECT`` from the ``methods`` lists of the ``0/0`` and
+``::/0`` rules instead. That allows ``CONNECT`` from any address that
+can reach the proxy port, so only do it when the port is not reachable
+from untrusted networks.
+
+Either way, these settings still limit tunnels:
+
+-  :ts:cv:`proxy.config.http.connect_ports` lists the origin ports a
+   tunnel may reach. The default is ``443``.
+-  The default :file:`ip_allow.yaml` also has an ``apply: out`` rule that
+   denies ``CONNECT`` to loopback, private and link-local destination
+   addresses.
+
+A denied ``CONNECT`` gets a ``403`` response. Enable the ``ip_allow``
+debug tag to log which rule denied it. See :ref:`allowing CONNECT from
+client networks <ip-allow-forward-proxy-connect>` for how these rules
+match.
 
 .. _using-a-pack-file:
 

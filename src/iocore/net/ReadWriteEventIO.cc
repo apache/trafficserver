@@ -64,14 +64,14 @@ ReadWriteEventIO::process_event(int flags)
   }
   if (flags & (EVENTIO_READ)) {
     _ne->read.triggered = 1;
-    if (!_nh->read_ready_list.in(_ne)) {
-      _nh->read_ready_list.enqueue(_ne);
+    if (!_nh->run_queue.read_ready_list.in(_ne)) {
+      _nh->run_queue.read_ready_list.enqueue(_ne);
     }
   }
   if (flags & (EVENTIO_WRITE)) {
     _ne->write.triggered = 1;
-    if (!_nh->write_ready_list.in(_ne)) {
-      _nh->write_ready_list.enqueue(_ne);
+    if (!_nh->run_queue.write_ready_list.in(_ne)) {
+      _nh->run_queue.write_ready_list.enqueue(_ne);
     }
   } else if (!(flags & (EVENTIO_READ))) {
     Dbg(dbg_ctl_iocore_net_main, "Unhandled epoll event: 0x%04x", flags);
@@ -79,8 +79,8 @@ ReadWriteEventIO::process_event(int flags)
     // Anything else would be surprising
     ink_assert((flags & ~(EVENTIO_ERROR)) == 0);
     _ne->write.triggered = 1;
-    if (!_nh->write_ready_list.in(_ne)) {
-      _nh->write_ready_list.enqueue(_ne);
+    if (!_nh->run_queue.write_ready_list.in(_ne)) {
+      _nh->run_queue.write_ready_list.enqueue(_ne);
     }
   }
 }

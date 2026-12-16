@@ -15,9 +15,8 @@
 #  limitations under the License.
 
 from pathlib import Path
-import re
 import shutil
-import subprocess
+import sys
 
 import pytest
 
@@ -58,44 +57,19 @@ def configure_ats(ats_factory: ATSFactory) -> ATS:
     return ats
 
 
-def openssl_handshake(session_option: str, *, _ats: ATS, _session_file: Path) -> None:
-    """Run one QUIC handshake that saves or offers the session file.
-
-    :param _ats: Test-local ats configured by the test.
-    :param _session_file: Test-local session file configured by the test.
-    :param session_option: Session option used by this test step.
-    """
-
-    result = _ats.run(
-        TEST_DIRECTORY / "h3_session_ticket.sh",
-        session_option,
-        _session_file,
-        str(_ats.https_port),
-        timeout=10,
-    )
-    assert result.returncode == 0, result.output
-    assert "CONNECTION ESTABLISHED" in result.output
-    assert "Protocol version: QUICv1" in result.output
-
-
 def test_h3_session_ticket(ats_factory: ATSFactory) -> None:
-    """HTTP/3 connections can receive and offer TLS session tickets.
+    """An HTTP/3 connection receives a TLS session ticket, and a later connection resumes the session with it.
+
+    The client is aioquic, a test dependency, so the test doesn't depend on the system's openssl being built with QUIC.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     """
     if not ats_factory.has_feature("TS_USE_QUIC"):
         pytest.skip("ATS was built without QUIC")
-    version_output = subprocess.check_output(("openssl", "version"), text=True)
-    version = re.search(r"\d+(?:\.\d+)+", version_output)
-    if version is None or tuple(int(part) for part in version.group().split(".")) < (3, 5, 0):
-        pytest.skip("OpenSSL 3.5.0 or newer is required")
-    help_result = subprocess.run(("openssl", "s_client", "-help"), capture_output=True, text=True, check=False)
-    if "-quic" not in help_result.stdout + help_result.stderr:
-        pytest.skip("OpenSSL s_client with QUIC support is required")
-    _ats = configure_ats(ats_factory)
-    _session_file = ats_factory.run_directory / "h3-quic-session.pem"
+    ats = configure_ats(ats_factory)
+    ats.start()
 
-    _session_file.unlink(missing_ok=True)
-    _ats.start()
-    openssl_handshake("-sess_out", _ats=_ats, _session_file=_session_file)
-    openssl_handshake("-sess_in", _ats=_ats, _session_file=_session_file)
+    result = ats.run(sys.executable, TEST_DIRECTORY / "py_h3_client" / "h3_session_ticket.py", str(ats.https_port))
+    assert result.returncode == 0, result.output
+    assert "first connection received a session ticket" in result.output
+    assert "second connection resumed the session: True" in result.output

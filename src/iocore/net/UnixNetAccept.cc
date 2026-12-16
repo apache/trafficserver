@@ -33,8 +33,12 @@
 #include "tscore/ink_inet.h"
 #include "tscore/ink_defs.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <fcntl.h>
 #include <poll.h>
+#include <string_view>
 
 using NetAcceptHandler = int (NetAccept::*)(int, void *);
 
@@ -45,6 +49,18 @@ DbgCtl dbg_ctl_iocore_net{"iocore_net"};
 DbgCtl dbg_ctl_iocore_net_accept_start{"iocore_net_accept_start"};
 DbgCtl dbg_ctl_iocore_net_accepts{"iocore_net_accepts"};
 DbgCtl dbg_ctl_iocore_net_accept{"iocore_net_accept"};
+DbgCtl dbg_ctl_net_queue{"net_queue"};
+
+// The accept policy every acceptor shares. Atomic rather than delivered by a TS_EVENT_MGMT_UPDATE
+// event, because accept threads are not always NET threads with a NetHandler to deliver it to.
+std::atomic<int32_t>  additional_accepts_config{0};
+std::atomic<uint32_t> per_client_max_connections_in_config{0};
+
+// The most connections one accept pass may take, at least one.
+int get_additional_accepts();
+// The most connections one client address may hold open, or 0 for no limit.
+int get_per_client_max_connections_in();
+int update_accept_policy(const char *name, RecDataT, RecData data, void *);
 
 /** Check and handle if the number of client connections exceeds the configured max.
  *
@@ -58,7 +74,7 @@ DbgCtl dbg_ctl_iocore_net_accept{"iocore_net_accept"};
 bool
 handle_max_client_connections(IpEndpoint const &addr, bool exempt, std::shared_ptr<ConnectionTracker::Group> &conn_track_group)
 {
-  int const client_max = NetHandler::get_per_client_max_connections_in();
+  int const client_max = get_per_client_max_connections_in();
   if (client_max > 0 && !exempt) {
     auto       inbound_tracker = ConnectionTracker::obtain_inbound(addr);
     auto const tracked_count   = inbound_tracker.reserve();
@@ -196,7 +212,7 @@ net_accept(NetAccept *na, void *ep, bool blockable)
   UnixNetVConnection *vc    = nullptr;
   Connection          con;
 
-  int additional_accepts = NetHandler::get_additional_accepts();
+  int additional_accepts = get_additional_accepts();
 
   watchdog_apply_backlog(na);
 
@@ -265,19 +281,17 @@ net_accept(NetAccept *na, void *ep, bool blockable)
     vc->con.move(con);
     vc->set_remote_addr(con.addr);
     vc->submit_time = ink_get_hrtime();
-    vc->action_     = *na->action_;
+    vc->action_     = na->action_->continuation;
     vc->set_is_transparent(na->opt.f_inbound_transparent);
     vc->set_is_proxy_protocol(na->opt.f_proxy_protocol, na->opt.f_proxy_protocol_client_src);
     vc->set_context(NET_VCONNECTION_IN);
     if (na->opt.f_mptcp) {
       vc->set_mptcp_state(); // Try to get the MPTCP state, and update accordingly
     }
-#ifdef USE_EDGE_TRIGGER
     // Set the vc as triggered and place it in the read ready queue later in case there is already data on the socket.
     if (na->server.http_accept_filter) {
       vc->read.triggered = 1;
     }
-#endif
     SET_CONTINUATION_HANDLER(vc, &UnixNetVConnection::acceptEvent);
 
     EThread    *t;
@@ -601,7 +615,7 @@ NetAccept::do_blocking_accept(EThread *t)
   con.sock_type = SOCK_STREAM;
 
   int count              = 0;
-  int additional_accepts = NetHandler::get_additional_accepts();
+  int additional_accepts = get_additional_accepts();
 
   // stop_accept() cancelled the action; leave the loop so acceptLoopEvent() can delete this acceptor. Checked on every
   // pass because the refusal and error paths below only sleep and return, and would otherwise never notice.
@@ -712,7 +726,7 @@ NetAccept::do_blocking_accept(EThread *t)
     vc->con.move(con);
     vc->set_remote_addr(con.addr);
     vc->submit_time = ink_get_hrtime();
-    vc->action_     = *action_;
+    vc->action_     = action_->continuation;
     vc->set_is_transparent(opt.f_inbound_transparent);
     vc->set_is_proxy_protocol(opt.f_proxy_protocol, opt.f_proxy_protocol_client_src);
     vc->options.sockopt_flags        = opt.sockopt_flags;
@@ -726,12 +740,10 @@ NetAccept::do_blocking_accept(EThread *t)
       vc->set_mptcp_state(); // Try to get the MPTCP state, and update accordingly
     }
     vc->accept_object = this;
-#ifdef USE_EDGE_TRIGGER
     // Set the vc as triggered and place it in the read ready queue later in case there is already data on the socket.
     if (server.http_accept_filter) {
       vc->read.triggered = 1;
     }
-#endif
     SET_CONTINUATION_HANDLER(vc, &UnixNetVConnection::acceptEvent);
 
     EThread    *localt = eventProcessor.assign_thread(ET_NET);
@@ -800,7 +812,7 @@ NetAccept::acceptFastEvent(int event, void *ep)
   int                 count              = 0;
   EThread            *t                  = e->ethread;
   NetHandler         *h                  = get_NetHandler(t);
-  int                 additional_accepts = NetHandler::get_additional_accepts();
+  int                 additional_accepts = get_additional_accepts();
 
   if (e == refuse_retry) {
     refuse_retry = nullptr;
@@ -934,7 +946,7 @@ NetAccept::acceptFastEvent(int event, void *ep)
     vc->con.move(con);
     vc->set_remote_addr(con.addr);
     vc->submit_time = ink_get_hrtime();
-    vc->action_     = *action_;
+    vc->action_     = action_->continuation;
     vc->set_is_transparent(opt.f_inbound_transparent);
     vc->set_is_proxy_protocol(opt.f_proxy_protocol, opt.f_proxy_protocol_client_src);
     vc->options.sockopt_flags        = opt.sockopt_flags;
@@ -948,12 +960,10 @@ NetAccept::acceptFastEvent(int event, void *ep)
       vc->set_mptcp_state(); // Try to get the MPTCP state, and update accordingly
     }
 
-#ifdef USE_EDGE_TRIGGER
     // Set the vc as triggered and place it in the read ready queue later in case there is already data on the socket.
     if (server.http_accept_filter) {
       vc->read.triggered = 1;
     }
-#endif
     SET_CONTINUATION_HANDLER(vc, &UnixNetVConnection::acceptEvent);
 
     // Assign NetHandler->mutex to NetVC
@@ -1066,3 +1076,53 @@ NetAccept::getNetProcessor() const
 {
   return &netProcessor;
 }
+
+void
+initialize_accept_policy()
+{
+  additional_accepts_config.store(RecGetRecordInt("proxy.config.net.additional_accepts").value_or(0), std::memory_order_relaxed);
+  per_client_max_connections_in_config.store(RecGetRecordInt("proxy.config.net.per_client.max_connections_in").value_or(0),
+                                             std::memory_order_relaxed);
+
+  RecRegisterConfigUpdateCb("proxy.config.net.additional_accepts", update_accept_policy, nullptr);
+  RecRegisterConfigUpdateCb("proxy.config.net.per_client.max_connections_in", update_accept_policy, nullptr);
+
+  Dbg(dbg_ctl_net_queue, "proxy.config.net.additional_accepts updated to %d",
+      additional_accepts_config.load(std::memory_order_relaxed));
+  Dbg(dbg_ctl_net_queue, "proxy.config.net.per_client.max_connections_in updated to %d",
+      per_client_max_connections_in_config.load(std::memory_order_relaxed));
+}
+
+namespace
+{
+
+int
+get_additional_accepts()
+{
+  int config_value = additional_accepts_config.load(std::memory_order_relaxed) + 1;
+  return (config_value > 0 ? config_value : INT32_MAX - 1);
+}
+
+int
+get_per_client_max_connections_in()
+{
+  int config_value = per_client_max_connections_in_config.load(std::memory_order_relaxed);
+  return std::max(config_value, 0);
+}
+
+int
+update_accept_policy(const char *name, RecDataT, RecData data, void *)
+{
+  std::string_view const record{name};
+
+  if (record == "proxy.config.net.additional_accepts") {
+    additional_accepts_config.store(data.rec_int, std::memory_order_relaxed);
+    Dbg(dbg_ctl_net_queue, "proxy.config.net.additional_accepts updated to %" PRId64, data.rec_int);
+  } else if (record == "proxy.config.net.per_client.max_connections_in") {
+    per_client_max_connections_in_config.store(data.rec_int, std::memory_order_relaxed);
+    Dbg(dbg_ctl_net_queue, "proxy.config.net.per_client.max_connections_in updated to %" PRId64, data.rec_int);
+  }
+  return REC_ERR_OKAY;
+}
+
+} // end anonymous namespace

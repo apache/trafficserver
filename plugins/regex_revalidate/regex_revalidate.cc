@@ -33,6 +33,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <charconv>
+#include <string_view>
+#include <system_error>
+
 #include "tsutil/Regex.h"
 #include "tsutil/StringCompare.h"
 
@@ -109,6 +113,17 @@ strForResult(TSCacheLookupResult const result)
     return RESULT_UNKNOWN;
     break;
   }
+}
+
+// Parses decimal epoch seconds at the full width of time_t, since rule times pass
+// INT_MAX in 2038. Returns false unless all of text is a decimal integer that fits
+// in time_t, so the caller can skip the line.
+static bool
+parse_time(std::string_view text, time_t &value)
+{
+  auto const end          = text.data() + text.size();
+  auto const [ptr, error] = std::from_chars(text.data(), end, value);
+  return error == std::errc{} && ptr == end;
 }
 
 struct invalidate_t {
@@ -313,9 +328,12 @@ load_state(plugin_state_t *pstate, invalidate_t **ilist)
       inv->regex_text = TSstrndup(regv.data(), regv.length());
       Dbg(dbg_ctl, "regex_text: %s", inv->regex_text);
 
-      // atoi will terminate when whitespace/eol is reached
-      inv->epoch  = atoi(matches[2].data());
-      inv->expiry = atoi(matches[3].data());
+      if (!parse_time(matches[2], inv->epoch) || !parse_time(matches[3], inv->expiry)) {
+        Dbg(dbg_ctl, "state: invalid time '%.*s %.*s' on line %d, skipping '%s'", (int)matches[2].length(), matches[2].data(),
+            (int)matches[3].length(), matches[3].data(), ln, inv->regex_text);
+        free_invalidate_t(inv);
+        continue;
+      }
 
       if (inv->expiry < now) {
         Dbg(dbg_ctl, "state: skipping expired : '%s'", inv->regex_text);
@@ -435,8 +453,12 @@ load_config(plugin_state_t *pstate, invalidate_t **ilist)
         i->regex_text = TSstrndup(regv.data(), regv.length());
         Dbg(dbg_ctl, "regex_tex: %s", i->regex_text);
         i->epoch = now;
-        // atoi will terminate when whitespace/eol is reached
-        i->expiry = atoi(matches[2].data());
+        if (!parse_time(matches[2], i->expiry)) {
+          Dbg(dbg_ctl, "Invalid rule expiry '%.*s', skipping line %d", (int)matches[2].length(), matches[2].data(), ln);
+          free_invalidate_t(i);
+          i = nullptr;
+          continue;
+        }
 
         if (5 == rc) {
           auto const type = matches[4];

@@ -396,18 +396,6 @@ private:
    */
   ssize_t _local_rwnd = 0;
 
-  /** Whether the client-side session window is in a shrinking state before we
-   * send the first WINDOW_UPDATE frame.
-   *
-   * Unlike HTTP/2 streams, the HTTP/2 session window has no way to initialize
-   * it to a value lower than 65,535. If the initial value is lower than
-   * 65,535, the session window will have to shrink while we receive DATA
-   * frames without incrementing the window via WINDOW_UPDATE frames. Once the
-   * window gets to the desired size, we start maintaining the window via
-   * WINDOW_UPDATE frames.
-   */
-  bool _local_rwnd_is_shrinking = false;
-
   std::array<size_t, 5> _recent_rwnd_increment       = {SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
   int                   _recent_rwnd_increment_index = 0;
 
@@ -469,6 +457,8 @@ private:
 
   static constexpr const int DATA_EVENT_BACKOFF_START = 10;
   static constexpr const int DATA_EVENT_BACKOFF_MAX   = 1000;
+  /// The most times a scheduled FINI waits for queued frames, such as a GOAWAY, to be written.
+  static constexpr const int FINI_WRITE_WAIT_MAX = 5;
 
   // NOTE: Id of stream which MUST receive CONTINUATION frame.
   //   - [RFC 7540] 6.2 HEADERS
@@ -483,6 +473,7 @@ private:
   bool               in_destroy          = false;
   int                recursion           = 0;
   int                _data_event_backoff = DATA_EVENT_BACKOFF_START;
+  int                _fini_write_waits   = 0;
   bool               _data_event_retry   = false;
   Http2ShutdownState shutdown_state      = HTTP2_SHUTDOWN_NONE;
   Http2ErrorCode     shutdown_reason     = Http2ErrorCode::HTTP2_ERROR_MAX;

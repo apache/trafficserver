@@ -16,13 +16,12 @@
 #######################
 
 set(PLANTUML_DATE "1.2025.10")
-set(PLANTUML_ARCHIVE ${CMAKE_CURRENT_BINARY_DIR}/plantuml-${PLANTUML_DATE}.tar.bz2)
-set(PLANTUML_JAR ${CMAKE_CURRENT_BINARY_DIR}/plantuml-${PLANTUML_DATE}/plantuml.jar)
+set(PLANTUML_JAR ${CMAKE_CURRENT_BINARY_DIR}/plantuml-asl-${PLANTUML_DATE}.jar)
 
-file(DOWNLOAD https://ci.trafficserver.apache.org/bintray/plantuml-${PLANTUML_DATE}.tar.bz2 ${PLANTUML_ARCHIVE}
-     EXPECTED_HASH SHA1=248b535bb361119d154e3435dfe5382ddeca55d6
+# The Apache-licensed build of PlantUML.
+file(DOWNLOAD https://github.com/plantuml/plantuml/releases/download/v${PLANTUML_DATE}/plantuml-asl-${PLANTUML_DATE}.jar
+     ${PLANTUML_JAR} EXPECTED_HASH SHA1=a4cd10027c661c22b2d89917db1d10709e5f06e1
 )
-file(ARCHIVE_EXTRACT INPUT ${PLANTUML_ARCHIVE} PATTERNS *.jar)
 
 configure_file(ext/local-config.cmake.in.py ext/local-config.py)
 configure_file(ext/traffic-server.cmake.in.py ext/traffic-server.py)

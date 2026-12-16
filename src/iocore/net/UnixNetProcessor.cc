@@ -189,8 +189,11 @@ UnixNetProcessor::connect_re(Continuation *cont, sockaddr const *target, NetVCOp
     return nullptr;
   }
 
-  EThread            *t  = eventProcessor.assign_affinity_by_type(cont, opt.etype);
-  UnixNetVConnection *vc = static_cast<UnixNetVConnection *>(this->allocate_vc(t));
+  EThread *t = eventProcessor.assign_affinity_by_type(cont, opt.etype);
+  // The VC runs on t, but t may not be the calling thread, and a thread's freelist must only be used by that
+  // thread. Allocate from the calling thread instead. If the caller is not an EThread, this_ethread() is null and
+  // allocate_vc() uses the global allocator.
+  UnixNetVConnection *vc = static_cast<UnixNetVConnection *>(this->allocate_vc(this_ethread()));
 
   vc->options = opt;
 
@@ -226,6 +229,10 @@ UnixNetProcessor::connect_re(Continuation *cont, sockaddr const *target, NetVCOp
     if (!ats_is_ip(&socksEntry->server_addr)) {
       socksEntry->lerrno = ESOCK_NO_SOCK_SERVER_CONN;
       socksEntry->free();
+      // SocksEntry::free() only closes its own netVConnection, which is not set
+      // yet, so free the vc here. t may be a different thread than this one,
+      // and free_thread() must run on the calling thread.
+      vc->free_thread(this_ethread());
       return ACTION_RESULT_DONE;
     }
     // At the end of socksEntry->init(), a socks server will be selected and saved to socksEntry->server_addr.
@@ -238,16 +245,19 @@ UnixNetProcessor::connect_re(Continuation *cont, sockaddr const *target, NetVCOp
     vc->action_ = cont;
   }
 
-  MUTEX_TRY_LOCK(lock, cont->mutex, t);
-  if (lock.is_locked()) {
-    MUTEX_TRY_LOCK(lock2, get_NetHandler(t)->mutex, t);
-    if (lock2.is_locked()) {
-      int ret;
-      ret = vc->connectUp(t, NO_FD);
-      if ((using_socks) && (ret == CONNECT_SUCCESS)) {
-        return &socksEntry->action_;
-      } else {
-        return ACTION_RESULT_DONE;
+  // Only connect inline if this is t: the locks below are taken for t, and connectUp() must run on t.
+  if (t == this_ethread()) {
+    MUTEX_TRY_LOCK(lock, cont->mutex, t);
+    if (lock.is_locked()) {
+      MUTEX_TRY_LOCK(lock2, get_NetHandler(t)->mutex, t);
+      if (lock2.is_locked()) {
+        int ret;
+        ret = vc->connectUp(t, NO_FD);
+        if ((using_socks) && (ret == CONNECT_SUCCESS)) {
+          return &socksEntry->action_;
+        } else {
+          return ACTION_RESULT_DONE;
+        }
       }
     }
   }
@@ -277,6 +287,7 @@ UnixNetProcessor::init()
   // NetHandler - do the global configuration initialization and then
   // schedule per thread start up logic. Global init is done only here.
   NetHandler::init_for_process();
+  initialize_accept_policy();
   NetHandler::active_thread_types[ET_NET] = true;
   eventProcessor.schedule_spawn(&initialize_thread_for_net, ET_NET);
 

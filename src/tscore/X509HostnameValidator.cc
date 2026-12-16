@@ -28,9 +28,13 @@
 #include <openssl/x509v3.h>
 
 #include "tscore/X509HostnameValidator.h"
+#include "tscore/ink_assert.h"
 #include "tscore/ink_memory.h"
 
 using equal_fn = bool (*)(const unsigned char *, size_t, const unsigned char *, size_t);
+
+static bool is_ip_san_for(GENERAL_NAME const *gen, std::string_view address);
+static bool is_ip_address_size(size_t size);
 
 /* Return a ptr to a valid wildcard or NULL if not found
  *
@@ -221,44 +225,32 @@ validate_hostname(X509 *x, std::string_view hostname, bool is_ip, char **peernam
 {
   GENERAL_NAMES *gens = nullptr;
   int            i;
-  int            alt_type;
-  bool           retval = false;
-  ;
-  equal_fn    equal;
-  auto const *hostname_data = reinterpret_cast<const unsigned char *>(hostname.data());
-  size_t      hostname_len  = hostname.length();
+  bool           retval         = false;
+  bool           found_alt_name = false;
+  auto const    *hostname_data  = reinterpret_cast<const unsigned char *>(hostname.data());
+  size_t         hostname_len   = hostname.length();
 
   if (hostname.empty()) {
     return false;
   }
 
-  if (!is_ip) {
-    alt_type = V_ASN1_IA5STRING;
-    equal    = equal_wildcard;
-  } else {
-    alt_type = V_ASN1_OCTET_STRING;
-    equal    = equal_case;
-  }
+  equal_fn const equal = is_ip ? equal_case : equal_wildcard;
 
   // Check SANs for a match.
   gens = static_cast<GENERAL_NAMES *>(X509_get_ext_d2i(x, NID_subject_alt_name, nullptr, nullptr));
   if (gens) {
     // BoringSSL has sk_GENERAL_NAME_num() return size_t.
     for (i = 0; i < static_cast<int>(sk_GENERAL_NAME_num(gens)); i++) {
-      GENERAL_NAME *gen;
-      ASN1_STRING  *cstr;
-      gen = sk_GENERAL_NAME_value(gens, i);
+      GENERAL_NAME *gen = sk_GENERAL_NAME_value(gens, i);
 
-      if (is_ip && gen->type == GEN_IPADD) {
-        cstr = gen->d.iPAddress;
-      } else if (!is_ip && gen->type == GEN_DNS) {
-        cstr = gen->d.dNSName;
-      } else {
+      if (gen->type != GEN_DNS && gen->type != GEN_IPADD) {
         continue;
       }
+      // Any dNSName or iPAddress binds the identity, even one the requested type cannot compare against.
+      found_alt_name = true;
 
-      if ((retval = do_check_string(cstr, alt_type, equal, hostname_data, hostname_len, peername)) == true) {
-        // We got a match
+      if (!is_ip && gen->type == GEN_DNS &&
+          (retval = do_check_string(gen->d.dNSName, V_ASN1_IA5STRING, equal_wildcard, hostname_data, hostname_len, peername))) {
         break;
       }
     }
@@ -267,11 +259,22 @@ validate_hostname(X509 *x, std::string_view hostname, bool is_ip, char **peernam
       return retval;
     }
   }
-  // No SAN match -- check the subject
-  i          = -1;
+  if (is_ip && is_ip_address_size(hostname.size()) && has_ip_san(x, hostname)) {
+    if (peername) {
+      *peername = ats_strndup(hostname.data(), hostname.size());
+    }
+    return true;
+  }
+  // RFC 9525: a presented dNSName or iPAddress binds the identity -- no CN fallback.
+  if (found_alt_name) {
+    return false;
+  }
+  // No SAN to bind the identity -- check the subject
   auto *name = X509_get_subject_name(x);
 
-  while ((i = X509_NAME_get_index_by_NID(name, NID_commonName, i)) >= 0) {
+  // Only the first Common Name is examined; a subject with more is not a shape worth honoring.
+  i = X509_NAME_get_index_by_NID(name, NID_commonName, -1);
+  if (i >= 0) {
     const ASN1_STRING *str;
     int                astrlen;
     unsigned char     *astr;
@@ -280,6 +283,7 @@ validate_hostname(X509 *x, std::string_view hostname, bool is_ip, char **peernam
     astrlen = ASN1_STRING_to_UTF8(&astr, str);
 
     if (astrlen < 0) {
+      // An undecodable CN cannot be shown to match the requested name.
       return false;
     }
     retval = equal(astr, astrlen, hostname_data, hostname_len);
@@ -290,4 +294,39 @@ validate_hostname(X509 *x, std::string_view hostname, bool is_ip, char **peernam
     return retval;
   }
   return false;
+}
+
+bool
+has_ip_san(X509 const *cert, std::string_view address)
+{
+  ink_release_assert(is_ip_address_size(address.size()));
+
+  auto *gens = static_cast<GENERAL_NAMES *>(X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr));
+  if (gens == nullptr) {
+    return false;
+  }
+
+  bool      found = false;
+  int const count = static_cast<int>(sk_GENERAL_NAME_num(gens));
+  for (int i = 0; !found && i < count; i++) {
+    found = is_ip_san_for(sk_GENERAL_NAME_value(gens, i), address);
+  }
+  GENERAL_NAMES_free(gens);
+  return found;
+}
+
+// RFC 9525 section 6.4 matches an IP-ID octet-for-octet, so no normalization is done here.
+static bool
+is_ip_san_for(GENERAL_NAME const *gen, std::string_view address)
+{
+  return gen->type == GEN_IPADD &&
+         do_check_string(gen->d.iPAddress, V_ASN1_OCTET_STRING, equal_case, reinterpret_cast<unsigned char const *>(address.data()),
+                         address.size(), nullptr);
+}
+
+// RFC 9525 section 2: an IP address is a 4-octet IPv4 address or a 16-octet IPv6 address.
+static bool
+is_ip_address_size(size_t size)
+{
+  return size == 4 || size == 16;
 }

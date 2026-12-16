@@ -331,6 +331,41 @@ TEST_CASE("HdrTokenFusedNameScanParity", "[proxy][hdrtoken]")
   }
 }
 
+TEST_CASE("HdrTokenHashCollisionRejected", "[proxy][hdrtoken]")
+{
+  // A WKS lookup confirms the match with a byte compare, not just the FNV hash
+  // and length. This name is forged to share Transfer-Encoding's hash and
+  // length; it must not be mistaken for the WKS.
+  struct Case {
+    const char *collider;
+    const char *target;
+  };
+  static const std::vector<Case> cases = {
+    {"X-CLASH-ABAZ0E7DR", "Transfer-Encoding"},
+  };
+
+  for (auto const &c : cases) {
+    int const collider_len = static_cast<int>(strlen(c.collider));
+    int const target_len   = static_cast<int>(strlen(c.target));
+    CAPTURE(c.collider, c.target);
+
+    // The collision precondition: equal length and equal FNV-1a name hash.
+    REQUIRE(collider_len == target_len);
+    uint32_t collider_hash = 0, target_hash = 0;
+    bool     valid = false;
+    hdrtoken_field_name_scan((std::string(c.collider) + ":v").data(), collider_len + 2, &collider_hash, &valid);
+    hdrtoken_field_name_scan((std::string(c.target) + ":v").data(), target_len + 2, &target_hash, &valid);
+    REQUIRE(collider_hash == target_hash);
+
+    int const target_idx = hdrtoken_tokenize(c.target, target_len);
+    REQUIRE(target_idx >= 0);
+
+    // The forged name must not resolve to the target WKS.
+    CHECK(hdrtoken_tokenize(c.collider, collider_len) == -1);
+    CHECK(hdrtoken_tokenize_prehashed(c.collider, collider_len, collider_hash) == -1);
+  }
+}
+
 TEST_CASE("MimeGetHostPortValues", "[proxy][mimeport]")
 {
   MIMEHdr hdr;
@@ -893,4 +928,39 @@ TEST_CASE("MimeParserStaleLastAttachedAcrossDestroyedHeader", "[proxy][mimeparse
   }
 
   mime_parser_clear(&parser);
+}
+
+TEST_CASE("Comma value mutators keep their strings during a string heap coalesce", "[proxy][mime]")
+{
+  MIMEHdr hdr;
+  hdr.create(nullptr);
+
+  MIMEField *list  = hdr.field_create("X-List"sv);
+  MIMEField *lost  = hdr.field_create("X-Lost"sv);
+  MIMEField *piece = hdr.field_create("X-Piece"sv);
+  list->value_set(hdr.m_heap, hdr.m_mime, "a, b, c"sv);
+
+  // This value does not fit in the first string heap, so the piece goes into a second heap.
+  // When deleted, it leaves enough lost space to make the next string allocation coalesce.
+  lost->value_set(hdr.m_heap, hdr.m_mime, mime_filler(2000, 'v'));
+  piece->value_set(hdr.m_heap, hdr.m_mime, "z"sv);
+  hdr.field_delete(lost);
+
+  SECTION("set")
+  {
+    mime_field_value_set_comma_val(hdr.m_heap, hdr.m_mime, list, 0, piece->value_get());
+    CHECK(list->value_get() == "z, b, c"sv);
+  }
+  SECTION("insert")
+  {
+    mime_field_value_insert_comma_val(hdr.m_heap, hdr.m_mime, list, 0, piece->value_get());
+    CHECK(list->value_get() == "z, a, b, c"sv);
+  }
+  SECTION("extend")
+  {
+    mime_field_value_extend_comma_val(hdr.m_heap, hdr.m_mime, list, 0, piece->value_get());
+    CHECK(list->value_get() == "az, b, c"sv);
+  }
+
+  hdr.destroy();
 }

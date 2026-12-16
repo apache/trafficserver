@@ -1260,6 +1260,13 @@ public:
 /**
   A wrapper for either a reader or a writer of an MIOBuffer.
 
+  reader_for(MIOBuffer *) allocates a reader that points back to this
+  accessor, so freeing that reader or its buffer clears the accessor.
+  reader_for(IOBufferReader *) only borrows a reader that someone else owns
+  and does not register itself on it: the caller must keep the reader alive
+  for as long as this accessor (for example a VIO) is used. Passing nullptr
+  to either reader_for() clears the accessor.
+
 */
 struct MIOBufferAccessor {
   IOBufferReader *

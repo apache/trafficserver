@@ -24,8 +24,106 @@
 #include "tscore/Allocator.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <csignal>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <string>
+
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#if defined(__SANITIZE_ADDRESS__)
+#define TEST_HAVE_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define TEST_HAVE_ASAN 1
+#endif
+#endif
+
+TEST_CASE("MallocAllocator preserves size and alignment", "[libts][allocator]")
+{
+  struct AllocationCase {
+    char const  *description;
+    unsigned int size;
+    unsigned int alignment;
+  };
+  auto const test = GENERATE(values<AllocationCase>({
+    {"unaligned",            17,  0 },
+    {"small alignment",      32,  8 },
+    {"cache-line alignment", 128, 64},
+  }));
+  CAPTURE(test.description, test.size, test.alignment);
+
+  MallocAllocator allocator("test_malloc", test.size, 1, test.alignment);
+  void           *ptr = allocator.alloc_void();
+
+  REQUIRE(ptr != nullptr);
+  if (test.alignment) {
+    CHECK(reinterpret_cast<uintptr_t>(ptr) % test.alignment == 0);
+  }
+  std::memset(ptr, 0x5a, test.size);
+  CHECK(static_cast<unsigned char *>(ptr)[test.size - 1] == 0x5a);
+  allocator.free_void(ptr);
+}
+
+TEST_CASE("MallocAllocator aborts on allocation failure", "[libts][allocator]")
+{
+#if defined(TEST_HAVE_ASAN)
+  SKIP("Address-space limits prevent AddressSanitizer from allocating its own bookkeeping memory");
+#elif !defined(RLIMIT_AS)
+  SKIP("Address-space limits are unavailable on this platform");
+#else
+  struct AllocationCase {
+    char const  *description;
+    unsigned int alignment;
+  };
+  auto const test = GENERATE(values<AllocationCase>({
+    {"unaligned", 0 },
+    {"aligned",   64},
+  }));
+  CAPTURE(test.description, test.alignment);
+
+  constexpr int unsupported_limit = 77;
+  pid_t const   child             = fork();
+
+  REQUIRE(child >= 0);
+  if (child == 0) {
+    std::signal(SIGABRT, SIG_DFL);
+    // Limit only the child so allocation failure is deterministic and cannot
+    // exhaust the machine's memory or leave a core file behind. A large
+    // request cannot be satisfied from the heap inherited at fork.
+    rlimit const limit{0, 0};
+    if (setrlimit(RLIMIT_CORE, &limit) != 0) {
+      _exit(2);
+    }
+    if (setrlimit(RLIMIT_AS, &limit) != 0) {
+      _exit(unsupported_limit);
+    }
+    constexpr unsigned int allocation_size = 1U << 30;
+    // Some systems accept RLIMIT_AS without enforcing it.
+    if (void *probe = std::malloc(allocation_size); probe != nullptr) {
+      std::free(probe);
+      _exit(unsupported_limit);
+    }
+    MallocAllocator allocator("test_malloc_failure", allocation_size, 1, test.alignment);
+    _exit(allocator.alloc_void() == nullptr ? 0 : 3);
+  }
+
+  int status = 0;
+
+  REQUIRE(waitpid(child, &status, 0) == child);
+  CAPTURE(status);
+  if (WIFEXITED(status) && WEXITSTATUS(status) == unsupported_limit) {
+    SKIP("Address-space limits cannot force allocation failure on this platform");
+  }
+  REQUIRE(WIFSIGNALED(status));
+  CHECK(WTERMSIG(status) == SIGABRT);
+#endif
+}
 
 // Counter to track constructor/destructor calls
 static int g_construct_count = 0;

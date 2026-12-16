@@ -21,7 +21,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 import json
 import os
 import re
@@ -35,8 +35,71 @@ import fcntl
 from .utils import version_tuple
 
 
+# Session-wide port allocation state, shared by xdist workers in the sandbox
+# root. The counter holds the most recently allocated port; the reservations
+# file lists the ports of tests that have not finished and of failed tests,
+# which keep theirs for the rest of the session.
+PORT_COUNTER_NAME = ".port-counter"
+PORT_RESERVATIONS_NAME = ".port-reservations"
+PORT_RANGE_FIRST = 10001
+PORT_RANGE_LAST = 29999
+
+_SOCKET_TYPE_NAMES = {socket.SOCK_STREAM: "TCP", socket.SOCK_DGRAM: "UDP"}
+
+# What socket() or bind() reports for ::1 on a host without IPv6.
+_NO_IPV6_ERRNOS = (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL)
+
+
 class RuntimeConfigError(ValueError):
     """Report an invalid Uranium test runtime."""
+
+
+def _is_port_free(port: int, socket_types: tuple[int, ...]) -> bool:
+    """Bind the IPv4 and IPv6 loopback port for each socket type in turn, stopping at the first busy one.
+
+    :param port: Candidate port.
+    :param socket_types: Socket kinds the port must be free for.
+    :return: False when a bind reports the port in use.
+    :raises RuntimeConfigError: A probe failed for any other reason.
+    """
+
+    for socket_type in socket_types:
+        with socket.socket(socket.AF_INET, socket_type) as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError as error:
+                if error.errno == errno.EADDRINUSE:
+                    return False
+                kind = _SOCKET_TYPE_NAMES.get(socket_type, str(socket_type))
+                raise RuntimeConfigError(f"{kind} port probe for 127.0.0.1:{port} failed: {error}") from error
+        if _is_ipv6_loopback_port_busy(port, socket_type):
+            return False
+    return True
+
+
+def _is_ipv6_loopback_port_busy(port: int, socket_type: int) -> bool:
+    """Report whether an IPv6 socket already holds the port, which an IPv4 bind cannot see.
+
+    A host without IPv6 fails socket() or the bind to ::1 with EAFNOSUPPORT or
+    EADDRNOTAVAIL. Nothing on it can hold an IPv6 port, so those read as free.
+
+    :param port: Candidate port.
+    :param socket_type: Socket kind the port must be free for.
+    :return: True when the bind reports the port in use.
+    :raises RuntimeConfigError: The probe failed for any other reason.
+    """
+
+    try:
+        with socket.socket(socket.AF_INET6, socket_type) as probe:
+            probe.bind(("::1", port))
+    except OSError as error:
+        if error.errno == errno.EADDRINUSE:
+            return True
+        if error.errno in _NO_IPV6_ERRNOS:
+            return False
+        kind = _SOCKET_TYPE_NAMES.get(socket_type, str(socket_type))
+        raise RuntimeConfigError(f"{kind} port probe for [::1]:{port} failed: {error}") from error
+    return False
 
 
 @dataclass(frozen=True)
@@ -53,6 +116,9 @@ class TestRuntime:
     # Library versions ATS was built with, keyed as traffic_layout --versions
     # reports them, e.g. "openssl_str" for the TLS library.
     versions: dict[str, str] = field(default_factory=dict)
+    # Ports the current test on this worker allocated, released after its
+    # teardown unless the test failed.
+    _held_ports: list[int] = field(default_factory=list, init=False, repr=False, compare=False)
 
     @classmethod
     def create(
@@ -113,47 +179,117 @@ class TestRuntime:
 
         return self.build_root / "tests" / "tools" / "plugins" / ".libs"
 
-    def allocate_port(self, socket_type: int = socket.SOCK_STREAM) -> int:
-        """Allocate a unique available port across all xdist workers.
+    def allocate_port(self, *socket_types: int) -> int:
+        """Allocate a port no running test on any xdist worker holds.
 
-        :param socket_type: Socket kind to probe, normally TCP or UDP.
+        The port stays reserved for the current test until release_ports()
+        runs after its teardown. Ports of finished tests are reused once the
+        cursor wraps around the range, so the range bounds how many ports
+        running tests hold plus those that failed tests keep, rather than the
+        session total. A failed test calls keep_ports() instead of
+        release_ports(), and its ports stay reserved for the rest of the
+        session.
+
+        :param socket_types: Socket kinds the port must be free for, normally
+            TCP, UDP or both. TCP when none is given.
+        """
+
+        socket_types = socket_types or (socket.SOCK_STREAM,)
+        with self._port_state() as (state, cursor, reserved):
+            candidate = cursor
+            for _ in range(PORT_RANGE_LAST - PORT_RANGE_FIRST + 1):
+                candidate = PORT_RANGE_FIRST if candidate >= PORT_RANGE_LAST else candidate + 1
+                if candidate in reserved:
+                    continue
+                if not _is_port_free(candidate, socket_types):
+                    continue
+                reserved.add(candidate)
+                self._held_ports.append(candidate)
+                self._write_port_state(state, candidate, reserved)
+                return candidate
+            raise RuntimeConfigError(
+                f"Exhausted available test ports in {PORT_RANGE_FIRST}..{PORT_RANGE_LAST}: "
+                f"{len(reserved)} are reserved by running tests and failed ones in "
+                f"{self.sandbox_root / PORT_RESERVATIONS_NAME}, and the rest are in use on this host; "
+                f"counter: {self.sandbox_root / PORT_COUNTER_NAME}"
+            )
+
+    def release_ports(self) -> None:
+        """Return the ports this worker's finished test allocated to the shared pool."""
+
+        if not self._held_ports:
+            return
+        with self._port_state() as (state, cursor, reserved):
+            reserved.difference_update(self._held_ports)
+            self._held_ports.clear()
+            self._write_port_state(state, cursor, reserved)
+
+    def keep_ports(self) -> list[int]:
+        """Leave the ports this worker's failed test allocated reserved for the rest of the session.
+
+        A failed test may have left a process holding them, in a way the probe
+        in allocate_port() cannot always see, so they are never handed to a
+        later test.
+
+        :return: The ports kept, in allocation order.
+        """
+
+        kept = list(self._held_ports)
+        self._held_ports.clear()
+        return kept
+
+    @contextmanager
+    def _port_state(self) -> Iterator[tuple[TextIO, int, set[int]]]:
+        """Hold the session port lock and yield the locked counter file, cursor, and reserved ports.
+
+        The cursor is the most recently allocated port. The reserved set holds
+        every port that a test on any worker has allocated and not yet
+        released, including those failed tests keep.
         """
 
         self.sandbox_root.mkdir(parents=True, exist_ok=True)
-        state_path = self.sandbox_root / ".port-counter"
+        state_path = self.sandbox_root / PORT_COUNTER_NAME
         try:
             state = state_path.open("r+")
         except FileNotFoundError:
             raise RuntimeConfigError(f"Missing port counter {state_path}; the sandbox session must initialize it") from None
         with state:
             fcntl.flock(state, fcntl.LOCK_EX)
-            state.seek(0)
-            content = state.read().strip()
             try:
-                candidate = int(content)
-                if not 10000 <= candidate <= 30000:
-                    raise ValueError
-            except ValueError:
-                raise RuntimeConfigError(f"Invalid port counter in {state_path}: {content!r}") from None
-            for _ in range(20000):
-                candidate += 1
-                if candidate >= 30000:
-                    break
-                with socket.socket(socket.AF_INET, socket_type) as probe:
-                    try:
-                        probe.bind(("127.0.0.1", candidate))
-                    except OSError as error:
-                        if error.errno == errno.EADDRINUSE:
-                            continue
-                        raise RuntimeConfigError(f"Port probe for 127.0.0.1:{candidate} failed: {error}") from error
-                state.seek(0)
-                state.truncate()
-                state.write(str(candidate))
-                state.flush()
+                content = state.read().strip()
+                try:
+                    cursor = int(content)
+                    if not PORT_RANGE_FIRST - 1 <= cursor <= PORT_RANGE_LAST:
+                        raise ValueError
+                except ValueError:
+                    raise RuntimeConfigError(f"Invalid port counter in {state_path}: {content!r}") from None
+                reservations_path = self.sandbox_root / PORT_RESERVATIONS_NAME
+                try:
+                    reserved = {int(line) for line in reservations_path.read_text().split()}
+                except FileNotFoundError:
+                    reserved = set()
+                except ValueError:
+                    raise RuntimeConfigError(f"Invalid port reservations in {reservations_path}") from None
+                yield state, cursor, reserved
+            finally:
                 fcntl.flock(state, fcntl.LOCK_UN)
-                return candidate
-            fcntl.flock(state, fcntl.LOCK_UN)
-        raise RuntimeConfigError(f"Exhausted available test ports in 10001..29999; counter: {state_path}")
+
+    def _write_port_state(self, state: TextIO, cursor: int, reserved: set[int]) -> None:
+        """Persist the port state while _port_state() holds the lock.
+
+        :param state: Locked counter file from _port_state().
+        :param cursor: Most recently allocated port.
+        :param reserved: Ports held by tests that have not finished, and those failed tests keep.
+        """
+
+        reservations_path = self.sandbox_root / PORT_RESERVATIONS_NAME
+        temporary = reservations_path.with_name(reservations_path.name + ".tmp")
+        temporary.write_text("".join(f"{port}\n" for port in sorted(reserved)))
+        temporary.replace(reservations_path)
+        state.seek(0)
+        state.truncate()
+        state.write(str(cursor))
+        state.flush()
 
     @contextmanager
     def execution_lock(self, is_exclusive: bool) -> Iterator[None]:
@@ -187,16 +323,15 @@ class TestRuntime:
         label = "__".join(parts[1:]) if len(parts) > 1 else node_name
         return re.sub(r"[^A-Za-z0-9_.\[\]-]+", "_", label).strip("_.-") or "test"
 
-    def prepare_sandbox(self, path: Path, *, parent: Path | None = None) -> None:
-        """Create an empty sandbox below its owning test or the session root.
+    def prepare_sandbox(self, path: Path) -> None:
+        """Create an empty sandbox directly below the session root.
 
-        :param path: Directory for this item or embedded replay.
-        :param parent: Owning native test directory for an embedded replay.
+        :param path: Directory for this test item.
         """
 
         resolved = path.resolve()
-        owner = self.sandbox_root if parent is None else parent.resolve()
-        if not owner.is_relative_to(self.sandbox_root) or resolved.parent != owner or resolved == self.sandbox_root:
+        owner = self.sandbox_root
+        if resolved.parent != owner or resolved == self.sandbox_root:
             raise RuntimeConfigError(f"Refusing to clean unsafe sandbox path: {resolved}")
         if len(os.fsencode(path.name)) > os.pathconf(owner, "PC_NAME_MAX"):
             raise RuntimeConfigError(f"Sandbox name exceeds the filesystem component limit: {path.name!r}")

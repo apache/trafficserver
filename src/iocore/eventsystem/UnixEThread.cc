@@ -36,6 +36,7 @@
 #include "iocore/eventsystem/Lock.h"
 #include "tscore/ink_hrtime.h"
 #include "tscore/ink_atomic.h"
+#include "tsutil/Metrics.h"
 
 #if HAVE_EVENTFD
 #include <sys/eventfd.h>
@@ -56,6 +57,7 @@ char const *const EThread::Metrics::Slice::STAT_NAME[] = {
 };
 
 int              thread_max_heartbeat_mseconds = THREAD_MAX_HEARTBEAT_MSECONDS;
+bool             thread_deferred_counters      = false;
 EThreadLoopHooks ethread_loop_hooks;
 int              loop_time_update_probability = 10;
 const ink_hrtime DELAY_FOR_RETRY              = HRTIME_MSECONDS(10);
@@ -134,6 +136,22 @@ EThread::~EThread()
     this_ethread_ptr = nullptr;
   }
 
+  // Close the wakeup descriptor that EThread(ThreadType, int) opened. Plugin threads (TSThreadCreate,
+  // TSThreadInit) are made that way and deleted by TSThreadDestroy, so each one would leak it otherwise.
+#if HAVE_EVENTFD
+  if (evfd != ts::NO_FD) {
+    close(evfd);
+    evfd = ts::NO_FD;
+  }
+#else
+  for (int &fd : evpipe) {
+    if (fd != ts::NO_FD) {
+      close(fd);
+      fd = ts::NO_FD;
+    }
+  }
+#endif
+
   mutex->nthread_holding -= THREAD_MUTEX_THREAD_HOLDING;
   MUTEX_UNTAKE_LOCK(mutex, this);
 }
@@ -179,17 +197,26 @@ EThread::process_event(Event *e, int calling_code, ink_hrtime event_time)
     }
     ink_assert(!e->in_the_priority_queue);
     ink_assert(c_temp == e->continuation);
+
+    // Snapshot the fields that decide whether to reschedule or free the event
+    // while e->mutex is still held. After the lock is released, a handler that
+    // rescheduled e onto another thread lets that thread process and free e
+    // concurrently, so reading e->period or the queue flags past the unlock
+    // could touch freed memory. The snapshot is only acted on through e in the
+    // branches where e is on no queue, where this thread remains its sole owner.
+    ink_hrtime const e_period   = e->period;
+    bool const       not_queued = !e->in_the_prot_queue && !e->in_the_priority_queue;
     MUTEX_RELEASE(lock);
-    if (e->period) {
-      if (!e->in_the_prot_queue && !e->in_the_priority_queue) {
-        if (e->period < 0) {
-          e->timeout_at = e->period;
+    if (e_period) {
+      if (not_queued) {
+        if (e_period < 0) {
+          e->timeout_at = e_period;
         } else {
-          e->timeout_at = event_time + e->period;
+          e->timeout_at = event_time + e_period;
         }
         EventQueueExternal.enqueue_local(e);
       }
-    } else if (!e->in_the_prot_queue && !e->in_the_priority_queue) {
+    } else if (not_queued) {
       free_event(e);
     }
   }
@@ -249,6 +276,10 @@ EThread::execute_regular()
 
   Metrics::Slice *current_slice{nullptr};
 
+  if (thread_deferred_counters) {
+    ts::Metrics::enable_thread_counter_deferral();
+  }
+
   if (ethread_loop_hooks.start != nullptr) {
     ethread_loop_hooks.start();
   }
@@ -271,6 +302,10 @@ EThread::execute_regular()
       ethread_loop_hooks.between_events();
     }
     ink_hrtime sleep_time = get_sleep_time(statistics.event_time, current_slice);
+
+    // Under load one turn covers many transactions, so a per-turn flush still batches. Increments from the
+    // previous turn's network dispatch land here too, ahead of the next blocking wait.
+    ts::Metrics::flush_thread_counters();
 
     // drained the queue by this point
     ink_hrtime post_drain  = statistics.event_time;
@@ -298,6 +333,8 @@ EThread::execute_regular()
   if (ethread_loop_hooks.stop != nullptr) {
     ethread_loop_hooks.stop();
   }
+
+  ts::Metrics::disable_thread_counter_deferral();
 }
 
 EThread::EventStatistics
@@ -377,7 +414,7 @@ EThread::execute()
   if (start_event) {
     {
       SCOPED_MUTEX_LOCK(lock, start_event->mutex, this);
-      start_event->continuation->handleEvent(EVENT_IMMEDIATE, start_event);
+      start_event->continuation->handleEvent(start_event->callback_event, start_event);
     }
     free_event(start_event);
     start_event = nullptr;
@@ -651,9 +688,10 @@ EThread::schedule_spawn(Continuation *c, int ev, void *cookie)
   if (start_event) {
     free_event(start_event);
   }
-  start_event          = EVENT_ALLOC(eventAllocator, this);
-  start_event->ethread = this;
-  start_event->mutex   = this->mutex;
+  start_event                     = EVENT_ALLOC(eventAllocator, this);
+  start_event->globally_allocated = false;
+  start_event->ethread            = this;
+  start_event->mutex              = this->mutex;
   start_event->init(c);
   start_event->callback_event = ev;
   start_event->cookie         = cookie;

@@ -46,7 +46,6 @@
 #if HAVE_ZSTD_H
 #include "../TLSCertCompression_zstd.h"
 #endif
-#include "../SSLStats.h"
 
 #include <openssl/ssl.h>
 #include <openssl/bytestring.h>
@@ -89,11 +88,6 @@ struct CtxBundle {
 
   CtxBundle(std::string const &alg, bool cache_enabled)
   {
-    static bool stats_initialized = false;
-    if (!stats_initialized) {
-      SSLInitializeStatistics();
-      stats_initialized = true;
-    }
     cert_compress_cache_init();
     ctx = SSL_CTX_new(TLS_method());
     REQUIRE(ctx != nullptr);

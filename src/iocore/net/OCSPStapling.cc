@@ -21,6 +21,8 @@
 
 #include "P_OCSPStapling.h"
 
+#include <algorithm>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -35,9 +37,10 @@
 #include "tscore/Encoding.h"
 #include "tscore/ink_base64.h"
 #include "tscore/ink_string.h"
+#include "tscore/ScopedOpenSSL.h"
 #include "P_Net.h"
 #include "P_SSLConfig.h"
-#include "P_SSLUtils.h"
+#include "P_SSLCertLookup.h"
 #include "SSLStats.h"
 #include "TLSCertCompression.h"
 #include "proxy/FetchSM.h"
@@ -45,11 +48,6 @@
 
 // Macros for ASN1 and the code in TS_OCSP_* functions were borrowed from OpenSSL 3.1.0 (a92271e03a8d0dee507b6f1e7f49512568b2c7ad),
 // and were modified to make them compilable with BoringSSL and C++ compiler.
-
-// Maximum OCSP stapling response size.
-// This should be the response for a single certificate and will typically include the responder certificate chain,
-// so 10K should be more than enough.
-#define MAX_STAPLING_DER 10240
 
 // maximum length allowed for the encoded OCSP GET request; per RFC 6960, Appendix A, the encoded request must be less than 255
 // bytes
@@ -762,13 +760,11 @@ certinfo_map_free(void * /*parent*/, void *ptr, CRYPTO_EX_DATA * /*ad*/, int /*i
     return;
   }
 
-#ifdef OPENSSL_IS_BORINGSSL
-  // The map owns a reference on each X509 key under BoringSSL; the certinfo
-  // values are freed by their unique_ptr destructors when the map is deleted.
+  // The map owns a reference on each X509 key; the certinfo values are freed by their unique_ptr destructors when the map
+  // is deleted.
   for (auto &iter : *map) {
     X509_free(iter.first);
   }
-#endif
   delete map;
 }
 
@@ -783,42 +779,28 @@ ssl_stapling_ex_init()
   ssl_stapling_index = SSL_CTX_get_ex_new_index(0, nullptr, nullptr, nullptr, certinfo_map_free);
 }
 
+// Returns the issuer of the certificate with a reference the caller owns: the first certificate of its chain that issued it,
+// otherwise one from the context's certificate store.
 static X509 *
-stapling_get_issuer(SSL_CTX *ssl_ctx, X509 *x)
+stapling_get_issuer(SSL_CTX *ssl_ctx, X509 *x, STACK_OF(X509) * chain)
 {
-  X509       *issuer          = nullptr;
-  X509_STORE *st              = SSL_CTX_get_cert_store(ssl_ctx);
-  STACK_OF(X509) *extra_certs = nullptr;
-  X509_STORE_CTX *inctx       = X509_STORE_CTX_new();
+  X509           *issuer = nullptr;
+  X509_STORE     *st     = SSL_CTX_get_cert_store(ssl_ctx);
+  X509_STORE_CTX *inctx  = X509_STORE_CTX_new();
 
   if (inctx == nullptr) {
     return nullptr;
   }
 
-#ifdef SSL_CTX_select_current_cert
-  if (!SSL_CTX_select_current_cert(ssl_ctx, x)) {
-    Warning("OCSP: could not select current certificate chain %p", x);
-  }
-#endif
-
   if (X509_STORE_CTX_init(inctx, st, nullptr, nullptr) == 0) {
     goto end;
   }
 
-#ifdef SSL_CTX_get_extra_chain_certs
-  SSL_CTX_get_extra_chain_certs(ssl_ctx, &extra_certs);
-#else
-  extra_certs = ssl_ctx->extra_certs;
-#endif
-
-  if (sk_X509_num(extra_certs) == 0) {
-    goto end;
-  }
-
-  for (int i = 0; i < static_cast<int>(sk_X509_num(extra_certs)); i++) {
-    issuer = sk_X509_value(extra_certs, i);
-    if (X509_check_issued(issuer, x) == X509_V_OK) {
-      X509_up_ref(issuer);
+  for (int i = 0; i < static_cast<int>(sk_X509_num(chain)); i++) {
+    if (X509 *candidate = sk_X509_value(chain, i); X509_check_issued(candidate, x) == X509_V_OK) {
+      if (X509_up_ref(candidate) == 1) {
+        issuer = candidate;
+      }
       goto end;
     }
   }
@@ -836,22 +818,26 @@ end:
 static bool
 stapling_cache_response(TS_OCSP_RESPONSE *rsp, certinfo *cinf)
 {
-  unsigned char  resp_der[MAX_STAPLING_DER];
-  unsigned char *p;
-  unsigned int   resp_derlen;
+  unsigned char resp_der[MAX_STAPLING_DER];
 
-  p           = resp_der;
-  resp_derlen = i2d_TS_OCSP_RESPONSE(rsp, &p);
-
-  if (resp_derlen == 0) {
-    Error("stapling_cache_response: cannot decode OCSP response for %s", cinf->certname);
+  int len = i2d_TS_OCSP_RESPONSE(rsp, nullptr);
+  if (len <= 0) {
+    Error("stapling_cache_response: cannot encode OCSP response for %s", cinf->certname);
     return false;
   }
 
-  if (resp_derlen > MAX_STAPLING_DER) {
-    Error("stapling_cache_response: OCSP response too big (%u bytes) for %s", resp_derlen, cinf->certname);
+  if (len > MAX_STAPLING_DER) {
+    Error("stapling_cache_response: OCSP response too big (%d bytes) for %s", len, cinf->certname);
     return false;
   }
+
+  unsigned char *p       = resp_der;
+  int            enc_len = i2d_TS_OCSP_RESPONSE(rsp, &p);
+  if (enc_len != len) {
+    Error("stapling_cache_response: OCSP response encode length mismatch for %s", cinf->certname);
+    return false;
+  }
+  unsigned int resp_derlen = static_cast<unsigned int>(enc_len);
 
   {
     std::lock_guard<ts::bravo::shared_mutex> lock(cinf->resp_mutex);
@@ -866,7 +852,7 @@ stapling_cache_response(TS_OCSP_RESPONSE *rsp, certinfo *cinf)
 }
 
 bool
-ssl_stapling_init_cert(SSL_CTX *ctx, X509 *cert, const char *certname, const char *rsp_file)
+ssl_stapling_init_cert(SSL_CTX *ctx, X509 *cert, STACK_OF(X509) * chain, const char *certname, const char *rsp_file)
 {
   scoped_X509 issuer;
   STACK_OF(OPENSSL_STRING) *aia = nullptr;
@@ -937,7 +923,7 @@ ssl_stapling_init_cert(SSL_CTX *ctx, X509 *cert, const char *certname, const cha
     }
   }
 
-  issuer.reset(stapling_get_issuer(ctx, cert));
+  issuer.reset(stapling_get_issuer(ctx, cert, chain));
   if (issuer.get() == nullptr) {
     Note("cannot get issuer certificate from %s", certname);
     goto err;
@@ -961,9 +947,8 @@ ssl_stapling_init_cert(SSL_CTX *ctx, X509 *cert, const char *certname, const cha
     goto err;
   }
 
-#ifdef OPENSSL_IS_BORINGSSL
+  // Hold the certificate, so the key stays valid after the context stops serving it.
   X509_up_ref(cert);
-#endif
 
   map->emplace(cert, std::move(cinf_ptr));
   SSL_CTX_set_ex_data(ctx, ssl_stapling_index, map);
@@ -984,6 +969,46 @@ err:
   }
 
   return false;
+}
+
+void
+ssl_stapling_remove_replaced_certs(SSL_CTX *ctx)
+{
+  auto *map = static_cast<certinfo_map *>(SSL_CTX_get_ex_data(ctx, ssl_stapling_index));
+  if (map == nullptr) {
+    return;
+  }
+
+#ifdef HAVE_NATIVE_DUAL_CERT_SUPPORT
+  // The context can serve several certificates and holds the very objects stapling was set up with, so identity tells which
+  // it still serves, as in ssl_callback_ocsp_stapling. Walking them moves the context's current certificate; put it back.
+  std::vector<X509 *> served;
+  X509               *current = SSL_CTX_get0_certificate(ctx);
+  for (int more = SSL_CTX_set_current_cert(ctx, SSL_CERT_SET_FIRST); more;
+       more     = SSL_CTX_set_current_cert(ctx, SSL_CERT_SET_NEXT)) {
+    if (X509 *cert = SSL_CTX_get0_certificate(ctx); cert != nullptr) {
+      served.push_back(cert);
+    }
+  }
+  if (current != nullptr && !SSL_CTX_select_current_cert(ctx, current)) {
+    Warning("OCSP: could not restore the current certificate of SSL_CTX %p", ctx);
+  }
+  auto is_served = [&served](X509 *cert) { return std::find(served.begin(), served.end(), cert) != served.end(); };
+#else
+  // The context serves one certificate, the replacement just loaded, so every entry belongs to a certificate it no longer
+  // serves. Matching by content would keep a byte-identical replacement's old entry beside the new one.
+  auto is_served = [](X509 *) { return false; };
+#endif
+
+  for (auto iter = map->begin(); iter != map->end();) {
+    if (!is_served(iter->first)) {
+      Dbg(dbg_ctl_ssl_ocsp, "stopped stapling for %s, which the SSL_CTX %p no longer serves", iter->second->certname, ctx);
+      X509_free(iter->first);
+      iter = map->erase(iter);
+    } else {
+      ++iter;
+    }
+  }
 }
 
 static certinfo_map *
@@ -1350,11 +1375,11 @@ ocsp_update()
                 if (stapling_refresh_response(cinf, &resp)) {
                   Dbg(dbg_ctl_ssl_ocsp, "Successfully refreshed OCSP for %s certificate. url=%s", cinf->certname, cinf->uri);
                   Metrics::Counter::increment(ssl_rsb.ocsp_refreshed_cert);
-                  cert_compress_invalidate_or_recompress(ctx.get());
+                  cert_compress_invalidate(ctx.get());
                 } else {
                   Error("Failed to refresh OCSP for %s certificate. url=%s", cinf->certname, cinf->uri);
                   Metrics::Counter::increment(ssl_rsb.ocsp_refresh_cert_failure);
-                  cert_compress_invalidate_or_recompress(ctx.get());
+                  cert_compress_invalidate(ctx.get());
                 }
               }
             }

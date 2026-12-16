@@ -38,6 +38,103 @@ namespace
 {
 DbgCtl dbg_ctl_ssl{"ssl"};
 
+#if defined(OPENSSL_IS_BORINGSSL) || HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS || HAVE_SSL_GET_NEGOTIATED_GROUP
+// Counts a handshake against the key exchange group @a ssl negotiated, or against OTHER when that
+// group has no counter of its own. A handshake without a group, such as a TLS 1.2 RSA key exchange,
+// is not counted.
+void
+increment_group_metric(TLSGroupMetricMap &group_map, SSL *ssl)
+{
+#if defined(OPENSSL_IS_BORINGSSL)
+  uint16_t const group_id = SSL_get_group_id(ssl);
+  if (group_id == 0) {
+    return;
+  }
+  char const *group_name = SSL_get_group_name(group_id);
+  if (group_name == nullptr) {
+    Warning("Unknown TLS Group");
+    return;
+  }
+  TLSGroupMetricMap::key_type const key{group_name};
+  TLSGroupMetricMap::key_type const other_key{"OTHER"};
+#elif HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS
+  std::string_view const group_name = SSLGetGroupName(ssl);
+  if (group_name.empty()) {
+    return;
+  }
+  TLSGroupMetricMap::key_type const key{group_name};
+  TLSGroupMetricMap::key_type const other_key{"OTHER"};
+#else
+  int const nid = SSL_get_negotiated_group(ssl);
+  if (nid == NID_undef) {
+    return;
+  }
+  TLSGroupMetricMap::key_type const key{nid};
+  TLSGroupMetricMap::key_type const other_key{SSL_GROUP_STAT_OTHER_KEY};
+#endif
+
+  auto it = group_map.find(key);
+  if (it == group_map.end()) {
+    it = group_map.find(other_key);
+  }
+  if (it == group_map.end()) {
+#if defined(OPENSSL_IS_BORINGSSL)
+    Warning("Unknown TLS Group");
+#endif
+    return;
+  }
+  Metrics::Counter::increment(it->second);
+}
+#endif // OPENSSL_IS_BORINGSSL or HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS or HAVE_SSL_GET_NEGOTIATED_GROUP
+
+// Counts an outbound handshake against the TLS version it negotiated.
+void
+increment_origin_version_metric(int version)
+{
+  switch (version) {
+  case SSL3_VERSION:
+    Metrics::Counter::increment(ssl_rsb.origin_server_total_sslv3);
+    break;
+  case TLS1_VERSION:
+    Metrics::Counter::increment(ssl_rsb.origin_server_total_tlsv1);
+    break;
+  case TLS1_1_VERSION:
+    Metrics::Counter::increment(ssl_rsb.origin_server_total_tlsv11);
+    break;
+  case TLS1_2_VERSION:
+    Metrics::Counter::increment(ssl_rsb.origin_server_total_tlsv12);
+    break;
+#ifdef TLS1_3_VERSION
+  case TLS1_3_VERSION:
+    Metrics::Counter::increment(ssl_rsb.origin_server_total_tlsv13);
+    break;
+#endif
+  default:
+    Dbg(dbg_ctl_ssl, "Unrecognized origin SSL version %d", version);
+    break;
+  }
+}
+
+// Counts an outbound handshake against the cipher it negotiated, or against OTHER when that cipher
+// has no counter of its own.
+void
+increment_origin_cipher_metric(SSL const *ssl)
+{
+  SSL_CIPHER const *cipher = SSL_get_current_cipher(ssl);
+  if (cipher == nullptr) {
+    return;
+  }
+
+  auto it = origin_cipher_map.find(SSL_CIPHER_get_name(cipher));
+  if (it == origin_cipher_map.end()) {
+    it = origin_cipher_map.find(SSL_CIPHER_STAT_OTHER);
+  }
+  // The counters are registered from the inbound TLS configuration; without one there are none.
+  if (it != origin_cipher_map.end()) {
+    Metrics::Counter::increment(it->second);
+  }
+}
+
 } // end anonymous namespace
 
 void
@@ -422,41 +519,22 @@ TLSBasicSupport::_update_end_of_handshake_stats()
     }
   }
 
-#if defined(OPENSSL_IS_BORINGSSL)
-  SSL     *ssl      = this->_get_ssl_object();
-  uint16_t group_id = SSL_get_group_id(ssl);
-  if (group_id != 0) {
-    const char *group_name = SSL_get_group_name(group_id);
-    if (auto it = tls_group_map.find(group_name); it != tls_group_map.end()) {
-      Metrics::Counter::increment(it->second);
-    } else {
-      Warning("Unknown TLS Group");
-    }
-  }
-#elif HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS
-  SSL             *ssl        = this->_get_ssl_object();
-  std::string_view group_name = SSLGetGroupName(ssl);
-  if (!group_name.empty()) {
-    std::string group_str(group_name);
-    if (auto it = tls_group_map.find(group_str); it != tls_group_map.end()) {
-      Metrics::Counter::increment(it->second);
-    } else {
-      auto other = tls_group_map.find("OTHER");
-      if (other != tls_group_map.end()) {
-        Metrics::Counter::increment(other->second);
-      }
-    }
-  }
-#elif HAVE_SSL_GET_NEGOTIATED_GROUP
+#if defined(OPENSSL_IS_BORINGSSL) || HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS || HAVE_SSL_GET_NEGOTIATED_GROUP
+  increment_group_metric(tls_group_map, this->_get_ssl_object());
+#endif
+}
+
+void
+TLSBasicSupport::_update_end_of_outbound_handshake_stats()
+{
   SSL *ssl = this->_get_ssl_object();
-  int  nid = SSL_get_negotiated_group(const_cast<SSL *>(ssl));
-  if (nid != NID_undef) {
-    if (auto it = tls_group_map.find(nid); it != tls_group_map.end()) {
-      Metrics::Counter::increment(it->second);
-    } else {
-      auto other = tls_group_map.find(SSL_GROUP_STAT_OTHER_KEY);
-      Metrics::Counter::increment(other->second);
-    }
+  if (ssl == nullptr) {
+    return;
   }
-#endif // OPENSSL_IS_BORINGSSL or HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS or HAVE_SSL_GET_NEGOTIATED_GROUP
+
+  increment_origin_version_metric(SSL_version(ssl));
+  increment_origin_cipher_metric(ssl);
+#if defined(OPENSSL_IS_BORINGSSL) || HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS || HAVE_SSL_GET_NEGOTIATED_GROUP
+  increment_group_metric(origin_tls_group_map, ssl);
+#endif
 }

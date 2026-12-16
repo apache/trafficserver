@@ -149,6 +149,29 @@ Cache key structure and related plugin parameters
 * ``--remove-prefix=<true|false|yes|no|0|1`` (default: false) - if specified the prefix elements (host, port) are not processed nor appended to the `cache key`. All prefix related plugin parameters are ignored if this parameter is ``true``, ``yes`` or ``1``.
 * ``--canonical-prefix=true|false|yes|no|0|1`` (default: false) - impacts the input of regex operation when ``--capture-prefix`` is used and the default value if no prefix parameters are used (see the table above).
 
+.. note::
+
+   Starting with 10.2.2, the cachekey plugin percent-encodes the host in both
+   forms of the default prefix shown above. When ``--canonical-prefix`` is
+   enabled, it also encodes the host before applying ``--capture-prefix``, so a
+   ``--capture-prefix`` pattern written to match a literal ``[``, ``]`` or ``%``
+   in the host no longer matches. With the default options, for example, the
+   prefix for the IPv6 literal ``[::1]`` on port 80 changes from ``/[::1]/80``
+   to ``/%5B::1%5D/80``. After an upgrade, requests whose keys change miss the
+   cache and fetch the object again. Ordinary DNS names and IPv4 addresses keep
+   the same host prefix.
+
+   With ``--key-type=parent_selection_url`` the parent selection URL changes
+   the same way, so parent consistent hashing can send requests for an
+   IPv6-literal origin to a different parent, whose cache is cold for them.
+   Under ``--canonical-prefix``, ``http://%5B::1%5D:80/...`` also no longer
+   parses with a port: the parsed host is ``%5B::1%5D:80``.
+
+   With ``--canonical-prefix`` and ``--capture-prefix-uri`` together, the plugin
+   percent-encodes the entire capture. A captured path or query can therefore
+   change the key even for an ordinary DNS name. For example, a captured
+   ``%20`` becomes ``%2520``.
+
 
 "User-Agent" section
 ^^^^^^^^^^^^^^^^^^^^

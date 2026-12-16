@@ -934,6 +934,9 @@ ConditionGeo::set_qualifier(const std::string &q)
   } else if (q == "ASN-NAME") {
     _geo_qual = GEO_QUAL_ASN_NAME;
     is_int_type(false);
+  } else if (q == "CONTINENT") {
+    _geo_qual = GEO_QUAL_CONTINENT;
+    is_int_type(false);
   } else {
     TSError("[%s] Unknown Geo() qualifier: %s", PLUGIN_NAME, q.c_str());
   }

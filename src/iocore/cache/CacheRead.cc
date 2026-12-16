@@ -50,6 +50,33 @@ DbgCtl dbg_ctl_cache_hit_evac{"cache_hit_evac"};
 
 constexpr int MAX_READ_RECURSION_DEPTH = 10;
 
+bool
+is_read_while_writer_enabled(const HttpConfigAccessor *params)
+{
+  if (params != nullptr) {
+    return params->get_read_while_writer() != 0;
+  }
+  return cache_config_read_while_writer != 0;
+}
+
+int
+read_while_writer_max_retries(const HttpConfigAccessor *params)
+{
+  if (params != nullptr) {
+    return params->get_read_while_writer_max_retries();
+  }
+  return cache_config_read_while_writer_max_retries;
+}
+
+int
+read_while_writer_retry_delay(const HttpConfigAccessor *params)
+{
+  if (params != nullptr) {
+    return params->get_read_while_writer_retry_delay();
+  }
+  return cache_read_while_writer_retry_delay;
+}
+
 // Per-thread recursion counter for openReadStartEarliest. The counter must
 // outlive the CacheVC because the recursive handleEvent below can free `this`,
 // after which any access through a CacheVC member would be a use-after-free.
@@ -97,11 +124,44 @@ CacheVC::openReadFromWriterFailure(int event, Event *e)
   return EVENT_DONE;
 }
 
+namespace
+{
+// Holds the mutex of each writer whose state a reader examines. A writer changes that state under its own mutex only.
+class WriterLocks
+{
+public:
+  explicit WriterLocks(EThread *thread) : _thread(thread) {}
+  ~WriterLocks()
+  {
+    for (auto &m : _held) {
+      MUTEX_UNTAKE_LOCK(m, _thread);
+    }
+  }
+  WriterLocks(WriterLocks const &)            = delete;
+  WriterLocks &operator=(WriterLocks const &) = delete;
+
+  bool
+  try_lock(CacheVC *writer)
+  {
+    if (!MUTEX_TAKE_TRY_LOCK(writer->mutex, _thread)) {
+      return false;
+    }
+    _held.push_back(writer->mutex);
+    return true;
+  }
+
+private:
+  EThread                     *_thread;
+  std::vector<Ptr<ProxyMutex>> _held;
+};
+} // namespace
+
 int
 CacheVC::openReadChooseWriter(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
 {
-  intptr_t err = ECACHE_DOC_BUSY;
-  CacheVC *w   = nullptr;
+  intptr_t    err = ECACHE_DOC_BUSY;
+  CacheVC    *w   = nullptr;
+  WriterLocks writer_locks(mutex->thread_holding);
 
   ink_assert(stripe->mutex->thread_holding == mutex->thread_holding && write_vc == nullptr);
 
@@ -112,7 +172,15 @@ CacheVC::openReadChooseWriter(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSE
   if (frag_type != CACHE_FRAG_TYPE_HTTP) {
     ink_assert(od->num_writers == 1);
     w = od->writers.head;
-    if (w->start_time > start_time || w->closed < 0) {
+    if (w->start_time > start_time) {
+      od = nullptr;
+      return EVENT_RETURN;
+    }
+    if (!writer_locks.try_lock(w)) {
+      od = nullptr;
+      return EVENT_RESTART;
+    }
+    if (w->closed < 0) {
       od = nullptr;
       return EVENT_RETURN;
     }
@@ -129,10 +197,18 @@ CacheVC::openReadChooseWriter(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSE
     // check if all the writers who came before this reader have
     // set the http_info.
     for (w = static_cast<CacheVC *>(od->writers.head); w; w = static_cast<CacheVC *>(w->opendir_link.next)) {
-      if (w->start_time > start_time || w->closed < 0) {
+      if (w->start_time > start_time) {
         continue;
       }
-      if (!w->closed && !cache_config_read_while_writer) {
+      if (!writer_locks.try_lock(w)) {
+        od = nullptr;
+        vector.clear(false);
+        return EVENT_RESTART;
+      }
+      if (w->closed < 0) {
+        continue;
+      }
+      if (!w->closed && !is_read_while_writer_enabled(params)) {
         return -err;
       }
       if (w->alternate_index != CACHE_ALT_INDEX_DEFAULT) {
@@ -183,7 +259,7 @@ CacheVC::openReadChooseWriter(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSE
     }
     CacheHTTPInfo *obj = vector.get(alternate_index);
     for (w = static_cast<CacheVC *>(od->writers.head); w; w = static_cast<CacheVC *>(w->opendir_link.next)) {
-      if (obj->m_alt == w->alternate.m_alt) {
+      if (w->start_time <= start_time && obj->m_alt == w->alternate.m_alt) {
         write_vc = w;
         break;
       }
@@ -246,10 +322,14 @@ CacheVC::openReadFromWriter(int event, Event *e)
       MUTEX_RELEASE(lock);
       SET_HANDLER(&CacheVC::openReadStartHead);
       return openReadStartHead(event, e);
+    } else if (ret == EVENT_RESTART) {
+      ink_assert(!write_vc);
+      DDbg(dbg_ctl_cache_read_agg, "%p: key: %X lock miss", this, first_key.slice32(1));
+      VC_SCHED_WRITER_LOCK_RETRY();
     } else if (ret == EVENT_CONT) {
       ink_assert(!write_vc);
-      if (writer_lock_retry < cache_config_read_while_writer_max_retries) {
-        VC_SCHED_WRITER_RETRY();
+      if (writer_lock_retry < read_while_writer_max_retries(params)) {
+        VC_SCHED_WRITER_RETRY(read_while_writer_retry_delay(params));
       } else {
         return openReadFromWriterFailure(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<Event *>(-err));
       }
@@ -269,8 +349,15 @@ CacheVC::openReadFromWriter(int event, Event *e)
   }
   OpenDirEntry *cod = od;
   od                = nullptr;
+  // The writer changes its state under its own mutex only.
+  CACHE_TRY_LOCK(writer_lock, write_vc->mutex, mutex->thread_holding);
+  if (!writer_lock.is_locked()) {
+    DDbg(dbg_ctl_cache_read_agg, "%p: key: %X lock miss", this, first_key.slice32(1));
+    VC_SCHED_WRITER_LOCK_RETRY();
+  }
   // someone is currently writing the document
   if (write_vc->closed < 0) {
+    MUTEX_RELEASE(writer_lock);
     MUTEX_RELEASE(lock);
     write_vc = nullptr;
     // writer aborted, continue as if there is no writer
@@ -280,20 +367,15 @@ CacheVC::openReadFromWriter(int event, Event *e)
   // allow reading from unclosed writer for http requests only.
   ink_assert(frag_type == CACHE_FRAG_TYPE_HTTP || write_vc->closed);
   if (!write_vc->closed && !write_vc->fragment) {
-    if (!cache_config_read_while_writer || frag_type != CACHE_FRAG_TYPE_HTTP ||
-        writer_lock_retry >= cache_config_read_while_writer_max_retries) {
+    if (!is_read_while_writer_enabled(params) || frag_type != CACHE_FRAG_TYPE_HTTP ||
+        writer_lock_retry >= read_while_writer_max_retries(params)) {
+      MUTEX_RELEASE(writer_lock);
       MUTEX_RELEASE(lock);
       return openReadFromWriterFailure(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<Event *>(-err));
     }
     DDbg(dbg_ctl_cache_read_agg, "%p: key: %X writer: closed:%d, fragment:%d, retry: %d", this, first_key.slice32(1),
          write_vc->closed, write_vc->fragment, writer_lock_retry);
-    VC_SCHED_WRITER_RETRY();
-  }
-
-  CACHE_TRY_LOCK(writer_lock, write_vc->mutex, mutex->thread_holding);
-  if (!writer_lock.is_locked()) {
-    DDbg(dbg_ctl_cache_read_agg, "%p: key: %X lock miss", this, first_key.slice32(1));
-    VC_SCHED_WRITER_LOCK_RETRY();
+    VC_SCHED_WRITER_RETRY(read_while_writer_retry_delay(params));
   }
   MUTEX_RELEASE(lock);
 
@@ -443,6 +525,11 @@ CacheVC::openReadClose(int event, Event * /* e ATS_UNUSED */)
     }
     set_io_not_in_progress();
   }
+  // begin_read never preserves a single-fragment document, so unless it was marked for evacuation there is no stripe
+  // state to release.
+  if (f.single_fragment && !f.hit_evacuate) {
+    return free_CacheVC(this);
+  }
   CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
   if (!lock.is_locked()) {
     VC_SCHED_LOCK_RETRY();
@@ -517,11 +604,11 @@ CacheVC::openReadReadDone(int event, Event *e)
         DDbg(dbg_ctl_cache_read_agg, "%p: key: %X ReadRead writer aborted: %" PRId64, this, first_key.slice32(1), vio.ndone);
         goto Lerror;
       }
-      if (writer_lock_retry < cache_config_read_while_writer_max_retries) {
+      if (writer_lock_retry < read_while_writer_max_retries(params)) {
         DDbg(dbg_ctl_cache_read_agg, "%p: key: %X ReadRead retrying: %" PRId64, this, first_key.slice32(1), vio.ndone);
         ATS_PROBE6(cache_rww_reader_starve, stripe->fd, reinterpret_cast<intptr_t>(this), first_key.slice64(0), vio.ndone, doc_len,
                    writer_lock_retry);
-        VC_SCHED_WRITER_RETRY(); // wait for writer
+        VC_SCHED_WRITER_RETRY(read_while_writer_retry_delay(params)); // wait for writer
       } else {
         DDbg(dbg_ctl_cache_read_agg, "%p: key: %X ReadRead retries exhausted, bailing..: %" PRId64, this, first_key.slice32(1),
              vio.ndone);
@@ -748,7 +835,7 @@ Lread: {
     }
     DDbg(dbg_ctl_cache_read_agg, "%p: key: %X ReadMain retrying: %" PRId64, this, first_key.slice32(1), vio.ndone);
     SET_HANDLER(&CacheVC::openReadMain);
-    VC_SCHED_WRITER_RETRY();
+    VC_SCHED_WRITER_RETRY(read_while_writer_retry_delay(params));
   }
   if (is_action_tag_set("cache")) {
     ink_release_assert(false);

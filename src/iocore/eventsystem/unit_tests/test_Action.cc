@@ -26,6 +26,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <atomic>
+#include <type_traits>
 
 using inkevent_test::CountingContinuation;
 using inkevent_test::EventProcessorListener;
@@ -197,6 +198,14 @@ TEST_CASE("Action::cancel_action sets the cancelled flag without invoking a deri
   REQUIRE(derived.derived_cancel_calls.load() == 0);
 }
 
+TEST_CASE("An Action can be neither copied nor moved", "[inkevent][action]")
+{
+  STATIC_REQUIRE_FALSE(std::is_copy_constructible_v<Action>);
+  STATIC_REQUIRE_FALSE(std::is_copy_assignable_v<Action>);
+  STATIC_REQUIRE_FALSE(std::is_move_constructible_v<Action>);
+  STATIC_REQUIRE_FALSE(std::is_move_assignable_v<Action>);
+}
+
 TEST_CASE("Destroying an Action that is bound to a Continuation drops its retained ProxyMutex reference", "[inkevent][action]")
 {
   Ptr<ProxyMutex>      mutex{new_ProxyMutex()};
@@ -218,6 +227,14 @@ TEST_CASE("MAKE_ACTION_RESULT encodes a small integer with the low bit set so ca
   Action *s = MAKE_ACTION_RESULT(7);
   REQUIRE((reinterpret_cast<uintptr_t>(s) & 1u) == 1u);
   REQUIRE(reinterpret_cast<uintptr_t>(s) == ((7u << 1) + 1u));
+}
+
+TEST_CASE("MAKE_ACTION_RESULT encodes the value of its entire argument expression", "[inkevent][action]")
+{
+  bool const select_first = GENERATE(true, false);
+
+  REQUIRE(reinterpret_cast<uintptr_t>(MAKE_ACTION_RESULT(select_first ? 3u : 4u)) == (select_first ? 7u : 9u));
+  REQUIRE(reinterpret_cast<uintptr_t>(MAKE_ACTION_RESULT(4u | 2u)) == 13u);
 }
 
 TEST_CASE("ACTION_RESULT_DONE and ACTION_IO_ERROR are distinct sentinels with the low bit set", "[inkevent][action]")

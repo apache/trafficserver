@@ -167,3 +167,15 @@ TEST_CASE("arena does not reclaim allocations freed in allocation order", "[libt
 
   CHECK(static_cast<void *>(arena.str_alloc(20)) != static_cast<void *>(name));
 }
+
+TEST_CASE("arena allocates a string larger than 2 GB", "[libts][arena]")
+{
+  Arena        arena;
+  size_t const len = size_t{1} << 31;
+  char        *str = arena.str_alloc(len);
+
+  REQUIRE(str != nullptr);
+  REQUIRE(arena.str_length(str) == len);
+  str[0]       = 'a';
+  str[len - 1] = 'z';
+}

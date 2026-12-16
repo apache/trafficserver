@@ -183,8 +183,11 @@ new object. |TS| sent the updated object to the client.
 
 .. _crc-tcp-swapfail:
 
-TCP_SWAPFAIL
-------------
+TCP_SWAPFAIL_MISS
+-----------------
+
+Use ``TCP_SWAPFAIL_MISS`` when filtering the ``crc`` (cache result code)
+log field.
 
 The object was in the cache but could not be accessed. The client
 did not receive the object.

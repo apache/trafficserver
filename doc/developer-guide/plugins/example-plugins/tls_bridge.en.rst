@@ -110,6 +110,11 @@ useful case.
       The Ingress |TS| also needs ``proxy.config.http.server_ports`` configured to have proxy ports
       to which the Client can connect.
 
+   *  The default :file:`ip_allow.yaml` denies inbound ``CONNECT`` from every address except
+      ``127.0.0.1`` and ``::1``. The Ingress |TS| must allow ``CONNECT`` from its Clients, and the
+      Peer |TS| must allow it from the Ingress |TS|. See :ref:`allowing CONNECT from client
+      networks <ip-allow-forward-proxy-connect>`.
+
 #. By default |TS| requires remap in order to allow to outbound request to the peer. To disable this
    requirement and allow all connections, use the setting:
 

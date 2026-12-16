@@ -90,6 +90,8 @@ def test_stats_over_http_prometheus_cache(ats_factory: ATSFactory, services: Ser
         {
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.debug.tags": "test_metrics|stats_over_http",
+            # The records[] check below needs each render's count of renders to be visible to the next render.
+            "proxy.config.stats.deferred_counters": 0,
         }
     )
     for path, options in [

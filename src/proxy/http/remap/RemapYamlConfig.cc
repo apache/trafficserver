@@ -22,6 +22,7 @@
  */
 
 #include "proxy/http/remap/RemapYamlConfig.h"
+#include "proxy/hdrs/MethodMatch.h"
 
 #include "mgmt/config/ConfigContextDiags.h"
 
@@ -139,9 +140,7 @@ remap_validate_yaml_filter_args(acl_filter_rule **rule_pp, const YAML::Node &nod
 
   // Parse method
   auto parse_method = [&](const std::string &method_str) {
-    int m = hdrtoken_tokenize(method_str.c_str(), method_str.length(), nullptr) - HTTP_WKSIDX_CONNECT;
-
-    if (m >= 0 && m < HTTP_WKSIDX_METHODS_CNT) {
+    if (int const m = acl_config_method_index(method_str); m >= 0) {
       rule->standard_method_lookup[m] = true;
     } else {
       Dbg(dbg_ctl_url_rewrite, "[validate_filter_args] Using nonstandard method [%s]", method_str.c_str());

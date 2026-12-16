@@ -155,14 +155,7 @@ make_vol_map(Stripe *stripe)
   return vol_map;
 }
 
-int CacheVC::size_to_init = -1;
-
-CacheVC::CacheVC()
-{
-  // Initialize Region C
-  size_to_init = sizeof(CacheVC) - reinterpret_cast<size_t>(&(static_cast<CacheVC *>(nullptr))->vio);
-  memset(reinterpret_cast<void *>(&vio), 0, size_to_init);
-}
+CacheVC::CacheVC() {}
 
 VIO *
 CacheVC::do_io_read(Continuation *c, int64_t nbytes, MIOBuffer *abuf)
@@ -360,7 +353,7 @@ CacheVC::unmarshal_http_info(Doc *doc, Ptr<IOBufferData> &buf)
 
 // [amc] I think this is where all disk reads from cache funnel through here.
 int
-CacheVC::handleReadDone(int event, Event * /* e ATS_UNUSED */)
+CacheVC::handleReadDone(int event, void * /* data ATS_UNUSED */)
 {
   cancel_trigger();
   ink_assert(this_ethread() == mutex->thread_holding);

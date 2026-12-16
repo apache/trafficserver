@@ -23,6 +23,7 @@
 
 #include "tscore/ink_platform.h"
 #include "tscore/ink_memory.h"
+#include "tscore/ink_error.h"
 #include "tscore/Allocator.h"
 #include "tscore/Arena.h"
 #include <cassert>
@@ -37,7 +38,7 @@ static Allocator defaultSizeArenaBlock("ArenaBlock", DEFAULT_ALLOC_SIZE);
   -------------------------------------------------------------------------*/
 
 static inline ArenaBlock *
-blk_alloc(int size)
+blk_alloc(size_t size)
 {
   ArenaBlock *blk;
 
@@ -60,7 +61,7 @@ blk_alloc(int size)
 static inline void
 blk_free(ArenaBlock *blk)
 {
-  int size;
+  size_t size;
 
   size = blk->m_heap_end - &blk->data[0];
   if (size == DEFAULT_BLOCK_SIZE) {
@@ -94,9 +95,9 @@ block_alloc(ArenaBlock *block, size_t size, size_t alignment)
 void *
 Arena::alloc(size_t size, size_t alignment)
 {
-  ArenaBlock  *b;
-  unsigned int block_size;
-  void        *mem;
+  ArenaBlock *b;
+  size_t      block_size;
+  void       *mem;
 
   ink_assert((alignment & (alignment - 1)) == 0);
 
@@ -109,7 +110,12 @@ Arena::alloc(size_t size, size_t alignment)
     b = b->next;
   }
 
-  block_size = static_cast<unsigned int>(size * 1.5);
+  // The block size and the block header must not wrap.
+  if (size > (SIZE_MAX - sizeof(ArenaBlock)) / 2) {
+    ink_abort("couldn't allocate an arena block for %zu bytes", size);
+  }
+
+  block_size = size + size / 2;
   if (block_size < DEFAULT_BLOCK_SIZE) {
     block_size = DEFAULT_BLOCK_SIZE;
   }

@@ -103,6 +103,74 @@ Field                  Type          Description
 
    If ``record_name`` and ``record_name_regex`` are both provided, the server will not use any of them. Only one should be provided.
 
+.. note::
+
+   Matching a ``record_name_regex`` against a record name is capped at a number of backtracking
+   steps, because the expression is run against every registered name and the handler is not
+   restricted. The cap is sized from the name: the square of its length, at least 1,024 and at most
+   50,000, so a short name gets far fewer steps than a long one. A name the match stops on before
+   reaching a verdict, whether at that cap or for another reason, yields no verdict; the record is
+   then omitted from the result and the lookup is a partial one.
+
+   The cap applies to each position the expression is tried from, not to the name as a whole. For an
+   unanchored expression |TS| gets the whole budget again at every start offset, so matching one name
+   can cost up to its length times the cap. Bounding what a whole lookup may cost is a separate
+   matter and is not what this cap does.
+
+   The budget admits two wildcards composing over a whole name, which is the most expensive shape an
+   ordinary expression needs: that costs about half the square of the run, leaving roughly twice the
+   room it uses. Adding ambiguity past that point -- a third ``.*``, or an optional separator between
+   two of them -- can exceed it, so such an expression may be reported as a partial lookup on names
+   a flat 50,000 step cap resolved. Whether it does depends on the shape, on the name's length, and
+   on whether the expression was JIT compiled, so it is not a bright line. Either keep to two
+   ambiguous parts, or anchor the expression on a literal prefix, which shortens the run that
+   backtracks rather than raising the budget.
+
+   A partial lookup still succeeds: the records that were resolved are returned in the usual
+   ``recordList``, and an entry is added to ``errorList`` reporting that the list is incomplete,
+   with code ``LOOKUP_INCOMPLETE`` (see :ref:`RecordErrorObject-Enum`). A client that ignores
+   ``errorList`` cannot tell a truncated result from one where nothing matched.
+
+   The response says only that the list is incomplete, not by how much. The count of undecided
+   names goes to :file:`diags.log`, and that line is throttled per call site by
+   :ts:cv:`proxy.config.log.throttling_interval_msec`, so a second truncated lookup inside that
+   interval is reported to its own caller but contributes no count to the log.
+
+   What is reported is narrower than "the lookup was expensive", and the difference matters when
+   reading ``errorList``. The cap counts backtracking steps, and the report is driven by the error
+   codes that signal a match stopped before reaching a verdict. The cost of a step is a
+   property of the expression, so an expression can consume a great deal of work while every name
+   still reaches an ordinary verdict; such a lookup is complete and correct, and reports nothing.
+   A non-zero ``errorList`` therefore means "known partial", but an empty one does not mean
+   "inexpensive".
+
+   No list of safe constructs is offered here, because none would be accurate. Nested
+   quantification and recursion, such as ``^([a-z.]+)+[~=]`` or ``^(?:(?R)|[a-z.])*[~=]``, are
+   shapes the engine gives up on for the short names a |TS| build registers, but they are not the
+   only expensive ones, and anchoring does not exempt an expression. Bounding the work a lookup may cost, as distinct from
+   the steps one match may take, is tracked separately.
+
+.. note::
+
+   One request is answered with at most 10,000 records in total, counted across every element of
+   every message in the request. The limit exists because a single element may match the whole
+   store, so without it the response grows with the number of elements multiplied by the size of
+   the store, and the response is built in memory before any of it is written.
+
+   Reaching the limit is not an error. The records collected up to that point are returned in the
+   usual ``recordList``, no record is returned half-built, and an entry with code
+   ``RESPONSE_TRUNCATED`` (see :ref:`RecordErrorObject-Enum`) is added to ``errorList``. A client
+   that ignores ``errorList`` cannot tell a truncated result from a complete one. The limit bounds
+   what one request accumulates, not what one element costs: an element is still matched against
+   the whole store before any of its matches are counted.
+
+   The limit is not configurable. On a default instance one element matching every record returns
+   on the order of a thousand, so a lookup there stays well inside it. It is reachable by a single
+   element on an instance whose metric store is large: the metric store is not bounded the way the
+   config store is, and a plugin that registers metrics per host or per remap rule can take it past
+   10,000. Such a lookup is answered with the first 10,000 records and a ``RESPONSE_TRUNCATED``
+   entry.
+
 
 Example:
 
@@ -332,6 +400,34 @@ The following errors could be generated when requesting record from the server.
    .. enumerator:: INVALID_INCOMING_DATA = 2008
 
       This could be caused by an invalid value in the incoming request which may cause the parser to fail.
+
+   .. enumerator:: RECORD_READ_ONLY = 2009
+
+      The record is read-only and cannot be modified through the management interface.
+
+   .. enumerator:: RECORD_NO_ACCESS = 2010
+
+      The record is not accessible through the management interface.
+
+   .. enumerator:: LOOKUP_INCOMPLETE = 2011
+
+      Matching the supplied ``record_name_regex`` was abandoned for some record names before a
+      verdict was reached, so the returned ``recordList`` is a partial one. The step limit is the
+      usual reason, but not the only one: a recursive expression exhausts the regex engine's stack
+      first, and the outcome is the same. Like ``RESPONSE_TRUNCATED`` below, and unlike the codes
+      above it, this does not mean the lookup failed: the records that were resolved are returned
+      alongside it.
+
+   .. enumerator:: RESPONSE_TRUNCATED = 2012
+
+      The request reached the number of records one response may carry, so the remaining records
+      were not collected and the returned ``recordList`` is a partial one. Like
+      ``LOOKUP_INCOMPLETE`` this does not mean the lookup failed. The two are kept distinct because
+      they report different things about the same response and can appear in it together: that one
+      says a pattern was abandoned on some names, this one says the response ran out of room, which
+      is a property of the request's size. When this one appears, the elements behind the
+      truncation were not looked at, so it says nothing about whether their names would have been
+      decided.
 
 
 .. _RecordRequestObject:
@@ -1184,7 +1280,7 @@ Field               Type          Description
 
 ``traffic_ctl`` maps ``--count all`` to ``count: 0`` in the RPC request. The server keeps a
 rolling history of the last 100 reloads — when the limit is reached, the oldest entry is evicted
-to make room for new ones. ``count: 0`` returns the full history, most recent first.
+to make room for new ones. ``count: 0`` returns the full history, oldest first.
 
 
 Result

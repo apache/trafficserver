@@ -66,6 +66,11 @@ CacheTestHandler::handle_cache_event(int event, CacheTestBase *base)
   case CACHE_EVENT_OPEN_WRITE_FAILED:
   case VC_EVENT_ERROR:
     if (_expect_fail) {
+      // The read test is only scheduled once the write completes, so when the
+      // write fails nothing else will ever free it.
+      if (base == this->_wt) {
+        delete this->_rt;
+      }
       base->close();
       delete this;
       break;
