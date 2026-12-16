@@ -346,7 +346,6 @@ public:
   void             execute() override;
   void             execute_regular();
   ink_hrtime       process_queue(Que(Event, link) * NegativeQueue, int *ev_count, ink_hrtime event_time);
-  bool             file_local_queue(Que(Event, link) * NegativeQueue, int *ev_count, ink_hrtime event_time);
   ink_hrtime       process_event(Event *e, int calling_code, ink_hrtime event_time);
   void             free_event(Event *e);
   LoopTailHandler *tail_cb = &DEFAULT_TAIL_HANDLER;
@@ -596,6 +595,13 @@ private:
   void cons_common();
 
   EventStatistics fire_ready_events(ink_hrtime loop_start_time);
+
+  /** Like @c process_queue, but puts the immediate events back in the local queue instead of running them.
+
+      They run, and are counted, in the next turn's first @c process_queue.
+      @return @c true if any immediate event was put back.
+  */
+  bool file_local_queue(Que(Event, link) * NegativeQueue, int *ev_count, ink_hrtime event_time);
 
   ink_hrtime get_sleep_time(EventStatistics const &statistics, Metrics::Slice *current_slice);
 
