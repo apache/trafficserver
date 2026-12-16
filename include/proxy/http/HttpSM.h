@@ -510,6 +510,7 @@ private:
   HttpTunnelProducer *setup_cache_read_transfer();
   bool                is_rww_fill_eligible() const;
   bool                is_in_rww_fill_mode() const;
+  bool                is_rww_fill_origin_failure();
   void                start_rww_fill();
   HttpTunnelProducer *setup_rww_fill_server_transfer();
   HttpTunnelProducer *setup_rww_fill_cache_read_transfer(CacheVConnection *reader);

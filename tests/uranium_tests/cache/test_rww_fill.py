@@ -28,7 +28,7 @@ import struct
 import sys
 import time
 from typing import Any, Mapping
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import h2.config
 import h2.connection
@@ -98,17 +98,18 @@ class Proxy:
     def log_codes(self, target: str, count: int, timeout: float = 10) -> list[str]:
         """Wait for the access log to show a number of transactions for a target, and return their result codes.
 
-        :param target: Request path and query.
+        :param target: Request target; only its path is matched.
         :param count: Number of transactions to wait for.
         :param timeout: Seconds to wait for them.
         """
         log = self.ats.log_directory / "rww.log"
+        path = urlsplit(target).path
         deadline = time.monotonic() + timeout
         codes: list[str] = []
         while time.monotonic() < deadline:
             if log.exists():
                 lines = log.read_text(encoding="utf-8").splitlines()
-                codes = [line.split()[-1] for line in lines if target.split("?")[0] in line]
+                codes = [line.split()[-1] for line in lines if urlsplit(line.split()[0]).path == path]
                 if len(codes) >= count:
                     break
             time.sleep(0.1)
@@ -777,6 +778,7 @@ def test_origin_cut_while_waiting(ats_factory: ATSFactory, services: ServiceFact
         config_files={"rww_fill_send_response.conf": "cond %{SEND_RESPONSE_HDR_HOOK}\n  set-header X-Send-Response-Hook seen\n"},
     )
     target = f"/cut-waiting?size={LARGE_SIZE}&cut_after=1000"
+    read_errors_before = metric(proxy, "proxy.process.http.cache_read_errors")
     response = fetch(proxy, target)
     second = fetch(proxy, target)
 
@@ -789,6 +791,9 @@ def test_origin_cut_while_waiting(ats_factory: ATSFactory, services: ServiceFact
     assert second.status == 502
     assert len(proxy.events(target, "request")) == 2
     assert proxy.fill_count() == 2
+    # The origin was reached and cut the body, which the log keeps rather than a connect failure.
+    assert proxy.log_codes(target, 2) == ["ERR_READ_ERROR", "ERR_READ_ERROR"]
+    assert metric(proxy, "proxy.process.http.cache_read_errors") == read_errors_before
 
     control = fetch(proxy, f"/cut-waiting-control?size={MEDIUM_SIZE}")
 
@@ -1097,6 +1102,34 @@ def test_cache_write_failure_while_reading(ats_factory: ATSFactory, services: Se
     assert len(response.body) < size
     codes = proxy.log_codes(target, 1)
     assert codes and codes[0].startswith("TCP_SWAPFAIL"), codes
+
+
+def test_cache_write_failure_while_waiting(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """A cache write that fails before the client's reader opens gives a 502 that is logged as a cache failure.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory for the origin process.
+    """
+    # max_doc_size takes effect at the next config update, which by default can come after the body has started.
+    proxy = start_proxy(ats_factory, services, records={"proxy.config.config_update_interval_ms": 100})
+    target = f"/write-fails-waiting?size={MEDIUM_SIZE}&delay_body=3"
+    read_errors_before = metric(proxy, "proxy.process.http.cache_read_errors")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(fetch, proxy, target)
+        # max_doc_size also keeps a response out of fill mode, so lower it only once the fill has started.
+        deadline = time.monotonic() + 10
+        while proxy.fill_count() == 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert proxy.fill_count() == 1
+        # Lowering the limit below one fragment before the body arrives makes the writer's first fragment fail.
+        result = proxy.ats.traffic_ctl("config", "set", "proxy.config.cache.max_doc_size", str(FRAGMENT_SIZE // 2))
+        assert result.returncode == 0, result.output
+        response = future.result()
+
+    assert response.status == 502
+    assert proxy.fill_count() == 1
+    assert proxy.log_codes(target, 1) == ["TCP_SWAPFAIL_MISS"]
+    assert metric(proxy, "proxy.process.http.cache_read_errors") == read_errors_before + 1
 
 
 def test_origin_chunked_truncation_while_reading(ats_factory: ATSFactory, services: ServiceFactory) -> None:

@@ -4191,14 +4191,7 @@ HttpSM::tunnel_handler_cache_read(int event, HttpTunnelProducer *p)
     }
     if (is_size_known || event == VC_EVENT_ERROR) {
       // Abnormal termination.
-      bool is_origin_failure = false;
-      if (is_in_rww_fill_mode()) {
-        HttpTunnelProducer const *server = tunnel.get_producer(server_txn);
-        // A failed cache write also stops the server producer, but that one is a cache failure.
-        is_origin_failure = t_state.cache_info.write_status != HttpTransact::CacheWriteStatus_t::ERROR && server != nullptr &&
-                            !server->alive && (!server->read_success || server->chunked_handler.truncation);
-      }
-      if (!is_origin_failure) {
+      if (!is_in_rww_fill_mode() || !is_rww_fill_origin_failure()) {
         t_state.squid_codes.log_code = SquidLogCode::TCP_SWAPFAIL;
         Metrics::Counter::increment(http_rsb.cache_read_errors);
       }
@@ -8251,6 +8244,17 @@ HttpSM::start_rww_fill()
   tunnel.tunnel_run(p);
 }
 
+/// Whether the fill stopped because the origin failed rather than the cache.
+bool
+HttpSM::is_rww_fill_origin_failure()
+{
+  HttpTunnelProducer const *server = tunnel.get_producer(server_txn);
+
+  // A failed cache write also stops the server producer, but that one is a cache failure.
+  return t_state.cache_info.write_status != HttpTransact::CacheWriteStatus_t::ERROR && server != nullptr && !server->alive &&
+         (!server->read_success || server->chunked_handler.truncation);
+}
+
 HttpTunnelProducer *
 HttpSM::setup_rww_fill_server_transfer()
 {
@@ -8365,12 +8369,21 @@ HttpSM::state_rww_fill_wait(int event, void * /* data ATS_UNUSED */)
   case CACHE_EVENT_OPEN_READ_FAILED: {
     SMDbg(dbg_ctl_http_rww_fill, "rww fill: reader failed, error %d", rww_read_cache_sm.get_last_error());
     rww_fill_reader_state = RWWFillReaderState::OPEN_FAILED;
+    // Killing the tunnel drops the server producer, which tells an origin failure from a cache one.
+    bool const is_origin_failure = is_rww_fill_origin_failure();
     tunnel.kill_tunnel();
     // The origin's response never reached the client, so the 502 takes none of its fields. Its SEND_RESPONSE_HDR hooks
-    // have run, and run again for the 502 as for any error response.
+    // have run, and run again for the 502 as for any error response. A 502 logs as a connect failure, but the origin was
+    // reached, so the log keeps the origin's codes, or logs a cache failure as it does once the client is reading.
+    HttpTransact::SquidLogInfo const squid_codes = t_state.squid_codes;
     t_state.hdr_info.client_response.fields_clear();
     t_state.http_return_code = HTTPStatus::BAD_GATEWAY;
     HttpTransact::build_error_response(&t_state, HTTPStatus::BAD_GATEWAY, "Cache Fill Failed", "cache#read_error");
+    t_state.squid_codes = squid_codes;
+    if (!is_origin_failure) {
+      t_state.squid_codes.log_code = SquidLogCode::TCP_SWAPFAIL;
+      Metrics::Counter::increment(http_rsb.cache_read_errors);
+    }
     set_next_state();
     break;
   }
