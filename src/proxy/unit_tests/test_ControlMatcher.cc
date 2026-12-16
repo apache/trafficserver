@@ -29,6 +29,7 @@
 #include "tscore/ink_memory.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <string>
 #include <string_view>
@@ -152,31 +153,48 @@ TEST_CASE("RegexMatcher rejects a bad pattern at a reused slot", "[ControlMatche
   CHECK_FALSE(result.never_cache);
 }
 
+namespace
+{
+constexpr bool INTERNAL_REQUEST = true; ///< The request is an internal transaction, such as a plugin's.
+
+struct InternalCase {
+  char const *description;         ///< What the case exercises.
+  bool        is_internal_rule;    ///< The rule's @c internal value.
+  bool        is_internal_request; ///< Whether the request is internal.
+  bool        is_never_cache;      ///< Whether the rule applies, making the response never-cache.
+};
+} // namespace
+
 TEST_CASE("Yaml cache rules distinguish internal and external requests", "[ControlMatcher]")
 {
-  for (bool const internal : {false, true}) {
-    UrlMatcher<CacheControlRecord, CacheControlResult> matcher{"CacheControl", "cache.yaml"};
-    std::string                                        config =
-      std::string{"url=http://example.com/exact internal="} + (internal ? "true" : "false") + " yaml_rule=true yaml_cache=never";
-    matcher_line line;
+  auto const test = GENERATE(values<InternalCase>({
+    {"external rule, external request", !INTERNAL_REQUEST, !INTERNAL_REQUEST, true },
+    {"external rule, internal request", !INTERNAL_REQUEST, INTERNAL_REQUEST,  false},
+    {"internal rule, external request", INTERNAL_REQUEST,  !INTERNAL_REQUEST, false},
+    {"internal rule, internal request", INTERNAL_REQUEST,  INTERNAL_REQUEST,  true },
+  }));
+  CAPTURE(test.description);
 
-    matcher.AllocateSpace(1);
-    parse_line(config.data(), line, 1);
+  UrlMatcher<CacheControlRecord, CacheControlResult> matcher{"CacheControl", "cache.yaml"};
+  std::string config = std::string{"url=http://example.com/exact internal="} + (test.is_internal_rule ? "true" : "false") +
+                       " yaml_rule=true yaml_cache=never";
+  matcher_line line;
 
-    Result result = matcher.NewEntry(&line);
+  matcher.AllocateSpace(1);
+  parse_line(config.data(), line, 1);
 
-    REQUIRE_FALSE(result.failed());
-    for (bool const internal_request : {false, true}) {
-      TestRequestData    request{"http://example.com/exact"};
-      HTTPHdr            request_header;
-      CacheControlResult cache_result;
+  Result result = matcher.NewEntry(&line);
 
-      request.hdr          = &request_header;
-      request.internal_txn = internal_request;
-      matcher.Match(&request, &cache_result);
-      CHECK(cache_result.never_cache == (internal_request == internal));
-    }
-  }
+  REQUIRE_FALSE(result.failed());
+
+  TestRequestData    request{"http://example.com/exact"};
+  HTTPHdr            request_header;
+  CacheControlResult cache_result;
+
+  request.hdr          = &request_header;
+  request.internal_txn = test.is_internal_request;
+  matcher.Match(&request, &cache_result);
+  CHECK(cache_result.never_cache == test.is_never_cache);
 }
 
 namespace
@@ -298,4 +316,34 @@ TEST_CASE("Legacy cache rules with overlapping dest_ip ranges use the later rang
   auto const result = match(table, "http://example.com/", "10.0.0.5");
   CHECK_FALSE(result.never_cache);
   CHECK(result.revalidate_after == 3600);
+}
+
+TEST_CASE("A table build counts the rules it rejects", "[ControlMatcher]")
+{
+  CacheControlTable table{"proxy.config.cache.control.filename", "CacheControl", &http_dest_tags, YAML_TABLE_FLAGS};
+
+  build_table(table, "url=http://example.com/a port=http yaml_rule=true yaml_cache=never\n"
+                     "url=http://example.com/a yaml_rule=true yaml_ttl_in_cache=1d\n");
+
+  CHECK(table.m_numRejectedEntries == 1);
+
+  build_table(table, "url=http://example.com/a yaml_rule=true yaml_ttl_in_cache=1d\n");
+
+  CHECK(table.m_numRejectedEntries == 0);
+}
+
+TEST_CASE("Legacy cache rules reject the generated yaml_rule label", "[ControlMatcher]")
+{
+  UrlMatcher<CacheControlRecord, CacheControlResult> matcher{"CacheControl", "cache.config"};
+  char                                               config[] = "url=http://example.com/exact yaml_rule=true yaml_cache=never";
+  matcher_line                                       line;
+
+  matcher.AllocateSpace(1);
+  parse_line(config, line, 1);
+  line.config_file_path = "/etc/trafficserver/cache.config";
+
+  Result result = matcher.NewEntry(&line);
+
+  CHECK(result.failed());
+  CHECK(matcher.num_el == 0);
 }

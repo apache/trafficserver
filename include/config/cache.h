@@ -63,6 +63,9 @@ struct CacheMatch {
 
   /// @return @c true if the rule has no match restrictions.
   bool empty() const;
+
+  /// Rules compare equal when they select requests with the same fields and values.
+  bool operator==(CacheMatch const &) const = default;
 };
 
 /// Cache policy applied by a matching rule.

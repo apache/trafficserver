@@ -23,9 +23,11 @@
 
 #include "config/cache.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cctype>
 #include <cerrno>
+#include <cstdio>
 #include <set>
 #include <string>
 #include <system_error>
@@ -33,8 +35,11 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include "swoc/TextView.h"
+#include "swoc/bwf_base.h"
 #include "swoc/swoc_file.h"
 #include "tscore/MatcherUtils.h"
+#include "tscore/ink_inet.h"
 #include "tsutil/ts_diag_levels.h"
 
 namespace
@@ -192,73 +197,206 @@ parse_cookie_mode(std::string_view text, int &value)
   return result.ec == std::errc{} && result.ptr == text.data() + text.size() && value >= 0 && value <= 4;
 }
 
+/**
+ * Split a cache.config line into its label and value pairs.
+ *
+ * This uses the same tokenizer traffic_server used to read cache.config, so the
+ * converter accepts and rejects exactly the lines that ATS did.
+ *
+ * @param[in] line The line, without its line ending.
+ * @param[out] tokens The label and value pairs, in line order.
+ * @param[out] error Why the line was rejected.
+ * @return @c true if the line was tokenized.
+ */
 bool
 tokenize_legacy_line(std::string_view line, std::vector<LegacyToken> &tokens, std::string &error)
 {
-  std::size_t pos = 0;
+  std::string  buffer{line};
+  matcher_line parsed;
 
-  while (pos < line.size()) {
-    while (pos < line.size() && std::isspace(static_cast<unsigned char>(line[pos]))) {
-      ++pos;
-    }
-    if (pos == line.size() || line[pos] == '#') {
-      return true;
-    }
-
-    std::size_t const key_start = pos;
-    while (pos < line.size() && line[pos] != '=' && !std::isspace(static_cast<unsigned char>(line[pos]))) {
-      ++pos;
-    }
-    if (pos == key_start || pos == line.size() || line[pos] != '=') {
-      error = "expected key=value";
-      return false;
-    }
-
-    LegacyToken token;
-    token.key.assign(line.substr(key_start, pos - key_start));
-    ++pos;
-
-    if (pos < line.size() && (line[pos] == '"' || line[pos] == '\'')) {
-      char const quote  = line[pos++];
-      bool       closed = false;
-
-      while (pos < line.size()) {
-        char const c = line[pos++];
-        if (c == quote) {
-          closed = true;
-          break;
-        }
-        if (c == '\\' && pos < line.size()) {
-          token.value.push_back(line[pos++]);
-        } else {
-          token.value.push_back(c);
-        }
-      }
-
-      if (!closed) {
-        error = "unterminated quoted value";
-        return false;
-      }
-      if (pos < line.size() && !std::isspace(static_cast<unsigned char>(line[pos])) && line[pos] != '#') {
-        error = "unexpected text after quoted value";
-        return false;
-      }
-    } else {
-      std::size_t const value_start = pos;
-      while (pos < line.size() && !std::isspace(static_cast<unsigned char>(line[pos]))) {
-        ++pos;
-      }
-      token.value.assign(line.substr(value_start, pos - value_start));
-    }
-
-    if (token.value.empty()) {
-      error = "empty value for '" + token.key + "'";
-      return false;
-    }
-    tokens.push_back(std::move(token));
+  if (char const *parse_error = parseConfigLine(buffer.data(), &parsed, &http_dest_tags); parse_error != nullptr) {
+    error = parse_error;
+    return false;
   }
 
+  for (int i = 0; i < parsed.num_el; ++i) {
+    char const *label = parsed.line[0][i];
+    char const *value = parsed.line[1][i];
+
+    if (label == nullptr || value == nullptr || *value == '\0') {
+      error = std::string{"empty value for '"} + (label ? label : "") + "'";
+      return false;
+    }
+    tokens.push_back({label, value});
+  }
   return true;
+}
+
+/// URL schemes traffic_server recognizes in a @c scheme match.
+constexpr std::string_view URL_SCHEMES[] = {
+  "file",     "ftp",    "gopher", "http", "https", "ws",   "wss",   "mailto", "news", "nntp",
+  "prospero", "telnet", "tunnel", "wais", "pnm",   "rtsp", "rtspu", "mms",    "mmsu", "mmst",
+};
+
+/// Whether @a text is a port number, written as decimal digits only.
+bool
+parse_port(std::string_view text, int &port)
+{
+  auto const result = std::from_chars(text.data(), text.data() + text.size(), port);
+  return !text.empty() && result.ec == std::errc{} && result.ptr == text.data() + text.size() && port >= 0 && port <= 65535;
+}
+
+/// Whether @a text is a time of day, @c HH:MM or @c HH:MM:SS.
+bool
+is_time_of_day(std::string_view text)
+{
+  std::string const value{text};
+  int               hour   = 0;
+  int               minute = 0;
+  int               second = 0;
+
+  // coverity[secure_coding]
+  if (std::sscanf(value.c_str(), "%d:%d:%d", &hour, &minute, &second) != 3 &&
+      // coverity[secure_coding]
+      std::sscanf(value.c_str(), "%d:%d", &hour, &minute) != 2) {
+    return false;
+  }
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && second >= 0 && second <= 59;
+}
+
+/**
+ * Check the match modifiers whose values traffic_server would otherwise reject
+ * only when it builds the rule table.
+ *
+ * @param[in] match The rule's match fields.
+ * @param[in,out] errata Receives one error per invalid field.
+ * @param[in] where Names the rule in diagnostics, such as "cache rule at line 3".
+ * @return @c true if every checked field is valid.
+ */
+bool
+validate_match(config::CacheMatch const &match, swoc::Errata &errata, std::string_view where)
+{
+  bool is_valid = true;
+
+  auto const reject = [&](std::string_view key, std::string const &value, std::string_view reason) {
+    errata.note(ERRATA_ERROR_SEV, "{} has invalid {} '{}': {}", where, key, value, reason);
+    is_valid = false;
+  };
+
+  if (match.scheme) {
+    bool is_known = false;
+    for (auto const scheme : URL_SCHEMES) {
+      is_known = is_known || lowercase(*match.scheme) == scheme;
+    }
+    if (!is_known) {
+      reject(KEY_SCHEME, *match.scheme, "unknown scheme");
+    }
+  }
+  if (match.port) {
+    swoc::TextView range{*match.port};
+    swoc::TextView first = range.take_prefix_at('-');
+    int            start = 0;
+    int            end   = 0;
+
+    if (!parse_port(first, start) || (!range.empty() && !parse_port(range, end)) || (!range.empty() && end < start)) {
+      reject(KEY_PORT, *match.port, "expected a port or an ascending port range");
+    }
+  }
+  if (match.incoming_port) {
+    int port = 0;
+    if (!parse_port(*match.incoming_port, port)) {
+      reject(KEY_INCOMING_PORT, *match.incoming_port, "expected a port");
+    }
+  }
+  for (auto const &[key, value] : {
+         std::pair{KEY_DEST_IP, &match.dest_ip},
+         std::pair{KEY_SRC_IP,  &match.src_ip }
+  }) {
+    if (*value) {
+      std::string buffer{**value};
+      IpEndpoint  low;
+      IpEndpoint  high;
+
+      if (char const *error = ExtractIpRange(buffer.data(), &low.sa, &high.sa); error != nullptr) {
+        reject(key, **value, error);
+      }
+    }
+  }
+  if (match.time) {
+    swoc::TextView range{*match.time};
+    swoc::TextView first = range.take_prefix_at('-');
+
+    if (range.empty() || range.find('-') != swoc::TextView::npos || !is_time_of_day(first) || !is_time_of_day(range)) {
+      reject(KEY_TIME, *match.time, "expected a time range such as 08:00-17:30");
+    }
+  }
+
+  return is_valid;
+}
+
+/**
+ * Fold a later cache.config rule into an earlier one with the same match fields.
+ *
+ * cache.config applies every directive whose line matches, so two lines with
+ * the same match fields act as one rule. A later directive of the same kind
+ * replaces an earlier one, and ttl-in-cache overrides never-cache in either
+ * order.
+ *
+ * @param[in,out] earlier The rule that keeps its place in the converted file.
+ * @param[in] later The rule whose directives are folded in.
+ */
+void
+merge_legacy_actions(config::CacheAction &earlier, config::CacheAction const &later)
+{
+  auto const take = [](auto &target, auto const &source) {
+    if (source.has_value()) {
+      target = source;
+    }
+  };
+
+  take(earlier.cache, later.cache);
+  take(earlier.revalidate, later.revalidate);
+  take(earlier.pin_in_cache, later.pin_in_cache);
+  take(earlier.ttl_in_cache, later.ttl_in_cache);
+  take(earlier.ignore_no_cache, later.ignore_no_cache);
+  take(earlier.ignore_client_no_cache, later.ignore_client_no_cache);
+  take(earlier.ignore_server_no_cache, later.ignore_server_no_cache);
+  take(earlier.cache_responses_to_cookies, later.cache_responses_to_cookies);
+  if (earlier.ttl_in_cache && earlier.cache == config::CacheMode::NEVER) {
+    earlier.cache.reset();
+  }
+}
+
+/**
+ * Combine cache.config rules whose match fields are identical, so the
+ * first-match cache.yaml applies what cache.config applied to their requests.
+ *
+ * Rules keyed by @c url are left alone: cache.config discards a repeated url
+ * line, and first-match never reaches the later one either. For an identical
+ * @c dest_ip range cache.config keeps only the later line, so its directives
+ * replace the earlier one's.
+ *
+ * @param[in,out] rules The converted rules, in file order.
+ */
+void
+merge_identical_legacy_matches(config::CacheConfig &rules)
+{
+  config::CacheConfig merged;
+
+  for (auto &rule : rules) {
+    auto earlier = rule.match.url ? merged.end() : std::find_if(merged.begin(), merged.end(), [&](config::CacheRule const &kept) {
+      return kept.match == rule.match;
+    });
+
+    if (earlier == merged.end()) {
+      merged.push_back(std::move(rule));
+    } else if (rule.match.dest_ip) {
+      earlier->action = std::move(rule.action);
+    } else {
+      merge_legacy_actions(earlier->action, rule.action);
+    }
+  }
+  rules = std::move(merged);
 }
 
 void
@@ -482,6 +620,10 @@ CacheConfigParser::parse_yaml(std::string_view content) const
         result.errata.note(ERRATA_ERROR_SEV, "cache rule at line {} has multiple primary match keys", rule_node.Mark().line + 1);
         rule_is_valid = false;
       }
+      if (std::string where;
+          !validate_match(rule.match, result.errata, swoc::bwprint(where, "cache rule at line {}", rule_node.Mark().line + 1))) {
+        rule_is_valid = false;
+      }
 
       YAML::Node action{rule_node[KEY_ACTION]};
       if (!action || !action.IsMap()) {
@@ -550,6 +692,14 @@ CacheConfigParser::parse_yaml(std::string_view content) const
                            rule_node.Mark().line + 1);
         rule_is_valid = false;
       }
+      if (rule.action.ignore_no_cache.value_or(false) &&
+          (rule.action.ignore_client_no_cache == false || rule.action.ignore_server_no_cache == false)) {
+        result.errata.note(ERRATA_ERROR_SEV,
+                           "cache rule at line {} sets 'ignore_no_cache', which already ignores both client and server no-cache, "
+                           "with a client or server form set to false",
+                           rule_node.Mark().line + 1);
+        rule_is_valid = false;
+      }
       if (!rule.action.effective()) {
         result.errata.note(ERRATA_ERROR_SEV, "cache rule at line {} does not specify an effective action",
                            rule_node.Mark().line + 1);
@@ -579,11 +729,9 @@ CacheConfigParser::parse_legacy(std::string_view content) const
     offset                 = end == std::string_view::npos ? content.size() + 1 : end + 1;
     ++line_no;
 
+    // Like traffic_server, skip leading whitespace only and leave the rest of the line to the tokenizer.
     while (!line.empty() && std::isspace(static_cast<unsigned char>(line.front()))) {
       line.remove_prefix(1);
-    }
-    while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) {
-      line.remove_suffix(1);
     }
     if (line.empty() || line.front() == '#') {
       continue;
@@ -703,11 +851,15 @@ CacheConfigParser::parse_legacy(std::string_view content) const
       result.errata.note(ERRATA_ERROR_SEV, "cache.config line {} must have exactly one cache directive", line_no);
       rule_is_valid = false;
     }
+    if (std::string where; !validate_match(rule.match, result.errata, swoc::bwprint(where, "cache.config line {}", line_no))) {
+      rule_is_valid = false;
+    }
     if (rule_is_valid) {
       result.value.push_back(std::move(rule));
     }
   }
 
+  merge_identical_legacy_matches(result.value);
   return result;
 }
 

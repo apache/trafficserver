@@ -180,11 +180,11 @@ public:
   /**
    * @param[in] name Matcher name used in diagnostics.
    * @param[in] filename Configuration file name used in diagnostics.
-   * @param[in] keep_duplicates Whether rules with the same URL are all retained
+   * @param[in] is_keeping_duplicates Whether rules with the same URL are all retained
    * and offered to the request, rather than rejecting every rule after the
    * first. Rule records then decide precedence among the candidates.
    */
-  UrlMatcher(const char *name, const char *filename, bool keep_duplicates = false);
+  UrlMatcher(const char *name, const char *filename, bool is_keeping_duplicates = false);
   ~UrlMatcher();
 
   void   AllocateSpace(int num_entries);
@@ -201,9 +201,9 @@ public:
 
 private:
   std::unordered_multimap<std::string, int> url_ht;
-  char                                    **url_str         = nullptr; // array of url strings
-  int                                      *url_value       = nullptr; // array of posion of url strings
-  bool                                      keep_duplicates = false;
+  char                                    **url_str               = nullptr; // array of url strings
+  int                                      *url_value             = nullptr; // array of posion of url strings
+  bool                                      is_keeping_duplicates = false;
 };
 
 template <class Data, class MatchResult> class RegexMatcher : protected BaseMatcher<Data>
@@ -284,11 +284,11 @@ public:
   /**
    * @param[in] name Matcher name used in diagnostics.
    * @param[in] filename Configuration file name used in diagnostics.
-   * @param[in] keep_overlaps Whether every rule whose range covers an address
+   * @param[in] is_keeping_overlaps Whether every rule whose range covers an address
    * is retained and offered to the request, in configuration order. Otherwise a
    * later range replaces earlier ones for the addresses they share.
    */
-  IpMatcher(const char *name, const char *filename, bool keep_overlaps = false);
+  IpMatcher(const char *name, const char *filename, bool is_keeping_overlaps = false);
 
   void   AllocateSpace(int num_entries);
   Result NewEntry(matcher_line *line_info);
@@ -307,7 +307,7 @@ private:
   /// Rules covering each address range, in configuration order.
   using AddrMap = swoc::IPSpace<std::vector<Data *>>;
   AddrMap ip_addrs; // Data structure to do lookups
-  bool    keep_overlaps = false;
+  bool    is_keeping_overlaps = false;
 };
 
 #define ALLOW_HOST_TABLE       1 << 0
@@ -370,5 +370,7 @@ public:
   char                config_file_path[PATH_NAME_MAX];
   int                 flags        = 0;
   int                 m_numEntries = 0;
-  const char         *matcher_name = "unknown"; // Used for Debug/Warning/Error messages
+  /// Lines the last table build discarded because they did not parse or their record rejected them.
+  int         m_numRejectedEntries = 0;
+  const char *matcher_name         = "unknown"; // Used for Debug/Warning/Error messages
 };

@@ -276,3 +276,175 @@ cache:
 )");
   CHECK_FALSE(embedded_newline.ok());
 }
+
+namespace
+{
+constexpr bool LINE_CONVERTS = true;  ///< The converter accepts the line, as traffic_server did.
+constexpr bool LINE_REJECTED = false; ///< The converter rejects the line, as traffic_server did.
+
+struct LegacyLineCase {
+  char const *description; ///< What the case exercises.
+  char const *line;        ///< The cache.config line.
+  bool        is_accepted; ///< Whether the line converts.
+};
+} // namespace
+
+TEST_CASE("CacheConfigParser converts only the cache.config lines traffic_server read", "[cache][config][legacy]")
+{
+  auto const test = GENERATE(values<LegacyLineCase>({
+    {"plain line",            "dest_domain=example.com action=never-cache",                  LINE_CONVERTS},
+    {"double-quoted value",   "dest_domain=\"example.com\" action=never-cache",              LINE_CONVERTS},
+    {"trailing whitespace",   "dest_domain=example.com action=never-cache   ",               LINE_CONVERTS},
+    {"trailing comment",      "dest_domain=example.com action=never-cache # temp",           LINE_REJECTED},
+    {"two destinations",      "dest_domain=example.com dest_host=a.com revalidate=1h",       LINE_REJECTED},
+    {"no destination",        "scheme=http action=never-cache",                              LINE_REJECTED},
+    {"label without value",   "dest_domain=example.com action=",                             LINE_REJECTED},
+    {"unknown scheme",        "dest_domain=example.com scheme=htps action=never-cache",      LINE_REJECTED},
+    {"malformed port",        "dest_domain=example.com port=http action=never-cache",        LINE_REJECTED},
+    {"descending port range", "dest_domain=example.com port=90-80 action=never-cache",       LINE_REJECTED},
+    {"malformed src_ip",      "dest_domain=example.com src_ip=bogus action=never-cache",     LINE_REJECTED},
+    {"open time range",       "dest_domain=example.com time=08:00 action=never-cache",       LINE_REJECTED},
+    {"out of range time",     "dest_domain=example.com time=08:00-25:00 action=never-cache", LINE_REJECTED},
+    {"malformed dest_ip",     "dest_ip=10.0.0.300 action=never-cache",                       LINE_REJECTED},
+  }));
+  CAPTURE(test.description, test.line);
+
+  CacheConfigParser parser;
+  auto const        result = parser.parse_legacy_content(test.line);
+
+  CHECK(result.ok() == test.is_accepted);
+  CHECK(result.value.size() == (test.is_accepted ? 1u : 0u));
+}
+
+TEST_CASE("CacheConfigParser keeps a single-quoted cache.config value literal", "[cache][config][legacy]")
+{
+  // traffic_server treats only double quotes as quoting, so the single quotes are part of the domain.
+  CacheConfigParser parser;
+  auto const        result = parser.parse_legacy_content("dest_domain='example.com' action=never-cache\n");
+
+  REQUIRE(result.ok());
+  REQUIRE(result.value.size() == 1);
+  CHECK(result.value[0].match.dest_domain == "'example.com'");
+}
+
+namespace
+{
+constexpr bool RULE_LOADS    = true;  ///< cache.yaml accepts the rule.
+constexpr bool RULE_REJECTED = false; ///< cache.yaml rejects the rule.
+
+struct YamlMatchCase {
+  char const *description; ///< What the case exercises.
+  char const *key;         ///< The match key.
+  char const *value;       ///< The match value.
+  bool        is_accepted; ///< Whether the rule loads.
+};
+} // namespace
+
+TEST_CASE("CacheConfigParser checks cache.yaml match values", "[cache][config][yaml]")
+{
+  auto const test = GENERATE(values<YamlMatchCase>({
+    {"known scheme",          "scheme",        "https",             RULE_LOADS   },
+    {"scheme in upper case",  "scheme",        "HTTP",              RULE_LOADS   },
+    {"unknown scheme",        "scheme",        "htps",              RULE_REJECTED},
+    {"port",                  "port",          "443",               RULE_LOADS   },
+    {"port range",            "port",          "80-90",             RULE_LOADS   },
+    {"descending port range", "port",          "90-80",             RULE_REJECTED},
+    {"port out of range",     "port",          "70000",             RULE_REJECTED},
+    {"incoming port",         "incoming_port", "8080",              RULE_LOADS   },
+    {"named incoming port",   "incoming_port", "http",              RULE_REJECTED},
+    {"src_ip range",          "src_ip",        "10.0.0.0/8",        RULE_LOADS   },
+    {"malformed src_ip",      "src_ip",        "bogus",             RULE_REJECTED},
+    {"time range",            "time",          "08:00-17:30:15",    RULE_LOADS   },
+    {"time without an end",   "time",          "08:00",             RULE_REJECTED},
+    {"three times",           "time",          "08:00-09:00-10:00", RULE_REJECTED},
+  }));
+  CAPTURE(test.description, test.key, test.value);
+
+  std::string const yaml = std::string{"cache:\n  - match:\n      dest_domain: example.com\n      "} + test.key + ": \"" +
+                           test.value + "\"\n    action:\n      cache: never\n";
+  CacheConfigParser parser;
+  auto const        result = parser.parse_content(yaml);
+
+  CHECK(result.ok() == test.is_accepted);
+}
+
+TEST_CASE("CacheConfigParser rejects an explicit false that ignore_no_cache overrides", "[cache][config][yaml]")
+{
+  auto const key = GENERATE("ignore_client_no_cache", "ignore_server_no_cache");
+  CAPTURE(key);
+
+  std::string const yaml = std::string{"cache:\n  - action:\n      ignore_no_cache: true\n      "} + key + ": false\n";
+  CacheConfigParser parser;
+
+  CHECK_FALSE(parser.parse_content(yaml).ok());
+}
+
+TEST_CASE("CacheConfigParser combines cache.config lines with the same match fields", "[cache][config][legacy]")
+{
+  CacheConfigParser parser;
+
+  SECTION("directives of different kinds combine into one rule")
+  {
+    auto const result = parser.parse_legacy_content("dest_domain=example.com revalidate=1h\n"
+                                                    "dest_domain=example.org action=never-cache\n"
+                                                    "dest_domain=example.com action=ignore-no-cache\n");
+
+    REQUIRE(result.ok());
+    REQUIRE(result.value.size() == 2);
+    CHECK(result.value[0].match.dest_domain == "example.com");
+    CHECK(result.value[0].action.revalidate == "1h");
+    CHECK(result.value[0].action.ignore_no_cache == true);
+    CHECK(result.value[1].match.dest_domain == "example.org");
+  }
+
+  SECTION("a later directive of the same kind wins")
+  {
+    auto const result = parser.parse_legacy_content("dest_domain=example.com revalidate=1h\n"
+                                                    "dest_domain=example.com revalidate=2h\n");
+
+    REQUIRE(result.ok());
+    REQUIRE(result.value.size() == 1);
+    CHECK(result.value[0].action.revalidate == "2h");
+  }
+
+  SECTION("ttl-in-cache overrides never-cache")
+  {
+    auto const result = parser.parse_legacy_content("dest_domain=example.com ttl-in-cache=1d\n"
+                                                    "dest_domain=example.com action=never-cache\n");
+
+    REQUIRE(result.ok());
+    REQUIRE(result.value.size() == 1);
+    CHECK_FALSE(result.value[0].action.cache.has_value());
+    CHECK(result.value[0].action.ttl_in_cache == "1d");
+    CHECK(parser.parse_content(CacheConfigMarshaller{}.to_yaml(result.value)).ok());
+  }
+
+  SECTION("different modifiers keep separate rules")
+  {
+    auto const result = parser.parse_legacy_content("dest_domain=example.com scheme=https revalidate=1h\n"
+                                                    "dest_domain=example.com action=never-cache\n");
+
+    REQUIRE(result.ok());
+    CHECK(result.value.size() == 2);
+  }
+
+  SECTION("the later line of an identical dest_ip range replaces the earlier one")
+  {
+    auto const result = parser.parse_legacy_content("dest_ip=10.0.0.5 revalidate=1h\n"
+                                                    "dest_ip=10.0.0.5 action=never-cache\n");
+
+    REQUIRE(result.ok());
+    REQUIRE(result.value.size() == 1);
+    CHECK_FALSE(result.value[0].action.revalidate.has_value());
+    CHECK(result.value[0].action.cache == CacheMode::NEVER);
+  }
+
+  SECTION("a repeated url is not combined")
+  {
+    auto const result = parser.parse_legacy_content("url=http://example.com/a revalidate=1h\n"
+                                                    "url=http://example.com/a action=never-cache\n");
+
+    REQUIRE(result.ok());
+    CHECK(result.value.size() == 2);
+  }
+}

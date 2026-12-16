@@ -40,7 +40,7 @@ RELOAD_TIMEOUT = 30
 def convert_command(ats: ATS, legacy_name: str, yaml_name: str) -> str:
     """The convert command ATS recommends for a legacy cache rule file.
 
-    :param ats: Traffic Server instance whose configuration directory holds both files.
+    :param ats: Traffic Server instance whose configuration directory holds the files.
     :param legacy_name: Name of the legacy file in the configuration directory.
     :param yaml_name: Name of the YAML file to convert it into.
     :return: The traffic_ctl command line, with each path shell-quoted.
@@ -173,7 +173,12 @@ def test_cache_record_names_legacy_file(ats_factory: ATSFactory, tmp_path: Path)
 
     diags = ats.diags_log.read_text(errors="replace")
     assert f"custom_cache.config {DEPRECATION}" in diags
-    assert convert_command(ats, "custom_cache.config", "custom_cache.yaml") in diags
+    # The record names the legacy file, so the advice also says to point the record at the converted file.
+    yaml = ats.config_directory / "custom_cache.yaml"
+    assert (
+        f"{convert_command(ats, 'custom_cache.config', 'custom_cache.yaml')}, then set proxy.config.cache.control.filename to {yaml}."
+        in diags
+    )
 
 
 def test_cache_yaml_read_alone(ats_factory: ATSFactory) -> None:

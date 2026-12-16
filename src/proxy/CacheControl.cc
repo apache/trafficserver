@@ -36,6 +36,8 @@
 #include "config/cache.h"
 #include "records/LegacyConfigFiles.h"
 #include "swoc/TextView.h"
+#include "swoc/bwf_base.h"
+#include "swoc/bwf_std.h"
 #include "tscore/Filenames.h"
 #include "proxy/CacheControl.h"
 #include "proxy/ControlMatcher.h"
@@ -162,15 +164,27 @@ build_matcher_config(config::CacheConfig const &config)
   return matcher_config;
 }
 
+/**
+ * Build the cache control table from the configured cache rule file.
+ *
+ * A cache.yaml table is all or nothing: a file that does not parse, or a rule
+ * the table rejects, fails the whole load, since running without one of the
+ * configured rules can cache content the operator meant to keep out of cache.
+ *
+ * @param[in] ctx Reload context that receives the load diagnostics.
+ * @param[out] failure Why the file could not be used, naming the file, when the load fails.
+ * @return The new table, or @c nullptr if the file could not be used.
+ */
 std::unique_ptr<CC_table>
-load_cache_control_table(ConfigContext ctx)
+load_cache_control_table(ConfigContext ctx, std::string &failure)
 {
   constexpr int match_flags = ALLOW_HOST_TABLE | ALLOW_IP_TABLE | ALLOW_REGEX_TABLE | ALLOW_HOST_REGEX_TABLE | ALLOW_URL_TABLE;
 
   // Startup refuses an ambiguous pair of cache rule files, but either one can appear after
   // startup. Keep the active rules rather than switch to the YAML file.
   if (std::string const conflict = legacy_config_conflict(ts::filename::CACHE); !conflict.empty()) {
-    CfgLoadFail(ctx, "Not loading cache rules: %s", conflict.c_str());
+    failure = "Not loading cache rules: " + conflict;
+    CfgLoadFail(ctx, "%s", failure.c_str());
     return nullptr;
   }
 
@@ -195,6 +209,7 @@ load_cache_control_table(ConfigContext ctx)
     return table;
   }
   if (!result.ok()) {
+    swoc::bwprint(failure, "{} failed to load: {}", config_path, result.errata);
     CfgLoadFailWithErrata(ctx, result.errata, "%s failed to load", config_path.c_str());
     return nullptr;
   }
@@ -205,6 +220,13 @@ load_cache_control_table(ConfigContext ctx)
 
   std::string matcher_config = build_matcher_config(result.value);
   table->m_numEntries        = table->BuildTableFromString(matcher_config.data(), ctx);
+
+  if (table->m_numRejectedEntries > 0) {
+    swoc::bwprint(failure, "{} failed to load: {} of {} rules were rejected; the errors logged before this one name each rule",
+                  config_path, table->m_numRejectedEntries, result.value.size());
+    CfgLoadFail(ctx, "%s", failure.c_str());
+    return nullptr;
+  }
 
   return table;
 }
@@ -254,14 +276,14 @@ initCacheControl()
   ink_assert(CacheControlTable == nullptr);
   reconfig_mutex = new_ProxyMutex();
 
-  auto table = load_cache_control_table({});
-  if (table) {
-    CacheControlTable = table.release();
-  } else {
-    CacheControlTable = new CC_table(CACHE_CONTROL_FILENAME_RECORD, modulePrefix, &http_dest_tags,
-                                     ALLOW_HOST_TABLE | ALLOW_IP_TABLE | ALLOW_REGEX_TABLE | ALLOW_HOST_REGEX_TABLE |
-                                       ALLOW_URL_TABLE | DONT_BUILD_TABLE);
+  std::string failure;
+  auto        table = load_cache_control_table({}, failure);
+
+  // Starting with fewer cache rules than configured could cache content a never-cache rule exists to protect.
+  if (!table) {
+    Fatal("Refusing to start without the configured cache rules. %s", failure.c_str());
   }
+  CacheControlTable = table.release();
 
   config::ConfigRegistry::Get_Instance().register_config( // File registration.
     "cache_control",                                      // registry key
@@ -290,7 +312,8 @@ reloadCacheControl(ConfigContext ctx)
   CfgLoadLog(ctx, DL_Note, "Cache configuration loading ...");
   Dbg(dbg_ctl_cache_control, "Cache configuration updated, reloading");
 
-  auto new_table = load_cache_control_table(ctx);
+  std::string failure;
+  auto        new_table = load_cache_control_table(ctx, failure);
   if (!new_table) {
     return;
   }
@@ -402,6 +425,11 @@ CacheControlRecord::Init(matcher_line *line_info)
     }
 
     if (strcasecmp(label, "yaml_rule") == 0) {
+      // The yaml_ labels are generated from cache.yaml rules; in cache.config they would switch a line to first-match.
+      if (swoc::TextView{config_file_path}.ends_with(LEGACY_CACHE_EXTENSION)) {
+        return Result::failure("%s yaml_rule is not a cache.config directive at line %d in %s", modulePrefix, line_info->line_num,
+                               config_file_path);
+      }
       if (strcasecmp(val, "true") != 0) {
         return Result::failure("Value for yaml_rule must be true");
       }
@@ -442,31 +470,31 @@ CacheControlRecord::Init(matcher_line *line_info)
         } else if (strcasecmp(val, "standard") == 0) {
           yaml_cache_action = CacheControlType::STANDARD_CACHE;
         } else {
-          return Result::failure("%s Invalid cache action at line %d in %s", modulePrefix, line_num, config_file_path);
+          return Result::failure("%s Invalid cache action in rule %d of %s", modulePrefix, line_num, config_file_path);
         }
       } else if (strcasecmp(label, "yaml_revalidate") == 0) {
         tmp = processDurationString(val, &yaml_revalidate_after);
         if (tmp != nullptr) {
-          return Result::failure("%s %s at line %d in %s", modulePrefix, tmp, line_num, config_file_path);
+          return Result::failure("%s %s in rule %d of %s", modulePrefix, tmp, line_num, config_file_path);
         }
       } else if (strcasecmp(label, "yaml_pin_in_cache") == 0) {
         tmp = processDurationString(val, &yaml_pin_in_cache_for);
         if (tmp != nullptr) {
-          return Result::failure("%s %s at line %d in %s", modulePrefix, tmp, line_num, config_file_path);
+          return Result::failure("%s %s in rule %d of %s", modulePrefix, tmp, line_num, config_file_path);
         }
       } else if (strcasecmp(label, "yaml_ttl_in_cache") == 0) {
         tmp = processDurationString(val, &yaml_ttl_in_cache);
         if (tmp != nullptr) {
-          return Result::failure("%s %s at line %d in %s", modulePrefix, tmp, line_num, config_file_path);
+          return Result::failure("%s %s in rule %d of %s", modulePrefix, tmp, line_num, config_file_path);
         }
       } else if (strcasecmp(label, "yaml_ignore_client_no_cache") == 0) {
         if (strcasecmp(val, "true") != 0) {
-          return Result::failure("%s Invalid boolean at line %d in %s", modulePrefix, line_num, config_file_path);
+          return Result::failure("%s Invalid boolean in rule %d of %s", modulePrefix, line_num, config_file_path);
         }
         yaml_ignore_client_no_cache = true;
       } else if (strcasecmp(label, "yaml_ignore_server_no_cache") == 0) {
         if (strcasecmp(val, "true") != 0) {
-          return Result::failure("%s Invalid boolean at line %d in %s", modulePrefix, line_num, config_file_path);
+          return Result::failure("%s Invalid boolean in rule %d of %s", modulePrefix, line_num, config_file_path);
         }
         yaml_ignore_server_no_cache = true;
       } else {
@@ -481,12 +509,12 @@ CacheControlRecord::Init(matcher_line *line_info)
     }
 
     if (action_count == 0) {
-      return Result::failure("%s No action in %s at line %d", modulePrefix, config_file_path, line_num);
+      return Result::failure("%s No action in rule %d of %s", modulePrefix, line_num, config_file_path);
     }
     if (line_info->num_el > 0) {
       tmp = ProcessModifiers(line_info);
       if (tmp != nullptr) {
-        return Result::failure("%s %s at line %d in %s", modulePrefix, tmp, line_num, config_file_path);
+        return Result::failure("%s %s in rule %d of %s", modulePrefix, tmp, line_num, config_file_path);
       }
     }
     return Result::ok();
@@ -611,7 +639,7 @@ CacheControlRecord::UpdateMatch(CacheControlResult *result, RequestData *rdata)
     rule_result.cache_responses_to_cookies = cache_responses_to_cookies;
     *result                                = rule_result;
 
-    Dbg(dbg_ctl_cache_control, "Matched cache.yaml rule at line %d", this->line_num);
+    Dbg(dbg_ctl_cache_control, "Matched cache.yaml rule %d", this->line_num);
     return;
   }
 
