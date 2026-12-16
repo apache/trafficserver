@@ -20,10 +20,19 @@ import pytest
 
 from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceFactory
 
-CONVERT_COMMAND = "traffic_ctl config convert remap remap.config remap.yaml"
-DEPRECATED_WARNING = r"remap\.config is in a deprecated format\. ATS reads it in place of remap\.yaml for now.*" + re.escape(
-    CONVERT_COMMAND
-)
+DEPRECATED_WARNING = r"remap\.config is in a deprecated format\. ATS reads it in place of remap\.yaml for now"
+
+
+def convert_command(ats: ATS) -> str:
+    """The convert command ATS recommends for the instance's remap.config.
+
+    :param ats: Traffic Server instance whose configuration directory holds the files.
+    :return: The traffic_ctl command line, with each path shell-quoted.
+    """
+
+    legacy = ats.config_directory / "remap.config"
+    yaml = ats.config_directory / "remap.yaml"
+    return f"traffic_ctl config convert remap '{legacy}' '{yaml}'"
 
 
 def configure_origin(services: ServiceFactory) -> OriginServer:
@@ -105,7 +114,9 @@ def test_remap_config_only_warns_deprecated(ats_factory: ATSFactory, services: S
     ats.start()
 
     assert_routed(curl, ats, "legacy.example.com", "legacy")
-    assert diags_matching(ats, DEPRECATED_WARNING), ats.diags_log.read_text(errors="replace")
+    assert diags_matching(ats, DEPRECATED_WARNING + ".*" + re.escape(convert_command(ats))), ats.diags_log.read_text(
+        errors="replace"
+    )
 
 
 def test_remap_config_and_remap_yaml_stop_startup(ats_factory: ATSFactory, services: ServiceFactory) -> None:
@@ -121,7 +132,7 @@ def test_remap_config_and_remap_yaml_stop_startup(ats_factory: ATSFactory, servi
     # The Emergency is all the console shows, so it must name the convert command.
     ats.expect_start_failure(
         r"EMERGENCY: Refusing to start: found 1 configuration file.*remap\.config and \S*remap\.yaml both exist.*"
-        + re.escape(CONVERT_COMMAND),
+        + re.escape(convert_command(ats)),
         return_code=33,
     )
     ats.start()
