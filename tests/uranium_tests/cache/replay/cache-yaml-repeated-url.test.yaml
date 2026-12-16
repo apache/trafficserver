@@ -63,7 +63,7 @@ urtest:
             description: 'The repeated URL rule is not rejected'
       traffic_out:
         contains:
-          - expression: 'Matched cache.yaml rule at line 2'
+          - expression: 'Matched cache.yaml rule 2'
             description: 'The second rule applies once the first rule does not match'
 
 sessions:

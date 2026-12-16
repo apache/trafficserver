@@ -72,8 +72,11 @@ with:
 
 Review overlapping rules before deploying a conversion: ``cache.config``
 combined the actions of every matching rule, while :file:`cache.yaml` applies
-only the first matching rule. The converter warns when a file has more than one
-rule.
+only the first matching rule. The converter combines lines with identical match
+fields into one rule and warns when a file has more than one rule. Unlike
+``cache.config``, whose invalid lines were discarded one at a time, a
+:file:`cache.yaml` with any invalid rule is not loaded: a reload keeps the
+previous rules, and |TS| does not start.
 
 API Changes
 -----------

@@ -83,8 +83,8 @@ def status_reply(*tasks: dict) -> dict:
 # A cache.yaml whose single rule loads cleanly.
 CLEAN_CACHE_YAML = {'cache': [{'match': {'dest_domain': 'example.com'}, 'action': {'ttl_in_cache': '30d'}}]}
 
-# A cache.yaml with a rule whose dest_ip the matcher rejects, discarding just that rule.
-BAD_LINE_CACHE_YAML = {'cache': CLEAN_CACHE_YAML['cache'] + [{'match': {'dest_ip': '999.1.1.1'}, 'action': {'cache': 'never'}}]}
+# A cache.yaml that parses, but with a rule whose url_regex the matcher cannot compile.
+BAD_RULE_CACHE_YAML = {'cache': CLEAN_CACHE_YAML['cache'] + [{'match': {'url_regex': '('}, 'action': {'cache': 'never'}}]}
 
 
 def test_reload_error_level(ats_factory: ATSFactory) -> None:
@@ -99,28 +99,27 @@ def test_reload_error_level(ats_factory: ATSFactory) -> None:
     ats = ats_factory.create('ts')
     ats.set_cache_yaml(CLEAN_CACHE_YAML)
     # The reloads below reject a cache.yaml rule, then cannot read the file.
-    ats.allow_errors(r'not a valid IP address range at .*/cache\.yaml line \d+')
+    ats.allow_errors(r'\[CacheControl\] regular expression error')
     ats.allow_errors(r'cache\.yaml failed to load')
     ats.allow_errors(r'Failed to read cache configuration .*cache\.yaml')
     ats.start()
     MONITOR_TS = '-m --initial-wait 0.5 --refresh-int 0.5 --timeout 30s'
     cache_yaml = shlex.quote(str(ats.config_directory / 'cache.yaml'))
     clean = shlex.quote(yaml.safe_dump(CLEAN_CACHE_YAML))
-    bad_line = shlex.quote(yaml.safe_dump(BAD_LINE_CACHE_YAML))
+    bad_rule = shlex.quote(yaml.safe_dump(BAD_RULE_CACHE_YAML))
 
-    # A rule with a malformed IP is discarded: the cache.yaml task logs an error and still ends success.
+    # A rejected rule fails the whole cache.yaml task, and the previous rules stay in place.
     tr = run(
         ats,
-        f"printf '%s' {bad_line} > {cache_yaml} && sleep 2 && traffic_ctl config reload -t bad_line {MONITOR_TS}",
-        0,
+        f"printf '%s' {bad_rule} > {cache_yaml} && sleep 2 && traffic_ctl config reload -t bad_rule {MONITOR_TS}",
+        2,
     )
-    assert has(tr, r'\d+/\d+ +success'), tr.output
-    assert not has(tr, 'Details :'), tr.output
-    tr = run(ats, 'traffic_ctl config status -t bad_line', 0)
-    assert has(tr, r'\[Err\] +\[CacheControl\] not a valid IP address range'), tr.output
-    # The error entry of a success counts as a warning.
-    run(ats, 'traffic_ctl --error-level warn config status -t bad_line', 2)
-    run(ats, 'traffic_ctl -f json --error-level warn config status -t bad_line', 2)
+    assert has(tr, r'\d+/\d+ +fail'), tr.output
+    assert has(tr, 'Details : traffic_ctl config status -t bad_rule'), tr.output
+    tr = run(ats, 'traffic_ctl config status -t bad_rule', 2)
+    assert has(tr, r'\[Err\] +\[CacheControl\] regular expression error'), tr.output
+    assert has(tr, r'1 of 2 rules were rejected'), tr.output
+    run(ats, 'traffic_ctl --error-level fatal config status -t bad_rule', 0)
 
     # Put the rule right: the next reload of cache.yaml is clean, apart from its notes.
     tr = run(
@@ -148,8 +147,9 @@ def test_reload_error_level(ats_factory: ATSFactory) -> None:
     )
 
     # traffic_server reports the rejected rule and the unreadable file in diags.log too.
-    diagnostics = wait_for_file_lines(ats.diags_log, 'cache.yaml failed to load', 1)
-    assert 'not a valid IP address range' in diagnostics, diagnostics
+    diagnostics = wait_for_file_lines(ats.diags_log, 'cache.yaml failed to load', 2)
+    assert '[CacheControl] regular expression error' in diagnostics, diagnostics
+    assert '1 of 2 rules were rejected' in diagnostics, diagnostics
 
 
 def test_reload_error_level_stub(ats_factory: ATSFactory, services: ServiceFactory) -> None:

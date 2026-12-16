@@ -26,6 +26,11 @@ The :file:`cache.yaml` file allows administrators to override origin cache
 policies for selected requests. After modifying the file, run
 :option:`traffic_ctl config reload` to apply the changes.
 
+|TS| uses :file:`cache.yaml` whole or not at all. If the file does not parse,
+or any rule in it is invalid, a reload fails and keeps the rules already in
+use, and |TS| refuses to start. Dropping a single rule could otherwise cache
+responses that a ``cache: never`` rule exists to keep out of cache.
+
 Generally, origin-provided ``Cache-Control`` headers are preferable because the
 origin can make finer-grained decisions. Use :file:`cache.yaml` for policies
 that must be enforced by the proxy.
@@ -155,7 +160,9 @@ Key                            Meaning
 
 Durations accept days, hours, minutes, and seconds, including mixed values such
 as ``1d2h`` or ``15m20s``. A rule cannot combine ``cache: never`` with
-``ttl_in_cache`` because the two actions conflict.
+``ttl_in_cache`` because the two actions conflict. Nor can a rule set
+``ignore_no_cache: true`` together with ``ignore_client_no_cache: false`` or
+``ignore_server_no_cache: false``, since ``ignore_no_cache`` sets both.
 
 Multiple actions may be set by one rule:
 
@@ -192,6 +199,11 @@ Use ``-`` as the output file to preview the conversion on standard output:
    traffic_ctl config convert cache cache.config -
 
 The converter preserves rule order and combines the directive and any tweaks
-from each legacy line into one YAML action map. Review overlapping rules before
+from each legacy line into one YAML action map. It reads lines the way |TS| read
+``cache.config`` and fails on any line |TS| would have discarded, such as one
+with a trailing ``#`` comment or an unknown ``scheme``. Lines with identical
+match fields become one rule holding all of their directives, as
+``cache.config`` applied them together; for an identical ``dest_ip`` range,
+only the later line is kept, as before. Review other overlapping rules before
 deploying the result: legacy ``cache.config`` rules accumulate actions from
 every match, whereas :file:`cache.yaml` applies only the first matching rule.
