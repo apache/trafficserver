@@ -28,6 +28,7 @@ import struct
 import sys
 import time
 from typing import Any, Mapping
+from urllib.parse import quote
 
 import h2.config
 import h2.connection
@@ -707,8 +708,64 @@ def test_read_while_writer_override(
     assert proxy.fill_count() == expected_fills
 
 
+@pytest.mark.parametrize(
+    ("global_fill", "rule_fill", "expected_fills"),
+    [(1, 0, 0), (0, 1, 1)],
+    ids=["rule-off", "rule-on"],
+)
+def test_fill_override(
+    ats_factory: ATSFactory, services: ServiceFactory, global_fill: int, rule_fill: int, expected_fills: int
+) -> None:
+    """The rule's fill setting, not the global one, decides whether the fill mode applies.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory for the origin process.
+    :param global_fill: Global value of ``proxy.config.http.cache.read_while_writer_fill``.
+    :param rule_fill: The value the remap rule overrides it with.
+    :param expected_fills: Number of transactions that must take the fill mode.
+    """
+    proxy = start_proxy(
+        ats_factory,
+        services,
+        is_fill_enabled=bool(global_fill),
+        remap_options=f"@plugin=conf_remap.so @pparam=proxy.config.http.cache.read_while_writer_fill={rule_fill}",
+    )
+    target = f"/fill-override?size={MEDIUM_SIZE}"
+    response = fetch(proxy, target)
+
+    assert response.body == body_bytes(target, MEDIUM_SIZE)
+    assert proxy.fill_count() == expected_fills
+
+
+def test_followed_redirect(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """A miss that ATS follows to a redirect target fills the cache from the target and serves the client from it.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory for the origin process.
+    """
+    proxy = start_proxy(
+        ats_factory,
+        services,
+        records={"proxy.config.http.number_of_redirections": 1, "proxy.config.http.redirect.actions": "self:follow"},
+    )
+    location = f"/redirect-target?size={MEDIUM_SIZE}"
+    target = f"/redirect?redirect={quote(location, safe='')}"
+    response = fetch(proxy, target)
+
+    assert response.status == 200
+    assert response.body == body_bytes(location, MEDIUM_SIZE)
+    assert proxy.fill_count() == 1
+
+    cached = fetch_cached(proxy, target)
+
+    assert cached.body == body_bytes(location, MEDIUM_SIZE)
+    assert "hit" in cached.headers.get("x-cache", "")
+    assert len(proxy.events(target, "request")) == 1
+    assert len(proxy.events(location, "request")) == 1
+
+
 def test_origin_cut_while_waiting(ats_factory: ATSFactory, services: ServiceFactory) -> None:
-    """When the origin fails before the client's reader opens, the client gets a 502 and nothing is cached.
+    """When the origin fails before the client's reader opens, the client gets a clean 502 and nothing is cached.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory for the origin process.
@@ -719,9 +776,16 @@ def test_origin_cut_while_waiting(ats_factory: ATSFactory, services: ServiceFact
     second = fetch(proxy, target)
 
     assert response.status == 502
+    # The origin's 200 never reached the client, so none of its fields may leak into the 502.
+    assert "x-origin" not in response.headers
     assert second.status == 502
     assert len(proxy.events(target, "request")) == 2
     assert proxy.fill_count() == 2
+
+    control = fetch(proxy, f"/cut-waiting-control?size={MEDIUM_SIZE}")
+
+    assert control.status == 200
+    assert control.headers.get("x-origin") == "rww-fill"
 
 
 def test_ua1_waits_past_inactivity_timeout(ats_factory: ATSFactory, services: ServiceFactory) -> None:

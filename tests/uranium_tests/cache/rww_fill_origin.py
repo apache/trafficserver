@@ -17,8 +17,10 @@
 
 The query string of each request chooses the response: ``size`` (body bytes), ``chunked=1``, ``rate`` (bytes per
 second, 0 for full speed), ``delay_body`` (seconds between the header and the body), ``cut_after`` (body bytes sent
-before closing the connection), ``continue=1`` (send ``100 Continue`` first), ``vary=1`` (``Vary: X-Test``), and
-``replace=1`` (each request for the URL gets a new body and ETag, and the first one goes stale after a second).
+before closing the connection), ``continue=1`` (send ``100 Continue`` first), ``vary=1`` (``Vary: X-Test``),
+``replace=1`` (each request for the URL gets a new body and ETag, and the first one goes stale after a second), and
+``redirect`` (send a ``no-store`` ``307`` to this location instead). Every response carries ``X-Origin: rww-fill``, so a
+test can tell the origin's header fields from ones ATS made up.
 
 Every request, finished body and cut is written to the ``--log`` file as one JSON object per line, with the
 wall-clock time, so a test can tell when the origin finished relative to its clients.
@@ -37,6 +39,7 @@ from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
 SEND_BLOCK = 16 * 1024
+ORIGIN_FIELD = "X-Origin: rww-fill"
 
 
 def body_bytes(url: str, size: int, version: int = 0) -> bytes:
@@ -93,6 +96,13 @@ class Handler(socketserver.BaseRequestHandler):
         query = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
         server.log.write(url, "request")
 
+        if "redirect" in query:
+            fields = [f"Location: {query['redirect']}", "Cache-Control: no-store", "Content-Length: 0", "Connection: close"]
+            head = "\r\n".join(["HTTP/1.1 307 Temporary Redirect", *fields, ORIGIN_FIELD])
+            self.request.sendall(f"{head}\r\n\r\n".encode())
+            server.log.write(url, "done")
+            return
+
         size = int(query.get("size", "0"))
         rate = int(query.get("rate", "0"))
         cut_after = int(query.get("cut_after", "-1"))
@@ -105,7 +115,7 @@ class Handler(socketserver.BaseRequestHandler):
                 max_age = 1
 
         body = body_bytes(url, size, version)
-        headers = ["HTTP/1.1 200 OK", f"Cache-Control: max-age={max_age}", "Connection: close"]
+        headers = ["HTTP/1.1 200 OK", f"Cache-Control: max-age={max_age}", "Connection: close", ORIGIN_FIELD]
         if is_chunked:
             headers.append("Transfer-Encoding: chunked")
         else:
