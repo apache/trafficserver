@@ -38,6 +38,7 @@
 #include "tscore/ink_file.h"
 #include "tscore/ParseRules.h"
 #include "records/RecCore.h"
+#include "records/LegacyConfigFiles.h"
 #include "tscore/Layout.h"
 #include "proxy/Plugin.h"
 #include "proxy/http/remap/RemapPluginInfo.h"
@@ -1130,10 +1131,8 @@ plugin_yaml_init(bool validateOnly)
 
   // Startup refuses both files before this runs, but verify_config skips that
   // check because it may be pointed at another configuration directory.
-  if (ats_scoped_str legacy_path{RecConfigReadConfigPath(nullptr, ts::filename::PLUGIN)}; access(legacy_path, F_OK) == 0) {
-    return fail(std::string(legacy_path.get()) + " and " + yaml_path.get() +
-                " both exist, so the one that lists the intended plugins is ambiguous. Convert plugin.config with "
-                "'traffic_ctl config convert plugin_config plugin.config plugin.yaml' if it holds them, then remove it.");
+  if (std::string const conflict = legacy_config_conflict(ts::filename::PLUGIN_YAML); !conflict.empty()) {
+    return fail(conflict);
   }
 
   Note("%s loading ...", ts::filename::PLUGIN_YAML);
