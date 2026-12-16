@@ -5559,7 +5559,8 @@ HttpSM::do_range_setup_if_necessary()
 //  - DecideCacheLookup, before the first lookup: with pristine_host_hdr on, a private
 //    copy of the request URL that takes its host and port from the Host header; with
 //    it off, an alias of client_request's URL, which follows every redirect.
-//  - do_cache_lookup_and_read, on a redirect hop that has none yet: the same alias.
+//  - do_cache_lookup_and_read, on a lookup that has none yet (a redirect hop, or the
+//    fallback for a lookup that started without one): the same alias.
 //  - TSCacheUrlSet: a private copy, and only when no lookup_url exists yet.
 //  - TSHttpTxnCacheLookupUrlSet: a private copy when no lookup_url exists yet;
 //    otherwise it writes into whatever lookup_url points at, which can be
@@ -5567,6 +5568,11 @@ HttpSM::do_range_setup_if_necessary()
 //  - TSHttpTxnRedoCacheLookup: it writes into whatever lookup_url points at.
 // It is therefore not a reliable way to reach the redirected URL, which is why the
 // redirect case below reads client_request instead.
+//
+// Null means no lookup key exists: no redirect is in process and nothing has set
+// lookup_url. That holds only before the first lookup, since do_cache_lookup_and_read
+// always leaves lookup_url set, and the open-read failure handler relies on it. The
+// deletes take null as nothing to delete; a lookup must not start without a key.
 URL *
 HttpSM::cache_lookup_url()
 {
@@ -5605,9 +5611,22 @@ HttpSM::do_cache_lookup_and_read()
   t_state.cache_lookup_result = HttpTransact::CacheLookupResult_t::NONE;
   URL *c_url                  = cache_lookup_url();
 
-  // cache_info.lookup_url can still be null here. DecideCacheLookup takes the NO_ACTION
-  // path whenever a redirect is in process, so it never establishes one on a redirect
-  // hop, and a request that was not cache-lookupable to begin with never had one.
+  // cache_lookup_url() returns null only when lookup_url is null and no redirect is
+  // in process. No lookup should start in that state: outside a redirect the first
+  // lookup comes from DecideCacheLookup, which sets lookup_url, and a read retry or
+  // compatibility-key retry repeats a lookup that left it set. A redirect hop always
+  // gets a URL: lookup_url when redirect_use_orig_cache_key is on and one exists,
+  // otherwise the client request URL. Should a lookup start in that state anyway, use
+  // the client request URL rather than dereference null below.
+  if (c_url == nullptr) {
+    SiteThrottledWarning("[%" PRId64 "] cache lookup started without a lookup URL; using the client request URL", sm_id);
+    c_url = t_state.hdr_info.client_request.url_get();
+  }
+
+  // cache_info.lookup_url can still be null here, on a redirect hop or after the
+  // fallback above. DecideCacheLookup takes the NO_ACTION path whenever a redirect is
+  // in process, so it never establishes one on a redirect hop, and a request that was
+  // not cache-lookupable to begin with never had one.
   // Later hops under redirect_use_orig_cache_key, and the cache deletes and cache
   // write once a buffered request body has cleared redirect_in_process, address
   // lookup_url, so point it at the URL this lookup used. An existing lookup_url is
