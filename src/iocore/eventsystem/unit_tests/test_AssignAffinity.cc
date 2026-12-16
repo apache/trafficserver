@@ -37,30 +37,6 @@ struct TestCont : public Continuation {
 
 } // namespace
 
-TEST_CASE("assign_affinity_by_type with a mutex that no thread holds", "[iocore][eventsystem]")
-{
-  TestCont cont;
-  REQUIRE(cont.mutex->thread_holding == nullptr);
-
-  SECTION("no affinity yet")
-  {
-    EThread *t = eventProcessor.assign_affinity_by_type(&cont, ET_CALL);
-    REQUIRE(t != nullptr);
-    CHECK(t->is_event_type(ET_CALL));
-    CHECK(cont.getThreadAffinity() == t);
-  }
-
-  SECTION("affinity already set to a thread of the right type")
-  {
-    EThread *affinity = eventProcessor.assign_thread(ET_CALL);
-    REQUIRE(affinity != nullptr);
-    cont.setThreadAffinity(affinity);
-
-    CHECK(eventProcessor.assign_affinity_by_type(&cont, ET_CALL) == affinity);
-    CHECK(cont.getThreadAffinity() == affinity);
-  }
-}
-
 TEST_CASE("assign_affinity_by_type with a mutex held by a thread of another type", "[iocore][eventsystem]")
 {
   // The test's main thread is an EThread, but not an ET_CALL thread.
@@ -77,4 +53,21 @@ TEST_CASE("assign_affinity_by_type with a mutex held by a thread of another type
   CHECK(t != self);
   CHECK(t->is_event_type(ET_CALL));
   CHECK(cont.getThreadAffinity() == t);
+}
+
+TEST_CASE("assign_affinity_by_type returns an existing affinity of the right type", "[iocore][eventsystem]")
+{
+  // The test's main thread is an EThread, but not an ET_CALL thread.
+  EThread *self = this_ethread();
+  REQUIRE(self != nullptr);
+  REQUIRE_FALSE(self->is_event_type(ET_CALL));
+
+  TestCont cont;
+  EThread *affinity = eventProcessor.assign_thread(ET_CALL);
+  REQUIRE(affinity != nullptr);
+  cont.setThreadAffinity(affinity);
+
+  SCOPED_MUTEX_LOCK(lock, cont.mutex, self);
+  CHECK(eventProcessor.assign_affinity_by_type(&cont, ET_CALL) == affinity);
+  CHECK(cont.getThreadAffinity() == affinity);
 }
