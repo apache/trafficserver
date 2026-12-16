@@ -167,6 +167,13 @@ load_cache_control_table(ConfigContext ctx)
 {
   constexpr int match_flags = ALLOW_HOST_TABLE | ALLOW_IP_TABLE | ALLOW_REGEX_TABLE | ALLOW_HOST_REGEX_TABLE | ALLOW_URL_TABLE;
 
+  // Startup refuses an ambiguous pair of cache rule files, but either one can appear after
+  // startup. Keep the active rules rather than switch to the YAML file.
+  if (std::string const conflict = legacy_config_conflict(ts::filename::CACHE); !conflict.empty()) {
+    CfgLoadFail(ctx, "Not loading cache rules: %s", conflict.c_str());
+    return nullptr;
+  }
+
   // The resolved file is the legacy cache.config when it is the only cache rule file or the filename record names it.
   std::string const config_path = resolve_legacy_config_path(ts::filename::CACHE);
   auto              table =
@@ -263,6 +270,12 @@ initCacheControl()
     [](ConfigContext ctx) { reloadCacheControl(ctx); },   // reload handler
     config::ConfigSource::FileOnly,                       // no RPC content source
     {"proxy.config.cache.control.filename"});             // trigger records
+
+  // cache.config is read in place of a missing cache.yaml, so its edits must reload the
+  // cache rules too. Its appearance beside cache.yaml also triggers a reload, which the
+  // loader refuses as ambiguous.
+  config::ConfigRegistry::Get_Instance().add_file_dependency("cache_control", nullptr,
+                                                             std::string{legacy_config_name(ts::filename::CACHE)}.c_str(), false);
 }
 
 // void reloadCacheControl()

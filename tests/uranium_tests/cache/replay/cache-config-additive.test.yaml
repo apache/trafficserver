@@ -51,7 +51,7 @@ urtest:
     log_validation:
       diags_log:
         contains:
-          - expression: 'WARNING: .*cache\.config is in a deprecated format.*traffic_ctl config convert cache cache\.config cache\.yaml'
+          - expression: 'WARNING: .*cache\.config is in a deprecated format.*traffic_ctl config convert cache .*cache\.config.* .*cache\.yaml'
             description: 'The deprecation warning names the convert command'
 
 sessions:
