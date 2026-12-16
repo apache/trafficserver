@@ -56,9 +56,8 @@ std::string resolve_legacy_config_path(std::string_view replacement);
 /**
  * Why the configuration file for @a replacement cannot be chosen, if it cannot.
  *
- * The choice is ambiguous when a legacy-format file and its YAML replacement both
- * exist. Every legacy file that @a replacement replaces counts, including one, such as
- * volume.config, that is read only alongside another. Startup refuses to run then, but either file can appear afterwards, so a
+ * The choice is ambiguous when the legacy-format file and its YAML replacement both
+ * exist. Startup refuses to run then, but either file can appear afterwards, so a
  * reload calls this to refuse the reload and keep the active configuration rather
  * than switch to whichever file @ref resolve_legacy_config_path names.
  *

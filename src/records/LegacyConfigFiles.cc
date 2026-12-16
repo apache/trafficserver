@@ -55,11 +55,11 @@ struct LegacyConfigFile {
   std::string_view legacy_extension = {};
 
   /// The @c traffic_ctl @c config @c convert subcommand that converts the legacy file.
-  std::string_view convert_type;
+  std::string_view convert_type = {};
 
-  /// Legacy file the converter reads alongside this one, between it and the YAML file
-  /// on the convert command line, or empty if the converter reads this file alone.
-  std::string_view companion_name = {};
+  /// Legacy file, in the configuration directory, that the convert command reads after
+  /// this row's legacy file, or empty if the command reads this row's file alone.
+  std::string_view convert_companion = {};
 
   /// Whether the legacy file is read only alongside another row's legacy file for
   /// the same replacement. Such a row is never resolved to and gets no warning of its
@@ -78,15 +78,14 @@ constexpr std::array LEGACY_CONFIG_FILES{
   // storage.config holds the spans and volume.config the volumes; the storage loader
   // reads volume.config when it reads storage.config.
   LegacyConfigFile{
-                   .legacy_name    = "storage.config",
-                   .replacement    = ts::filename::STORAGE,
-                   .convert_type   = "storage",
-                   .companion_name = "volume.config",
+                   .legacy_name       = "storage.config",
+                   .replacement       = ts::filename::STORAGE,
+                   .convert_type      = "storage",
+                   .convert_companion = "volume.config",
                    },
   LegacyConfigFile{
                    .legacy_name  = "volume.config",
                    .replacement  = ts::filename::STORAGE,
-                   .convert_type = "storage",
                    .is_companion = true,
                    },
 };
@@ -141,7 +140,6 @@ choose(LegacyConfigFile const &entry)
   return choice;
 }
 
-/// The row @ref resolve_legacy_config_path resolves @a replacement through.
 LegacyConfigFile const *
 find_entry(std::string_view replacement)
 {
@@ -170,23 +168,14 @@ shell_quote(std::string_view text)
 }
 
 /// The traffic_ctl command that converts @a legacy_path of @a entry into @a yaml_path.
-/// A companion row converts through the row it is read with, so the command names
-/// that row's file first.
 std::string
 convert_command(LegacyConfigFile const &entry, std::string_view legacy_path, std::string_view yaml_path)
 {
-  if (entry.is_companion) {
-    auto const *primary = find_entry(entry.replacement);
-
-    ink_release_assert(primary != nullptr);
-    return convert_command(*primary, legacy_path_of(*primary), yaml_path);
-  }
-
   std::string command{"traffic_ctl config convert "};
 
   command.append(entry.convert_type).append(" ").append(shell_quote(legacy_path));
-  if (!entry.companion_name.empty()) {
-    command.append(" ").append(shell_quote(RecConfigReadConfigPath(nullptr, std::string{entry.companion_name}.c_str())));
+  if (!entry.convert_companion.empty()) {
+    command.append(" ").append(shell_quote(RecConfigReadConfigPath(nullptr, std::string{entry.convert_companion}.c_str())));
   }
   command.append(" ").append(shell_quote(yaml_path));
   return command;
@@ -214,10 +203,12 @@ std::string
 conflict_description(LegacyConfigFile const &entry, Choice const &choice)
 {
   std::string const legacy_path = legacy_path_of(entry);
+  // A companion file is converted together with the file it accompanies.
+  LegacyConfigFile const &converted = entry.is_companion ? *find_entry(entry.replacement) : entry;
 
   return legacy_path + " and " + choice.yaml_path + " both exist. If " + legacy_path +
-         " holds the configuration to use, convert it with: " + convert_command(entry, legacy_path, choice.yaml_path) +
-         ". Then remove " + legacy_path + ".";
+         " holds the configuration to use, convert it with: " +
+         convert_command(converted, legacy_path_of(converted), choice.yaml_path) + ". Then remove " + legacy_path + ".";
 }
 
 } // namespace
@@ -234,21 +225,13 @@ resolve_legacy_config_path(std::string_view replacement)
 std::string
 legacy_config_conflict(std::string_view replacement)
 {
-  ink_release_assert(find_entry(replacement) != nullptr);
+  auto const *entry = find_entry(replacement);
 
-  // Companion rows count too: a volume.config beside storage.yaml is as ambiguous as a
-  // storage.config there.
-  std::string conflicts;
-
-  for (auto const &entry : LEGACY_CONFIG_FILES) {
-    if (entry.replacement != replacement) {
-      continue;
-    }
-    if (Choice const choice = choose(entry); choice.is_ambiguous) {
-      conflicts.append(conflicts.empty() ? "" : " ").append(conflict_description(entry, choice));
-    }
+  ink_release_assert(entry != nullptr);
+  if (Choice const choice = choose(*entry); choice.is_ambiguous) {
+    return conflict_description(*entry, choice);
   }
-  return conflicts;
+  return {};
 }
 
 std::string_view

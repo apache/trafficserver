@@ -28,8 +28,6 @@ import pytest
 
 from tools.uranium.services import ATS, ATSFactory, Curl
 
-# The convert command names each file by its path in the configuration directory.
-CONVERT_COMMAND = r"traffic_ctl config convert storage '\S*/storage\.config' '\S*/volume\.config' '\S*/storage\.yaml'"
 DEPRECATION = "storage.config is in a deprecated format"
 
 # One 512M span split between two volumes, so the volume metrics show that
@@ -38,6 +36,17 @@ LEGACY_CONTENT = {
     "storage.config": "storage 536870912\n",
     "volume.config": "volume=1 scheme=http size=50%\nvolume=2 scheme=http size=50%\n",
 }
+
+
+def convert_command(ats: ATS) -> str:
+    """The convert command ATS recommends for the legacy storage files.
+
+    :param ats: Traffic Server instance whose configuration directory holds the files.
+    :return: The traffic_ctl command line, with each path shell-quoted.
+    """
+
+    paths = " ".join(f"'{ats.config_directory / name}'" for name in ("storage.config", "volume.config", "storage.yaml"))
+    return f"traffic_ctl config convert storage {paths}"
 
 
 def stage_legacy_files(ats: ATS, directory: Path, names: tuple[str, ...]) -> None:
@@ -112,7 +121,7 @@ def test_storage_legacy_and_yaml_conflict(ats_factory: ATSFactory, tmp_path: Pat
     # The Emergency is all the console shows, so it must name the convert command.
     ats.expect_start_failure(
         rf"EMERGENCY: Refusing to start: found {len(legacy_files)} configuration file.*storage\.yaml both exist.*"
-        + CONVERT_COMMAND,
+        + re.escape(convert_command(ats)),
         return_code=33,
     )
     ats.start()
@@ -146,7 +155,7 @@ def test_storage_legacy_files_read_alone(ats_factory: ATSFactory, curl: Curl, tm
 
     diags = ats.diags_log.read_text(errors="replace")
     assert DEPRECATION in diags
-    assert re.search(CONVERT_COMMAND, diags), diags
+    assert convert_command(ats) in diags
     # volume.config is read with storage.config, so it gets no warning of its own.
     assert "volume.config is in a deprecated format" not in diags
 
