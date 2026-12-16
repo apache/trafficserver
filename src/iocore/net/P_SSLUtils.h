@@ -75,8 +75,20 @@ struct SSLLoadingContext {
 
 // Create a new SSL server context fully configured (cert and keys are optional).
 // Used by TS API (TSSslServerContextCreate and TSSslServerCertUpdate)
+// When cert_path and cert_index are given, the context is built from only the line's certificate at that position before
+// cert_path is loaded into it.
 SSL_CTX *SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigParams *sslMultiCertSettings,
-                                const char *cert_path = nullptr, const char *key_path = nullptr);
+                                const char *cert_path = nullptr, const char *key_path = nullptr,
+                                std::optional<size_t> cert_index = std::nullopt);
+
+/** Returns the name of the public key algorithm of a context's current leaf certificate.
+
+    Equal names mean the same algorithm. An EC key's curve and an RSA key's size are not part of it.
+
+    @param[in] ctx The context.
+    @return The name, or an empty string if the context has no leaf or its algorithm cannot be read.
+ */
+std::string SSLContextLeafKeyAlgorithm(SSL_CTX *ctx);
 
 // Release SSL_CTX and the associated data. This works for both
 // client and server contexts and gracefully accepts nullptr.

@@ -17,13 +17,25 @@
   limitations under the License.
  */
 
+#ifndef LIBINKNET_UNIT_TEST_DIR
+#error please set LIBINKNET_UNIT_TEST_DIR
+#endif
+
+#define _STR(s)  #s
+#define _XSTR(s) _STR(s)
+
 #include "../P_SSLUtils.h"
 
 #include "iocore/net/TLSBasicSupport.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <openssl/ssl.h>
 
 #include <array>
+#include <memory>
+#include <string>
 
 namespace
 {
@@ -117,4 +129,63 @@ TEST_CASE("TLS signature algorithms prefer a later non-empty capture")
   support.capture_tls_offered_signature_algorithms();
 
   CHECK(support.get_tls_offered_signature_algorithms() == "1027-2052");
+}
+
+namespace
+{
+constexpr char TEST_SSL_DIR[] = _XSTR(LIBINKNET_UNIT_TEST_DIR) "/../../../../tests/uranium_tests/tls/ssl";
+
+constexpr bool MATCHES  = true;  ///< The two contexts' leaves have the same key algorithm.
+constexpr bool NO_MATCH = false; ///< They do not, or one of them has no leaf.
+
+constexpr char const *NO_LEAF    = nullptr;             ///< A context without a leaf.
+constexpr char const *RSA_LEAF   = "server.pem";        ///< A certificate with an RSA key.
+constexpr char const *RSA_LEAF_2 = "signed-foo.pem";    ///< Another certificate with an RSA key.
+constexpr char const *EC_LEAF    = "signed-foo-ec.pem"; ///< A certificate with an EC key.
+
+struct LeafCase {
+  char const *description; ///< What the case exercises.
+  char const *first;       ///< Certificate file of the first context's leaf, or null for a context with none.
+  char const *second;      ///< Certificate file of the second context's leaf, or null for a context with none.
+  bool        matches;     ///< Whether the leaves have the same key algorithm.
+};
+
+using ContextPtr = std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)>;
+
+/// Returns a context whose leaf is the certificate in @a file, or one with no leaf if @a file is null.
+ContextPtr
+context_with_leaf(char const *file)
+{
+  ContextPtr ctx{SSL_CTX_new(TLS_server_method()), &SSL_CTX_free};
+
+  REQUIRE(ctx != nullptr);
+  if (file != nullptr) {
+    REQUIRE(SSL_CTX_use_certificate_file(ctx.get(), (std::string{TEST_SSL_DIR} + "/" + file).c_str(), SSL_FILETYPE_PEM) == 1);
+  }
+  return ctx;
+}
+} // namespace
+
+TEST_CASE("Contexts match when the leaves have the same key algorithm", "[ssl]")
+{
+  auto const test = GENERATE(values<LeafCase>({
+    {"two RSA leaves",                 RSA_LEAF, RSA_LEAF_2, MATCHES },
+    {"the same EC leaf",               EC_LEAF,  EC_LEAF,    MATCHES },
+    {"an RSA and an EC leaf",          RSA_LEAF, EC_LEAF,    NO_MATCH},
+    {"an EC and an RSA leaf",          EC_LEAF,  RSA_LEAF,   NO_MATCH},
+    {"no leaf and an RSA leaf",        NO_LEAF,  RSA_LEAF,   NO_MATCH},
+    {"an RSA leaf and no leaf",        RSA_LEAF, NO_LEAF,    NO_MATCH},
+    {"two contexts that have no leaf", NO_LEAF,  NO_LEAF,    NO_MATCH},
+  }));
+  CAPTURE(test.description);
+
+  auto first  = context_with_leaf(test.first);
+  auto second = context_with_leaf(test.second);
+
+  std::string const first_algorithm  = SSLContextLeafKeyAlgorithm(first.get());
+  std::string const second_algorithm = SSLContextLeafKeyAlgorithm(second.get());
+
+  CHECK((!first_algorithm.empty() && first_algorithm == second_algorithm) == test.matches);
+  CHECK(first_algorithm.empty() == (test.first == NO_LEAF));
+  CHECK(second_algorithm.empty() == (test.second == NO_LEAF));
 }
