@@ -115,6 +115,7 @@ struct CacheProcessor : public Processor {
       No alternate is selected and there is no limit on waiting for the writer. If the writer has already left, the
       reader reads the alternate the writer stored.
 
+      @param[in] cont Receives @c CACHE_EVENT_OPEN_READ with the reader, or @c CACHE_EVENT_OPEN_READ_FAILED.
       @param[in] writer An HTTP write VC after @c set_http_info, for a response with a body.
       @param[in] params Must outlive the reader.
 
