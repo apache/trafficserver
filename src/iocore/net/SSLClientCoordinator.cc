@@ -25,6 +25,7 @@
 #include "P_SSLConfig.h"
 #include "iocore/net/SSLSNIConfig.h"
 #include "mgmt/config/ConfigRegistry.h"
+#include "records/LegacyConfigFiles.h"
 #include "records/RecHttp.h"
 #include "tscore/Filenames.h"
 #if TS_USE_QUIC == 1
@@ -71,6 +72,12 @@ SSLClientCoordinator::startup()
   // Track ssl_multicert.yaml — same pattern.
   config::ConfigRegistry::Get_Instance().add_file_and_node_dependency(
     "ssl_client_coordinator", "ssl_multicert", "proxy.config.ssl.server.multicert.filename", ts::filename::SSL_MULTICERT, false);
+
+  // ssl_multicert.config is read in place of a missing ssl_multicert.yaml, so its edits must
+  // reload the certificates too. Its appearance beside the YAML file also triggers a reload,
+  // which the certificate loader refuses as ambiguous.
+  config::ConfigRegistry::Get_Instance().add_file_dependency(
+    "ssl_client_coordinator", nullptr, std::string{legacy_config_name(ts::filename::SSL_MULTICERT)}.c_str(), false);
 
   // Sub-module initialization (order matters: SSLConfig before SNIConfig)
   SSLConfig::startup();
