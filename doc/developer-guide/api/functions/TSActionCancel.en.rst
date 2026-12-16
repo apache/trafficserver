@@ -35,6 +35,13 @@ Description
 
 Cancels the action.
 
+The caller must hold the mutex of the continuation that was passed to the call
+that returned :arg:`actionp`. This is already the case when cancelling from
+that continuation's handler. From any other continuation or thread, lock it
+first, for example with :func:`TSContMutexGet` and :func:`TSMutexLock`.
+Otherwise the operation may complete, and free the action, while the cancel is
+still running.
+
 .. note::
     The argument :arg:`actionp` must be checked prior to calling this function,
     since the function assumes :arg:`actionp` is a valid action pointer.
