@@ -61,6 +61,9 @@ bool             thread_deferred_counters      = false;
 EThreadLoopHooks ethread_loop_hooks;
 int              loop_time_update_probability = 10;
 const ink_hrtime DELAY_FOR_RETRY              = HRTIME_MSECONDS(10);
+// How long the poll may wait before the immediate events the timed events left in the local queue run. Not waiting at
+// all kept a busy HTTP/3 thread, on which some timer fires nearly every turn, polling without pause.
+const ink_hrtime DELAY_FOR_IMMEDIATE = HRTIME_MSECONDS(1);
 
 // To define a class inherits from Thread:
 //   1) Define an independent thread_local static member
@@ -397,8 +400,8 @@ EThread::fire_ready_events(ink_hrtime loop_start_time)
   // DELAY_FOR_RETRY would fire only every DELAY_FOR_RETRY on a thread whose tail handler sleeps as long as it is asked,
   // as a net thread's does. So file the timers and the poll events now, with what other threads sent meanwhile: the
   // poll events below include the new ones and the timers set how long the thread sleeps. The immediate events stay
-  // for the next turn, after a poll that does not sleep, so that the network events which became ready while the
-  // timers ran are taken in first. Running them here instead more than halved HTTP/3 throughput from origin, where
+  // for the next turn, after a poll that waits at most DELAY_FOR_IMMEDIATE, so that the network events which became
+  // ready while the timers ran are taken in first. Running them here instead more than halved HTTP/3 throughput from origin, where
   // each QUIC connection's timer hands off the work for the requests it read.
   result.immediate_left = file_local_queue(&NegativeQueue, &result.ev_count, result.event_time);
 
@@ -413,14 +416,12 @@ EThread::fire_ready_events(ink_hrtime loop_start_time)
 ink_hrtime
 EThread::get_sleep_time(EventStatistics const &statistics, Metrics::Slice *current_slice)
 {
-  if (statistics.immediate_left) {
-    // Poll without sleeping, then run them.
-    return 0;
-  }
   ink_hrtime next_time  = EventQueue.earliest_timeout();
   ink_hrtime sleep_time = next_time - statistics.event_time;
   if (sleep_time > 0) {
-    if (EventQueueExternal.localQueue.empty()) {
+    if (statistics.immediate_left) {
+      sleep_time = std::min(sleep_time, DELAY_FOR_IMMEDIATE);
+    } else if (EventQueueExternal.localQueue.empty()) {
       sleep_time = std::min(sleep_time, HRTIME_MSECONDS(thread_max_heartbeat_mseconds));
     } else {
       // What is left here was queued after the timed events ran, by the poll events or the between-events hook: their next run, a
