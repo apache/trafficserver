@@ -22,6 +22,7 @@
  */
 
 #include "proxy/http/remap/AclFiltering.h"
+#include "proxy/hdrs/MethodMatch.h"
 #include "swoc/swoc_file.h"
 
 #include "mgmt/config/ConfigContextDiags.h"
@@ -550,11 +551,7 @@ remap_validate_filter_args(acl_filter_rule **rule_pp, const char *const *argv, i
     }
 
     if (ul & REMAP_OPTFLG_METHOD) { /* "method=" option */
-      // Please remember that the order of hash idx creation is very important and it is defined
-      // in HTTP.cc file. 0 in our array is the first method, CONNECT
-      int m = hdrtoken_tokenize(argptr, strlen(argptr), nullptr) - HTTP_WKSIDX_CONNECT;
-
-      if (m >= 0 && m < HTTP_WKSIDX_METHODS_CNT) {
+      if (int const m = acl_config_method_index(argptr); m >= 0) {
         rule->standard_method_lookup[m] = true;
       } else {
         Dbg(dbg_ctl_url_rewrite, "[validate_filter_args] Using nonstandard method [%s]", argptr);
@@ -903,8 +900,8 @@ remap_load_plugin(const char *const *argv, int argc, url_mapping *mp, char *errb
                   int *plugin_found_at, UrlRewrite *rewrite)
 {
   char       *c, *err;
-  const char *new_argv[1024];
-  char       *pargv[1024];
+  const char *new_argv[BUILD_TABLE_MAX_ARGS + 1];
+  char       *pargv[BUILD_TABLE_MAX_ARGS + 1];
   int         idx  = 0;
   int         parc = 0;
   *plugin_found_at = 0;
@@ -917,7 +914,7 @@ remap_load_plugin(const char *const *argv, int argc, url_mapping *mp, char *errb
   if (jump_to_argc != 0) {
     argc  -= jump_to_argc;
     int i  = 0;
-    while (argv[i + jump_to_argc]) {
+    while (i < argc && i < static_cast<int>(countof(new_argv) - 1)) {
       new_argv[i] = argv[i + jump_to_argc];
       i++;
     }
@@ -1167,6 +1164,11 @@ remap_parse_config_bti(const char *path, BUILD_TABLE_INFO *bti, ConfigContext ct
     tok_count = whiteTok.Initialize(cur_line, (SHARE_TOKS | ALLOW_SPACES));
 
     for (int j = 0; j < tok_count; j++) {
+      if (bti->argc >= BUILD_TABLE_MAX_ARGS || bti->paramc >= BUILD_TABLE_MAX_ARGS) {
+        snprintf(errStrBuf, sizeof(errStrBuf), "too many arguments on line %d in file %s", cln + 1, path);
+        errStr = errStrBuf;
+        goto MAP_ERROR;
+      }
       if ((const_cast<char *>(whiteTok[j]))[0] == '@') {
         if ((const_cast<char *>(whiteTok[j]))[1]) {
           bti->argv[bti->argc++] = ats_strdup(&(((char *)whiteTok[j])[1]));

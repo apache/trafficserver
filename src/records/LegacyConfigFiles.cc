@@ -67,9 +67,9 @@ constexpr std::array LEGACY_CONFIG_FILES{
                    .convert_type     = "ssl_multicert",
                    },
   LegacyConfigFile{
-                   .legacy_name     = "plugin.config",
-                   .replacement     = ts::filename::PLUGIN_YAML,
-                   .convert_command = "traffic_ctl config convert plugin_config plugin.config plugin.yaml",
+                   .legacy_name  = "plugin.config",
+                   .replacement  = ts::filename::PLUGIN_YAML,
+                   .convert_type = "plugin_config",
                    },
 };
 

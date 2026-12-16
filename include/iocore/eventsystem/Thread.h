@@ -174,7 +174,8 @@ public:
 
     @par Thread Safety
     Not thread-safe. The @c Thread passed to the macros MUST be the
-    calling OS thread's own @c Thread.
+    calling OS thread's own @c Thread, or null if the calling thread
+    has none, in which case the macros use the global allocator.
   */
   /// @{
   ProxyAllocator eventAllocator;
@@ -300,6 +301,29 @@ protected:
   */
   Thread();
 };
+
+/**
+  Allocates from @p t's freelist @p cache for the global allocator @p a,
+  or from @p a itself when @p t is null.
+
+  This is what @c THREAD_ALLOC and @c THREAD_ALLOC_INIT call. An OS thread
+  with no registered @c Thread, such as a plugin's own thread, has no
+  freelists, so its objects come from @p a, the same way @c THREAD_FREE
+  returns them to @p a.
+*/
+template <class CAlloc, typename... Args>
+typename CAlloc::Value_type *
+thread_alloc(CAlloc &a, Thread *t, ProxyAllocator Thread::*cache, Args &&...args)
+{
+  return t ? thread_alloc(a, t->*cache, std::forward<Args>(args)...) : a.alloc(std::forward<Args>(args)...);
+}
+
+/// The same for an untyped @c Allocator, such as the one for @c HdrHeap.
+inline void *
+thread_alloc(Allocator &a, Thread *t, ProxyAllocator Thread::*cache)
+{
+  return t ? thread_alloc(a, t->*cache) : a.alloc_void();
+}
 
 /**
   Returns the @c Thread registered for the calling OS thread.

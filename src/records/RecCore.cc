@@ -21,6 +21,7 @@
   limitations under the License.
  */
 
+#include <algorithm>
 #include <deque>
 #include <utility>
 #include <iostream>
@@ -41,8 +42,93 @@
 #include "tscore/Layout.h"
 #include "tsutil/ts_errata.h"
 #include "tsutil/Metrics.h"
+#include "tsutil/Regex.h"
 
 using ts::Metrics;
+
+namespace
+{
+// Cap on the backtracking steps one record name may cost during a regex lookup.
+//
+// The pattern comes from the admin_lookup_records RPC and is run against every record name, so a
+// pattern that backtracks without limit monopolizes the single-threaded RPC server. This cap ends
+// that particular shape: measured on a default build, which registers 576 config records, the
+// shapes in the test suite drop from seconds to milliseconds per lookup, and a concurrent trivial
+// lookup stops being blocked behind them. Those figures are one host's readings, and the metric
+// count on any instance is a runtime quantity; only the order of magnitude transfers.
+//
+// What this cap does NOT do is bound the work a lookup can cost. It counts steps, and the cost of
+// a step is set by the pattern, so a caller can stay inside the cap and still be expensive, and
+// can be expensive while every name reaches an ordinary verdict. Nothing below reports that case,
+// because the counting is keyed on the codes PCRE2 returns when a resource runs out. Bounding the
+// work itself needs a different mechanism and is tracked separately; do not read this constant, or
+// the reporting under it, as a general bound.
+//
+// For the shape it does cover: attacker cost grows linearly with the cap, while the longest name a
+// legitimate pattern can still resolve grows only as its square root, since proving no match costs
+// about L^2/2 steps for a backtracking run of length L. 50,000 resolves runs up to ~310
+// characters, 4.7x the 66 character longest name a default build registers.
+//
+// So the cap is sized from each name, L^2 for a name of L characters, held between
+// REGEX_MATCH_LIMIT_FLOOR and REGEX_MATCH_LIMIT. A single flat cap gives every short name the
+// budget only the longest names need, and the short names are most of a store. The ceiling still
+// applies from 224 characters up, so a long name resolves exactly what it did under the flat cap,
+// and the floor keeps 1,024 steps for a name too short for L^2 to leave an ordinary pattern room.
+//
+// What the cap bounds is one start position, not one name. The limit is counted per pcre2_match()
+// call and is reset for each call, not carried across the start offsets tried within one (pcre2api,
+// MATCH LIMIT), so an unanchored pattern gets the whole budget again at every position. Probed on
+// 10.47 with this call site's compile flags: "zq" against a subject of 200 'z' characters, where
+// PCRE2's start-code-unit optimisation cannot skip a single offset, still resolves at a limit of 1,
+// exactly as it does at 25 characters; an accumulating counter would have needed one unit per
+// position. A name can therefore cost up to about L times the cap in total. Sizing the cap from L
+// is still what keeps the per-position budget proportionate, but this is not a per-name bound, and
+// bounding the work a whole lookup may cost is tracked separately.
+//
+// Every step count below is the minimum match limit at which the pattern reaches a verdict on PCRE2
+// 10.47 with this call site's compile flags, against a subject of L 'a' characters, which holds
+// neither '~' nor '='. The counts move with the name's content: the two for the grouped pattern
+// further down shift by a few percent against a real record name, while the rest are unchanged.
+//
+// What L^2 covers is the L^2/2 model above, which is two wildcards composing over a run of length
+// L, so that shape keeps about 2x headroom: ".*.*[~=]" needs 2,079 steps against the 3,844 a 62
+// character name is given, and 25,424 against the 49,729 of a 223 character one. A single ambiguous
+// quantifier is linear in L and nowhere near either number.
+//
+// Adding ambiguity beyond that costs about L^2 + 5L under the JIT, which for a name over about 30
+// characters is just over the cap: a third wildcard, or an optional separator between two, is
+// enough. Under the JIT ".*.*.*[~=]" needs 4,095 steps against the 3,844 a 62 character name is
+// given, and "^(.*)\.?(.*)\.?[~=]" needs 4,158. Both bounds are JIT and length specific: at 30
+// characters ".*.*.*[~=]" needs 1,023 against the 1,024 floor and resolves, and on the interpreter
+// the two shapes diverge -- "^(.*)\.?(.*)\.?[~=]" needs only 2,081 at 62 characters and resolves,
+// while ".*.*.*[~=]" grows cubically instead, 43,681 at 62 characters and 585,277 at 150. So a
+// pattern past two ambiguous parts may be reported as undecided on names a flat 50,000 resolved,
+// depending on the shape, the length and whether the JIT compiled it. The
+// trade is deliberate, since those are also the shapes whose cost grows fastest, and a cap wide
+// enough to admit every composition of them is the flat cap this replaces -- but it is a real
+// narrowing, and an operator who writes one sees it reported rather than silently dropped.
+//
+// The 1750 still used by esi reaches only ~59 by the same model and so cannot resolve what ships.
+// It is not a precedent for a work budget in any case: per apache/trafficserver#13651 the PCRE2
+// conversion turned what had been a PCRE1 recursion-depth limit into a match-work limit, a
+// different quantity, and apache/trafficserver#13652 removed it from regex_remap for that reason,
+// leaving esi as its only remaining user.
+constexpr uint32_t REGEX_MATCH_LIMIT       = 50000;
+constexpr uint32_t REGEX_MATCH_LIMIT_FLOOR = 1024;
+
+// Step cap for one record name of @a name_length characters, as described above.
+uint32_t
+match_limit_for(size_t name_length)
+{
+  if (name_length >= REGEX_MATCH_LIMIT) {
+    // Any name this long clamps to the ceiling whatever its square is, so returning it here keeps
+    // the multiply below away from a length that could overflow it.
+    return REGEX_MATCH_LIMIT;
+  }
+  return static_cast<uint32_t>(
+    std::clamp<uint64_t>(static_cast<uint64_t>(name_length) * name_length, REGEX_MATCH_LIMIT_FLOOR, REGEX_MATCH_LIMIT));
+}
+} // namespace
 
 // This is needed to manage the size of the librecords record. It can't be static, because it needs to be modified
 // and used (read) from several binaries / modules.
@@ -574,19 +660,81 @@ RecLookupRecord(const char *name, void (*callback)(const RecRecord *, void *), v
 
 RecErrT
 RecLookupMatchingRecords(unsigned rec_type, const char *match, void (*callback)(const RecRecord *, void *), void *data,
-                         bool /* lock ATS_UNUSED */)
+                         bool /* lock ATS_UNUSED */, unsigned *indeterminate_out)
 {
   Regex regex;
 
-  if (!regex.compile(match, RE_CASE_INSENSITIVE | RE_UNANCHORED)) {
+  if (indeterminate_out) {
+    *indeterminate_out = 0;
+  }
+
+  std::string compile_error;
+  int         compile_offset = 0;
+
+  // RE_NEVER_UTF refuses a pattern that opens with (*UTF). In UTF mode pcre2 validates each subject
+  // as UTF-8 first, and a record name is a byte string that nothing guarantees is valid UTF-8: such
+  // a name returns PCRE2_ERROR_UTF8_ERR*, which the classification below counts as undecided, so
+  // one verb from the caller reports the whole lookup incomplete over names the pattern does not
+  // even match. The verb is refused only here, where the pattern is untrusted; elsewhere (*UTF) is
+  // a documented thing for an operator to write (doc/admin-guide/configuration/regex-best-practices).
+  //
+  // It is not a backtracking bound. Measured against PCRE2 10.47 a (*UTF) pattern JIT-compiles and
+  // stays on the JIT, hitting the same limits as the same pattern without it. (*NO_JIT) is the verb
+  // that moves a match to the interpreter, and pcre2 offers no way to refuse that one; it buys an
+  // attacker about 5x the CPU per name within the same step cap, which is the step-cost residual
+  // this cap does not close and the file comment below describes.
+  if (!regex.compile(match, compile_error, compile_offset, RE_CASE_INSENSITIVE | RE_UNANCHORED | RE_NEVER_UTF)) {
+    // The pattern itself is not echoed; the log should not carry unvalidated input. PCRE2's message
+    // and offset are its own, so they are safe to report and are the only way an operator learns
+    // which character was rejected.
+    SiteThrottledWarning("record lookup pattern failed to compile at offset %d: %s", compile_offset, compile_error.c_str());
     return REC_ERR_FAIL;
   }
+
+  Regex::Options match_opts;
+  RegexMatches   matches;
+
+  // A bounded match has three outcomes, not two. PCRE2 reports a match, the single code that means
+  // "this name definitively does not match", or one of several codes meaning it gave up without
+  // deciding. Only the middle one is a verdict, so classify by exclusion: anything else negative is
+  // counted and reported once per lookup rather than silently dropping records from the caller's
+  // results.
+  //
+  // Enumerating the expected code instead would be wrong, because which resource runs out first is
+  // a property of the pattern, not a constant. Ordinary catastrophic backtracking does exhaust the
+  // step count and report PCRE2_ERROR_MATCHLIMIT, but a recursive pattern can exhaust the JIT
+  // stack first and report PCRE2_ERROR_JIT_STACKLIMIT, or PCRE2_ERROR_RECURSELOOP on the
+  // interpreter, which a caller can select with (*NO_JIT); depth and heap limits have their own
+  // codes again. Counting only MATCHLIMIT let
+  // such a pattern drop every record while reporting nothing.
+  unsigned indeterminate = 0;
+  int      first_error   = 0;
+  uint32_t first_cap     = 0;
+
+  // Matches @a name under its own step cap. True if it matched, false if the name should be
+  // skipped. Bumps the counters as a side effect, so every call site caps and classifies
+  // identically. The cap is sized from the same view the match runs on.
+  auto matched = [&](std::string_view name) -> bool {
+    match_opts.match_limit = match_limit_for(name.size());
+    int const rc           = regex.exec(name, matches, 0, match_opts);
+    if (rc >= 0) {
+      return true;
+    }
+    if (rc != RE_ERROR_NOMATCH) {
+      ++indeterminate;
+      if (first_error == 0) {
+        first_error = rc;
+        first_cap   = match_opts.match_limit;
+      }
+    }
+    return false;
+  };
 
   if ((rec_type & (RECT_PROCESS | RECT_NODE | RECT_PLUGIN))) {
     // First find the new metrics, this is a bit of a hack, because we still use the old
     // librecords callback with a "pseudo" record.
     ts::Metrics::instance().for_each([&](std::string_view name, ts::Metrics::MetricType type, int64_t val) {
-      if (regex.exec(name.data())) {
+      if (matched(name.data())) {
         RecRecord tmp{};
 
         tmp.rec_type = RECT_PROCESS;
@@ -599,7 +747,7 @@ RecLookupMatchingRecords(unsigned rec_type, const char *match, void (*callback)(
     });
     // Finally check string metrics
     ts::Metrics::StaticString::instance().for_each([&](const std::string &name, const std::string &value) {
-      if (regex.exec(name)) {
+      if (matched(name)) {
         RecRecord tmp{};
 
         tmp.rec_type = RECT_PROCESS;
@@ -626,7 +774,7 @@ RecLookupMatchingRecords(unsigned rec_type, const char *match, void (*callback)(
         return;
       }
 
-      if (regex.exec(name.data())) {
+      if (matched(name.data())) {
         RecRecord tmp{};
 
         // Tag both bits so that a caller asking only for RECT_HIDDEN_METRIC passes the rec_type
@@ -652,13 +800,44 @@ RecLookupMatchingRecords(unsigned rec_type, const char *match, void (*callback)(
       continue;
     }
 
-    if (!regex.exec(r->name)) {
+    if (!matched(r->name)) {
       continue;
     }
 
     rec_mutex_acquire(&(r->lock));
     callback(r, data);
     rec_mutex_release(&(r->lock));
+  }
+
+  if (indeterminate > 0) {
+    // Throttled because admin_lookup_records is NON_RESTRICTED_API: it takes no credentials and the
+    // management socket carries no peer check, so an unprivileged local caller can otherwise drive
+    // this line at will and bury the instances that matter.
+    //
+    // The caller supplied pattern is deliberately not echoed; the log should not carry unvalidated
+    // input.
+    //
+    // The step cap is reported as configuration and the PCRE2 error separately, because they are
+    // not the same claim: a recursive pattern exhausts the JIT stack well before the step count, so
+    // saying these names were undecided "within" the cap would misdescribe that case. The error
+    // string is what tells an operator which resource was actually binding.
+    //
+    // Each name runs under its own cap, so the one named is the cap of the first undecided name, as
+    // passed to Regex::exec for that name's match, together with the ceiling every cap is held
+    // under. It is a ceiling rather than necessarily the limit applied: the caller's pattern can
+    // lower it with an inline (*LIMIT_MATCH=n), which only truncates that caller's own lookup
+    // further and is still reported, but cannot raise it.
+    //
+    // If the per-thread match context the options need could not be allocated, Regex::exec refuses
+    // every name with PCRE2_ERROR_NOMEMORY rather than matching without the cap, so every name is
+    // counted here and the first error says why.
+    SiteThrottledWarning("record lookup pattern left %u record name(s) undecided (step cap %u for the first of them, "
+                         "scaled to name length up to %u, first error: %s); results are incomplete",
+                         indeterminate, first_cap, REGEX_MATCH_LIMIT, Regex::get_error_string(first_error).c_str());
+  }
+
+  if (indeterminate_out) {
+    *indeterminate_out = indeterminate;
   }
 
   return REC_ERR_OKAY;

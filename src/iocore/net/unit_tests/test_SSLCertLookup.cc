@@ -24,6 +24,10 @@
 #include "../P_SSLCertLookup.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <memory>
+#include <set>
 
 #include <openssl/ssl.h>
 
@@ -156,3 +160,88 @@ TEST_CASE("find_for_client gives a client classified as EC an EC context before 
   CHECK(found(lookup.find_for_client(endpoint("127.0.0.1:443"), SSLCertContextType::EC)) == ec.getCtx().get());
 }
 #endif
+
+TEST_CASE("SSLCertLookup finds secret policies for each certificate type")
+{
+  auto                                      ctx_type = GENERATE(SSLCertContextType::RSA, SSLCertContextType::EC);
+  auto                                      name     = GENERATE("*", "www.example.com", "*.example.com");
+  auto                                      policy   = std::make_shared<SSLMultiCertConfigParams>();
+  auto                                      secret   = "/certs/server.pem";
+  SSLCertLookup                             lookup;
+  std::set<shared_SSLMultiCertConfigParams> policies;
+
+  CAPTURE(ctx_type, name);
+  REQUIRE(lookup.insert(name, SSLCertContext(nullptr, ctx_type, policy)) >= 0);
+  lookup.register_cert_secrets({secret}, policy);
+
+  lookup.getPolicies("unknown-secret", policies);
+  CHECK(policies.empty());
+
+  lookup.getPolicies(secret, policies);
+  CHECK(policies == std::set<shared_SSLMultiCertConfigParams>{policy});
+}
+
+TEST_CASE("SSLCertLookup deduplicates policies registered for multiple certificate secrets")
+{
+  auto                                      policy = std::make_shared<SSLMultiCertConfigParams>();
+  SSLCertLookup                             lookup;
+  std::set<shared_SSLMultiCertConfigParams> policies;
+
+  lookup.register_cert_secrets({"/certs/server.rsa.pem", "/certs/server.ec.pem"}, policy);
+  lookup.register_cert_secrets({"/certs/server.rsa.pem", "/certs/server.ec.pem"}, policy);
+
+  lookup.getPolicies("/certs/server.rsa.pem", policies);
+  CHECK(policies == std::set<shared_SSLMultiCertConfigParams>{policy});
+  lookup.getPolicies("/certs/server.ec.pem", policies);
+  CHECK(policies == std::set<shared_SSLMultiCertConfigParams>{policy});
+}
+
+#ifdef OPENSSL_IS_BORINGSSL
+TEST_CASE("SSLCertLookup isolates secret policies with the same name in different certificate stores")
+{
+  auto          name             = GENERATE("*", "www.example.com", "*.example.com");
+  bool          is_shared_policy = GENERATE(false, true);
+  auto          rsa_policy       = std::make_shared<SSLMultiCertConfigParams>();
+  auto          ec_policy        = is_shared_policy ? rsa_policy : std::make_shared<SSLMultiCertConfigParams>();
+  SSLCertLookup lookup;
+  std::set<shared_SSLMultiCertConfigParams> policies;
+  std::set<shared_SSLMultiCertConfigParams> expected{rsa_policy, ec_policy};
+
+  CAPTURE(name, is_shared_policy);
+  REQUIRE(lookup.insert(name, SSLCertContext(nullptr, SSLCertContextType::RSA, rsa_policy)) >= 0);
+  REQUIRE(lookup.insert(name, SSLCertContext(nullptr, SSLCertContextType::EC, ec_policy)) >= 0);
+  lookup.register_cert_secrets({"/certs/server.rsa.pem", "/certs/shared.pem"}, rsa_policy);
+  lookup.register_cert_secrets({"/certs/server.ec.pem", "/certs/shared.pem"}, ec_policy);
+
+  lookup.getPolicies("/certs/server.rsa.pem", policies);
+  CHECK(policies == std::set<shared_SSLMultiCertConfigParams>{rsa_policy});
+  policies.clear();
+  lookup.getPolicies("/certs/server.ec.pem", policies);
+  CHECK(policies == std::set<shared_SSLMultiCertConfigParams>{ec_policy});
+  policies.clear();
+  lookup.getPolicies("/certs/shared.pem", policies);
+  CHECK(policies == expected);
+}
+#endif
+
+TEST_CASE("SSLCertLookup does not include unrelated wildcard policies in secret updates")
+{
+  auto                                      exact_type      = GENERATE(SSLCertContextType::RSA, SSLCertContextType::EC);
+  auto                                      wildcard_type   = GENERATE(SSLCertContextType::RSA, SSLCertContextType::EC);
+  auto                                      exact_policy    = std::make_shared<SSLMultiCertConfigParams>();
+  auto                                      wildcard_policy = std::make_shared<SSLMultiCertConfigParams>();
+  SSLCertLookup                             lookup;
+  std::set<shared_SSLMultiCertConfigParams> policies;
+
+  CAPTURE(exact_type, wildcard_type);
+  REQUIRE(lookup.insert("www.example.com", SSLCertContext(nullptr, exact_type, exact_policy)) >= 0);
+  REQUIRE(lookup.insert("*.example.com", SSLCertContext(nullptr, wildcard_type, wildcard_policy)) >= 0);
+  lookup.register_cert_secrets({"/certs/exact.pem"}, exact_policy);
+  lookup.register_cert_secrets({"/certs/wildcard.pem"}, wildcard_policy);
+
+  lookup.getPolicies("/certs/exact.pem", policies);
+  CHECK(policies == std::set<shared_SSLMultiCertConfigParams>{exact_policy});
+  policies.clear();
+  lookup.getPolicies("/certs/wildcard.pem", policies);
+  CHECK(policies == std::set<shared_SSLMultiCertConfigParams>{wildcard_policy});
+}

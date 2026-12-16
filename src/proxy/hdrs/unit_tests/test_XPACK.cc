@@ -25,6 +25,7 @@
 #include <string_view>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "proxy/hdrs/XPACK.h"
 #include "proxy/hdrs/HuffmanCodec.h"
@@ -601,6 +602,52 @@ TEST_CASE("XPACK_String", "[xpack]")
 
       dt.insert_entry(name, value);
     }
+  }
+
+  SECTION("Dynamic Table keeps a referenced entry when making space")
+  {
+    struct ReferencedEntryCase {
+      char const *description;  ///< Which of the two entries is referenced.
+      uint32_t    index;        ///< The index of the referenced entry.
+      uint32_t    entries_kept; ///< How many entries the failed insert leaves in the table.
+    };
+
+    auto const test = GENERATE(values<ReferencedEntryCase>({
+      {"oldest entry referenced", 0, 2},
+      {"newest entry referenced", 1, 1},
+    }));
+    CAPTURE(test.description, test.index);
+
+    // "nameN", "valueN" and the 32 bytes that every entry adds.
+    constexpr uint32_t ENTRY_SIZE = 5 + 6 + 32;
+
+    XpackDynamicTable dt(128);
+    const char       *name      = nullptr;
+    size_t            name_len  = 0;
+    const char       *value     = nullptr;
+    size_t            value_len = 0;
+
+    REQUIRE(dt.insert_entry("name0", "value0").index == 0);
+    REQUIRE(dt.insert_entry("name1", "value1").index == 1);
+    dt.ref_entry(test.index);
+
+    // Both entries would have to go to make room for this one. Eviction stops
+    // before the referenced entry, so the insert fails and that entry stays.
+    std::string const large = get_long_string(40);
+    REQUIRE(dt.insert_entry(large, large).match_type == XpackLookupResult::MatchType::NONE);
+    REQUIRE(dt.count() == test.entries_kept);
+    REQUIRE(dt.size() == test.entries_kept * ENTRY_SIZE);
+
+    XpackLookupResult result = dt.lookup(test.index, &name, &name_len, &value, &value_len);
+    REQUIRE(result.match_type == XpackLookupResult::MatchType::EXACT);
+    REQUIRE(std::string_view(name, name_len) == "name" + std::to_string(test.index));
+    REQUIRE(std::string_view(value, value_len) == "value" + std::to_string(test.index));
+
+    // Once nothing refers to it, the same insert succeeds.
+    dt.unref_entry(test.index);
+    REQUIRE(dt.insert_entry(large, large).index == 2);
+    REQUIRE(dt.count() == 1);
+    REQUIRE(dt.size() == 2 * large.length() + 32);
   }
 
   SECTION("Dynamic Table whose size does not divide 2^32")

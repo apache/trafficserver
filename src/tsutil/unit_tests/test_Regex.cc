@@ -960,10 +960,10 @@ struct options_test_t {
 };
 
 std::vector<options_test_t> options_test_data{
-  {{"abc"},                          {"abc"},          true,  1  },
-  {{"abc"},                          {"a"},            true,  -1 },
-  {{R"(^(\d{3})-(\d{3})-(\d{4})$)"}, {"123-456-7890"}, true,  -47},
-  {{"(."},                           {"a"},            false, -51},
+  {{"abc"},                          {"abc"},          true,  1                  },
+  {{"abc"},                          {"a"},            true,  RE_ERROR_NOMATCH   },
+  {{R"(^(\d{3})-(\d{3})-(\d{4})$)"}, {"123-456-7890"}, true,  RE_ERROR_MATCHLIMIT},
+  {{"(."},                           {"a"},            false, RE_ERROR_NULL      },
 };
 
 TEST_CASE("Regex::Options match limit", "[libts][Regex][Options]")
@@ -1934,4 +1934,60 @@ TEST_CASE("Regex matches concurrently on one instance", "[libts][Regex][threads]
   }
 
   CHECK(failures.load() == 0);
+}
+
+TEST_CASE("Regex RE_NEVER_UTF refuses an inline (*UTF) only where it is asked for", "[libts][Regex]")
+{
+  // Both halves matter. The first is what the records lookup wants: a pattern from an
+  // unauthenticated caller cannot switch the engine into UTF mode. The second is why the flag is
+  // opt-in rather than applied to every compile -- (*UTF) is documented for operator-written
+  // patterns in admin-guide/configuration/regex-best-practices, and making it a compile error
+  // everywhere would break a configuration that is using it today.
+  std::string error;
+  int         offset = 0;
+
+  // The message and offset are asserted, not merely the failure: "error is non-empty" is satisfied
+  // by any rejection, including ones that have nothing to do with the flag.
+  Regex refused;
+  CHECK(refused.compile("(*UTF)proxy\\.config\\..*", error, offset, RE_CASE_INSENSITIVE | RE_UNANCHORED | RE_NEVER_UTF) == false);
+  CHECK(error == "using UTF is disabled by the application");
+  CHECK(offset == 6);
+
+  Regex allowed;
+  REQUIRE(allowed.compile("(*UTF)proxy\\.config\\..*", error, offset, RE_CASE_INSENSITIVE | RE_UNANCHORED) == true);
+
+  RegexMatches matches;
+  CHECK(allowed.exec("proxy.config.diags.debug.enabled", matches) > 0);
+
+  // The flag rejects the verb, not every pattern, so an ordinary one still compiles with it set.
+  Regex ordinary;
+  REQUIRE(ordinary.compile("proxy\\.config\\..*", error, offset, RE_CASE_INSENSITIVE | RE_UNANCHORED | RE_NEVER_UTF) == true);
+  CHECK(ordinary.exec("proxy.config.diags.debug.enabled", matches) > 0);
+}
+
+TEST_CASE("Regex::Options cap of 50,000 leaves undecided what the default resolves", "[libts][Regex][Options]")
+{
+  // The records lookup matches each name under a 50,000 step cap, and counts a name it could not
+  // decide rather than dropping it. That only means something if the cap actually changes the
+  // outcome, so the pattern and subject are chosen to sit between the two bounds. Measured against
+  // PCRE2 10.47, two sequential ".*" proving no match over a 400 character subject costs about
+  // 70,000 steps: past the 50,000 installed here, so a capped match abandons the subject and
+  // reports RE_ERROR_MATCHLIMIT, and far short of PCRE2's compiled-in 10,000,000 default, so a
+  // default match resolves the same subject to an ordinary NOMATCH. With a pattern that exceeded
+  // both bounds every case would return -47 and the test would pass with no cap applied at all.
+  Regex re;
+  REQUIRE(re.compile(R"(^.*.*[~=])"));
+
+  std::string const subject(400, 'x');
+
+  Regex::Options capped;
+  capped.match_limit = 50000;
+
+  RegexMatches matches;
+  CHECK(re.exec(subject, matches, 0, capped) == RE_ERROR_MATCHLIMIT);
+  CHECK(re.exec(subject, matches, 0, Regex::Options{}) == RE_ERROR_NOMATCH);
+  CHECK(re.exec(subject, matches, 0) == RE_ERROR_NOMATCH);
+
+  // The capped options are a value, so using them again applies the same cap.
+  CHECK(re.exec(subject, matches, 0, capped) == RE_ERROR_MATCHLIMIT);
 }
