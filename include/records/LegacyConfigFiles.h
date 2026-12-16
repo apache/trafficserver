@@ -52,3 +52,30 @@ void check_legacy_config_files();
  * @return The absolute path of the file to read. It need not exist.
  */
 std::string resolve_legacy_config_path(std::string_view replacement);
+
+/**
+ * Why the configuration file for @a replacement cannot be chosen, if it cannot.
+ *
+ * The choice is ambiguous when the legacy-format file and its YAML replacement both
+ * exist. Startup refuses to run then, but either file can appear afterwards, so a
+ * reload calls this to refuse the reload and keep the active configuration rather
+ * than switch to whichever file @ref resolve_legacy_config_path names.
+ *
+ * @param[in] replacement The YAML file name, for example @c ts::filename::SSL_MULTICERT.
+ * @return A description of the conflict naming both files and the command that
+ *   converts the legacy file, or an empty string when the choice is unambiguous.
+ */
+std::string legacy_config_conflict(std::string_view replacement);
+
+/**
+ * The name, in the configuration directory, of the legacy-format file that
+ * @a replacement replaces.
+ *
+ * Reload tracking watches this file too, so an edit to a legacy file that is read
+ * in place of its YAML replacement, or its appearance beside the YAML file, triggers
+ * a reload.
+ *
+ * @param[in] replacement The YAML file name, for example @c ts::filename::SSL_MULTICERT.
+ * @return The legacy file name, for example @c ssl_multicert.config.
+ */
+std::string_view legacy_config_name(std::string_view replacement);

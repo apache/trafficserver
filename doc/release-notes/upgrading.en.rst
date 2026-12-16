@@ -47,15 +47,16 @@ present, logging a warning with the :program:`traffic_ctl` command that
 converts it, but a future release will not. Because an upgrade can install the
 stock YAML file next to an old file, |TS| refuses to start when both are
 present, since it cannot tell which one holds the intended configuration. The
-message names each pair and its convert command. Run that command from the
-configuration directory if the old file is the one to keep, check the result,
-and remove the old file.
+message names each pair and its convert command. Run that command if the old
+file is the one to keep, check the result, and remove the old file. A reload
+that finds both files fails and keeps the active configuration.
 
 ``ssl_multicert.config`` has been replaced by :file:`ssl_multicert.yaml`, which
 has a top-level ``ssl_multicert`` key holding a sequence of certificate entries.
 :ts:cv:`proxy.config.ssl.server.multicert.filename` now defaults to
 ``ssl_multicert.yaml``. A value naming a ``.config`` file is read in the old
-format. Convert an existing file with:
+format; after converting that file, set the record to the converted file.
+Convert an existing file with:
 
 .. code-block:: bash
 
