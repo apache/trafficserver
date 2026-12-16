@@ -338,7 +338,7 @@ struct LogFieldIp6 : public LogFieldIp {
 };
 /// Unix address as log field.
 struct LogFieldUn : public LogFieldIp {
-  char _path[TS_UNIX_SIZE]; ///< Unix domain path
+  char _path[TS_UNIX_SIZE]; ///< Unix domain path. The marshalers terminate it, but a reader must not rely on a terminator.
 };
 /// Something big enough to hold any of the IP field types.
 union LogFieldIpStorage {
