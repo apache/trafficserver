@@ -59,9 +59,13 @@ constexpr ink_hrtime REARM_MEDIAN_INTERVAL_MAX = HRTIME_MSECONDS(8);
 class SleepingTailHandler : public EThread::LoopTailHandler
 {
 public:
+  /// How many times the thread has polled, counted when the wait starts.
+  static inline std::atomic<uint64_t> polls{0};
+
   int
   waitForActivity(ink_hrtime timeout) override
   {
+    polls.fetch_add(1, std::memory_order_relaxed);
     std::unique_lock<std::mutex> lock(this->_mutex);
     if (timeout > 0) {
       this->_cond.wait_for(lock, std::chrono::nanoseconds(timeout), [this] { return this->_signaled; });
@@ -125,6 +129,7 @@ public:
   explicit FollowUp(ProxyMutex *m) : Continuation(m) { SET_HANDLER(&FollowUp::on_event); }
 
   std::atomic<ink_hrtime> ran_at{0};
+  std::atomic<uint64_t>   polls_at_run{0};
   AtomicFlag              done;
 
 private:
@@ -132,6 +137,7 @@ private:
   on_event(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
   {
     this->ran_at.store(ink_get_hrtime(), std::memory_order_relaxed);
+    this->polls_at_run.store(SleepingTailHandler::polls.load(std::memory_order_relaxed), std::memory_order_relaxed);
     this->done.set();
     return EVENT_DONE;
   }
@@ -148,6 +154,7 @@ public:
   }
 
   std::atomic<ink_hrtime> fired_at{0};
+  std::atomic<uint64_t>   polls_at_fire{0};
 
 private:
   FollowUp &follow_up;
@@ -156,6 +163,7 @@ private:
   on_event(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
   {
     this->fired_at.store(ink_get_hrtime(), std::memory_order_relaxed);
+    this->polls_at_fire.store(SleepingTailHandler::polls.load(std::memory_order_relaxed), std::memory_order_relaxed);
     this_ethread()->schedule_imm(&this->follow_up);
     return EVENT_DONE;
   }
@@ -252,6 +260,32 @@ TEST_CASE("An immediate event scheduled by a timed event runs before the thread 
   ink_hrtime const median = delays[delays.size() / 2];
   INFO("median delay " << ink_hrtime_to_usec(median) << " us, slowest " << ink_hrtime_to_usec(delays.back()) << " us");
   CHECK(median < FOLLOW_UP_DELAY_MAX);
+}
+
+TEST_CASE("An immediate event scheduled by a timed event runs after the thread polls", "[iocore][eventsystem]")
+{
+  // Network events that became ready while the timed events ran are taken in first. Running the immediate events
+  // before that poll more than halved HTTP/3 throughput from origin, where each QUIC connection's timer hands off the
+  // work for the requests it read.
+  EThread *thread = test_thread();
+
+  int ran_before_poll = 0;
+  for (int trial = 0; trial < FOLLOW_UP_TRIALS; ++trial) {
+    // On the heap and freed only once the follow-up ran: if the wait fails they are leaked, not destroyed under events
+    // the thread still holds.
+    auto *follow_up = new FollowUp{new_ProxyMutex()};
+    auto *timer     = new TimerSchedulingFollowUp{new_ProxyMutex(), *follow_up};
+    thread->schedule_in(timer, HRTIME_MSECONDS(1));
+    REQUIRE(follow_up->done.wait_until_set());
+    if (follow_up->polls_at_run.load() == timer->polls_at_fire.load()) {
+      ++ran_before_poll;
+    }
+    delete timer;
+    delete follow_up;
+  }
+
+  INFO(ran_before_poll << " of " << FOLLOW_UP_TRIALS << " follow-ups ran before the thread polled");
+  CHECK(ran_before_poll == 0);
 }
 
 TEST_CASE("A timer re-armed by its own event fires without waiting out the thread's sleep", "[iocore][eventsystem]")

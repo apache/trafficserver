@@ -346,6 +346,7 @@ public:
   void             execute() override;
   void             execute_regular();
   ink_hrtime       process_queue(Que(Event, link) * NegativeQueue, int *ev_count, ink_hrtime event_time);
+  bool             file_local_queue(Que(Event, link) * NegativeQueue, int *ev_count, ink_hrtime event_time);
   ink_hrtime       process_event(Event *e, int calling_code, ink_hrtime event_time);
   void             free_event(Event *e);
   LoopTailHandler *tail_cb = &DEFAULT_TAIL_HANDLER;
@@ -552,7 +553,8 @@ public:
 private:
   struct EventStatistics {
     ink_hrtime event_time{};
-    int        ev_count{}; // # of events handled
+    int        ev_count{};       // # of events handled
+    bool       immediate_left{}; // immediate events wait in the local queue for the next turn
   };
 
   /** Block of memory to allocate thread specific data e.g. stat system arrays. */
@@ -595,7 +597,7 @@ private:
 
   EventStatistics fire_ready_events(ink_hrtime loop_start_time);
 
-  ink_hrtime get_sleep_time(ink_hrtime event_time, Metrics::Slice *current_slice);
+  ink_hrtime get_sleep_time(EventStatistics const &statistics, Metrics::Slice *current_slice);
 
   friend class Event;
   friend class EventProcessor;

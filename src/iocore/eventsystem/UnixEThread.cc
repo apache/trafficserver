@@ -214,6 +214,26 @@ EThread::process_event(Event *e, int calling_code, ink_hrtime event_time)
   return event_time;
 }
 
+namespace
+{
+/// Insert a poll event into @a NegativeQueue, which runs them in the order of their timeout_at.
+void
+insert_poll_event(Que(Event, link) * NegativeQueue, Event *e)
+{
+  Event *p = nullptr;
+  Event *a = NegativeQueue->head;
+  while (a && a->timeout_at > e->timeout_at) {
+    p = a;
+    a = a->link.next;
+  }
+  if (!a) {
+    NegativeQueue->enqueue(e);
+  } else {
+    NegativeQueue->insert(e, p);
+  }
+}
+} // namespace
+
 ink_hrtime
 EThread::process_queue(Que(Event, link) * NegativeQueue, int *ev_count, ink_hrtime event_time)
 {
@@ -234,20 +254,39 @@ EThread::process_queue(Que(Event, link) * NegativeQueue, int *ev_count, ink_hrti
     } else if (e->timeout_at > 0) { // INTERVAL
       EventQueue.enqueue(e, event_time);
     } else { // NEGATIVE
-      Event *p = nullptr;
-      Event *a = NegativeQueue->head;
-      while (a && a->timeout_at > e->timeout_at) {
-        p = a;
-        a = a->link.next;
-      }
-      if (!a) {
-        NegativeQueue->enqueue(e);
-      } else {
-        NegativeQueue->insert(e, p);
-      }
+      insert_poll_event(NegativeQueue, e);
     }
   }
   return event_time;
+}
+
+bool
+EThread::file_local_queue(Que(Event, link) * NegativeQueue, int *ev_count, ink_hrtime event_time)
+{
+  Que(Event, link) immediate;
+  Event *e;
+
+  EventQueueExternal.dequeue_external();
+  while ((e = EventQueueExternal.dequeue_local())) {
+    if (e->cancelled) {
+      ++(*ev_count);
+      free_event(e);
+    } else if (!e->timeout_at) { // IMMEDIATE
+      immediate.enqueue(e);
+    } else if (e->timeout_at > 0) { // INTERVAL
+      ++(*ev_count);
+      EventQueue.enqueue(e, event_time);
+    } else { // NEGATIVE
+      ++(*ev_count);
+      insert_poll_event(NegativeQueue, e);
+    }
+  }
+
+  bool const left = immediate.head != nullptr;
+  while ((e = immediate.dequeue())) {
+    EventQueueExternal.enqueue_local(e);
+  }
+  return left;
 }
 
 void
@@ -292,7 +331,7 @@ EThread::execute_regular()
     if (ethread_loop_hooks.between_events != nullptr) {
       ethread_loop_hooks.between_events();
     }
-    ink_hrtime sleep_time = get_sleep_time(statistics.event_time, current_slice);
+    ink_hrtime sleep_time = get_sleep_time(statistics, current_slice);
 
     // Under load one turn covers many transactions, so a per-turn flush still batches. Increments from the
     // previous turn's network dispatch land here too, ahead of the next blocking wait.
@@ -354,13 +393,14 @@ EThread::fire_ready_events(ink_hrtime loop_start_time)
   } while (done_one);
 
   // Running the timed events above leaves work in the local queue: events they scheduled on this thread, the next
-  // run of the periodic ones, and retries after a missed lock. get_sleep_time() caps the sleep at DELAY_FOR_RETRY
-  // while that queue is not empty, so on a thread whose tail handler sleeps as long as it is asked, as a net thread's
-  // does, an immediate event left there would wait that long and a timer re-armed for less would fire only every
-  // DELAY_FOR_RETRY. Sorting the queue again here, which also takes in what other threads sent meanwhile, runs the
-  // immediate events now and files the timers and the poll events, so the poll events below include the new ones and
-  // the timers set how long the thread sleeps.
-  result.event_time = process_queue(&NegativeQueue, &result.ev_count, result.event_time);
+  // run of the periodic ones, and retries after a missed lock. Left there, a timer re-armed for less than
+  // DELAY_FOR_RETRY would fire only every DELAY_FOR_RETRY on a thread whose tail handler sleeps as long as it is asked,
+  // as a net thread's does. So file the timers and the poll events now, with what other threads sent meanwhile: the
+  // poll events below include the new ones and the timers set how long the thread sleeps. The immediate events stay
+  // for the next turn, after a poll that does not sleep, so that the network events which became ready while the
+  // timers ran are taken in first. Running them here instead more than halved HTTP/3 throughput from origin, where
+  // each QUIC connection's timer hands off the work for the requests it read.
+  result.immediate_left = file_local_queue(&NegativeQueue, &result.ev_count, result.event_time);
 
   // execute any negative (poll) events
   while (Event *e = NegativeQueue.dequeue()) {
@@ -371,10 +411,14 @@ EThread::fire_ready_events(ink_hrtime loop_start_time)
 }
 
 ink_hrtime
-EThread::get_sleep_time(ink_hrtime event_time, Metrics::Slice *current_slice)
+EThread::get_sleep_time(EventStatistics const &statistics, Metrics::Slice *current_slice)
 {
+  if (statistics.immediate_left) {
+    // Poll without sleeping, then run them.
+    return 0;
+  }
   ink_hrtime next_time  = EventQueue.earliest_timeout();
-  ink_hrtime sleep_time = next_time - event_time;
+  ink_hrtime sleep_time = next_time - statistics.event_time;
   if (sleep_time > 0) {
     if (EventQueueExternal.localQueue.empty()) {
       sleep_time = std::min(sleep_time, HRTIME_MSECONDS(thread_max_heartbeat_mseconds));
