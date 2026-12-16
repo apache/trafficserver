@@ -54,8 +54,12 @@ struct LegacyConfigFile {
   /// Extension that marks a filename_record value as a legacy-format file.
   std::string_view legacy_extension = {};
 
-  /// traffic_ctl command, run from the configuration directory, that converts the legacy file.
-  std::string_view convert_command;
+  /// The @c traffic_ctl @c config @c convert subcommand that converts the legacy file.
+  std::string_view convert_type;
+
+  /// Legacy file the converter reads alongside this one, between it and the YAML file
+  /// on the convert command line, or empty if the converter reads this file alone.
+  std::string_view companion_name = {};
 
   /// Whether the legacy file is read only alongside another row's legacy file for
   /// the same replacement. Such a row is never resolved to and gets no warning of its
@@ -69,20 +73,21 @@ constexpr std::array LEGACY_CONFIG_FILES{
                    .replacement      = ts::filename::SSL_MULTICERT,
                    .filename_record  = "proxy.config.ssl.server.multicert.filename",
                    .legacy_extension = ".config",
-                   .convert_command  = "traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml",
+                   .convert_type     = "ssl_multicert",
                    },
   // storage.config holds the spans and volume.config the volumes; the storage loader
   // reads volume.config when it reads storage.config.
   LegacyConfigFile{
-                   .legacy_name     = "storage.config",
-                   .replacement     = ts::filename::STORAGE,
-                   .convert_command = "traffic_ctl config convert storage storage.config volume.config storage.yaml",
+                   .legacy_name    = "storage.config",
+                   .replacement    = ts::filename::STORAGE,
+                   .convert_type   = "storage",
+                   .companion_name = "volume.config",
                    },
   LegacyConfigFile{
-                   .legacy_name     = "volume.config",
-                   .replacement     = ts::filename::STORAGE,
-                   .convert_command = "traffic_ctl config convert storage storage.config volume.config storage.yaml",
-                   .is_companion    = true,
+                   .legacy_name  = "volume.config",
+                   .replacement  = ts::filename::STORAGE,
+                   .convert_type = "storage",
+                   .is_companion = true,
                    },
 };
 
@@ -92,6 +97,7 @@ struct Choice {
   std::string yaml_path;            ///< The YAML file that would be read if no legacy file were present.
   bool        is_legacy    = false; ///< Whether @c path is in the legacy format.
   bool        is_ambiguous = false; ///< Whether the legacy file and the YAML file both exist.
+  bool        is_named     = false; ///< Whether the filename record names @c path, a legacy-format file.
 };
 
 /// Path of @a entry's legacy file, from its legacy filename record if it has one.
@@ -117,6 +123,7 @@ choose(LegacyConfigFile const &entry)
     if (swoc::TextView{choice.yaml_path}.ends_with(entry.legacy_extension)) {
       choice.path      = choice.yaml_path;
       choice.is_legacy = true;
+      choice.is_named  = true;
       return choice;
     }
   }
@@ -134,6 +141,7 @@ choose(LegacyConfigFile const &entry)
   return choice;
 }
 
+/// The row @ref resolve_legacy_config_path resolves @a replacement through.
 LegacyConfigFile const *
 find_entry(std::string_view replacement)
 {
@@ -144,6 +152,74 @@ find_entry(std::string_view replacement)
   }
   return nullptr;
 }
+/// @a text quoted so a POSIX shell reads it as one word.
+std::string
+shell_quote(std::string_view text)
+{
+  std::string quoted{"'"};
+
+  for (char const c : text) {
+    if (c == '\'') {
+      quoted.append("'\\''");
+    } else {
+      quoted.push_back(c);
+    }
+  }
+  quoted.push_back('\'');
+  return quoted;
+}
+
+/// The traffic_ctl command that converts @a legacy_path of @a entry into @a yaml_path.
+/// A companion row converts through the row it is read with, so the command names
+/// that row's file first.
+std::string
+convert_command(LegacyConfigFile const &entry, std::string_view legacy_path, std::string_view yaml_path)
+{
+  if (entry.is_companion) {
+    auto const *primary = find_entry(entry.replacement);
+
+    ink_release_assert(primary != nullptr);
+    return convert_command(*primary, legacy_path_of(*primary), yaml_path);
+  }
+
+  std::string command{"traffic_ctl config convert "};
+
+  command.append(entry.convert_type).append(" ").append(shell_quote(legacy_path));
+  if (!entry.companion_name.empty()) {
+    command.append(" ").append(shell_quote(RecConfigReadConfigPath(nullptr, std::string{entry.companion_name}.c_str())));
+  }
+  command.append(" ").append(shell_quote(yaml_path));
+  return command;
+}
+
+/// What the operator must do to settle the deprecated file of @a choice: the convert
+/// command, and for a file the filename record names, the record change that follows.
+std::string
+deprecation_advice(LegacyConfigFile const &entry, Choice const &choice)
+{
+  if (!choice.is_named) {
+    return "Convert it with: " + convert_command(entry, choice.path, choice.yaml_path) + ".";
+  }
+
+  // The record names the legacy file, so the converted file needs a name of its own.
+  swoc::TextView    stem{choice.path};
+  std::string const yaml_path = std::string{stem.remove_suffix(entry.legacy_extension.size())} + ".yaml";
+
+  return "Convert it with: " + convert_command(entry, choice.path, yaml_path) + ", then set " + std::string{entry.filename_record} +
+         " to " + yaml_path + ".";
+}
+
+/// Why @a choice of @a entry cannot be resolved, and how to resolve it.
+std::string
+conflict_description(LegacyConfigFile const &entry, Choice const &choice)
+{
+  std::string const legacy_path = legacy_path_of(entry);
+
+  return legacy_path + " and " + choice.yaml_path + " both exist. If " + legacy_path +
+         " holds the configuration to use, convert it with: " + convert_command(entry, legacy_path, choice.yaml_path) +
+         ". Then remove " + legacy_path + ".";
+}
+
 } // namespace
 
 std::string
@@ -155,36 +231,48 @@ resolve_legacy_config_path(std::string_view replacement)
   return choose(*entry).path;
 }
 
+std::string
+legacy_config_conflict(std::string_view replacement)
+{
+  ink_release_assert(find_entry(replacement) != nullptr);
+
+  // Companion rows count too: a volume.config beside storage.yaml is as ambiguous as a
+  // storage.config there.
+  std::string conflicts;
+
+  for (auto const &entry : LEGACY_CONFIG_FILES) {
+    if (entry.replacement != replacement) {
+      continue;
+    }
+    if (Choice const choice = choose(entry); choice.is_ambiguous) {
+      conflicts.append(conflicts.empty() ? "" : " ").append(conflict_description(entry, choice));
+    }
+  }
+  return conflicts;
+}
+
+std::string_view
+legacy_config_name(std::string_view replacement)
+{
+  auto const *entry = find_entry(replacement);
+
+  ink_release_assert(entry != nullptr);
+  return entry->legacy_name;
+}
+
 void
 check_legacy_config_files()
 {
-  std::string const        config_dir = RecConfigReadConfigDir();
   std::vector<std::string> conflicts;
 
   for (auto const &entry : LEGACY_CONFIG_FILES) {
     Choice const choice = choose(entry);
 
     if (choice.is_ambiguous) {
-      std::string const legacy_path = legacy_path_of(entry);
-
-      conflicts.emplace_back(legacy_path);
-      conflicts.back()
-        .append(" and ")
-        .append(choice.yaml_path)
-        .append(" both exist. If ")
-        .append(entry.legacy_name)
-        .append(" holds the configuration to use, convert it from ")
-        .append(config_dir)
-        .append(" with '")
-        .append(entry.convert_command)
-        .append("'. Then remove ")
-        .append(entry.legacy_name)
-        .append(".");
+      conflicts.emplace_back(conflict_description(entry, choice));
     } else if (choice.is_legacy && !entry.is_companion) {
-      Warning("%s is in a deprecated format. ATS reads it in place of %s for now, but a future release will not. Convert it "
-              "from %s with '%s'.",
-              choice.path.c_str(), std::string{entry.replacement}.c_str(), config_dir.c_str(),
-              std::string{entry.convert_command}.c_str());
+      Warning("%s is in a deprecated format. ATS reads it in place of %s for now, but a future release will not. %s",
+              choice.path.c_str(), std::string{entry.replacement}.c_str(), deprecation_advice(entry, choice).c_str());
     }
   }
 

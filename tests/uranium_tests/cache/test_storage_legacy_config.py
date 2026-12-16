@@ -28,7 +28,8 @@ import pytest
 
 from tools.uranium.services import ATS, ATSFactory, Curl
 
-CONVERT_COMMAND = "traffic_ctl config convert storage storage.config volume.config storage.yaml"
+# The convert command names each file by its path in the configuration directory.
+CONVERT_COMMAND = r"traffic_ctl config convert storage '\S*/storage\.config' '\S*/volume\.config' '\S*/storage\.yaml'"
 DEPRECATION = "storage.config is in a deprecated format"
 
 # One 512M span split between two volumes, so the volume metrics show that
@@ -111,7 +112,7 @@ def test_storage_legacy_and_yaml_conflict(ats_factory: ATSFactory, tmp_path: Pat
     # The Emergency is all the console shows, so it must name the convert command.
     ats.expect_start_failure(
         rf"EMERGENCY: Refusing to start: found {len(legacy_files)} configuration file.*storage\.yaml both exist.*"
-        + re.escape(CONVERT_COMMAND),
+        + CONVERT_COMMAND,
         return_code=33,
     )
     ats.start()
@@ -145,7 +146,7 @@ def test_storage_legacy_files_read_alone(ats_factory: ATSFactory, curl: Curl, tm
 
     diags = ats.diags_log.read_text(errors="replace")
     assert DEPRECATION in diags
-    assert CONVERT_COMMAND in diags
+    assert re.search(CONVERT_COMMAND, diags), diags
     # volume.config is read with storage.config, so it gets no warning of its own.
     assert "volume.config is in a deprecated format" not in diags
 
