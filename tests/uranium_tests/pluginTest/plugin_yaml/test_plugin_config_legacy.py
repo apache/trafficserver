@@ -26,9 +26,20 @@ from pathlib import Path
 
 from tools.uranium.services import ATS, ATSFactory, Curl
 
-CONVERT_COMMAND = "traffic_ctl config convert plugin_config plugin.config plugin.yaml"
 DEPRECATION = "plugin.config is in a deprecated format"
 XDEBUG_LINE = "xdebug.so --enable=x-cache"
+
+
+def convert_command(ats: ATS) -> str:
+    """The convert command ATS recommends for the instance's plugin.config.
+
+    :param ats: Traffic Server instance whose configuration directory holds the files.
+    :return: The traffic_ctl command line, with each path shell-quoted.
+    """
+
+    legacy = ats.config_directory / "plugin.config"
+    yaml = ats.config_directory / "plugin.yaml"
+    return f"traffic_ctl config convert plugin_config '{legacy}' '{yaml}'"
 
 
 def assert_xdebug_loaded(ats: ATS, curl: Curl, path: str) -> None:
@@ -59,7 +70,7 @@ def test_plugin_config_and_yaml_conflict(ats_factory: ATSFactory, tmp_path: Path
     ats.copy_to_config(legacy)
     # The Emergency is all the console shows, so it must name the convert command.
     ats.expect_start_failure(
-        r"EMERGENCY: Refusing to start: found 1 configuration file.*plugin\.yaml both exist.*" + re.escape(CONVERT_COMMAND),
+        r"EMERGENCY: Refusing to start: found 1 configuration file.*plugin\.yaml both exist.*" + re.escape(convert_command(ats)),
         return_code=33,
     )
     ats.start()
@@ -84,7 +95,7 @@ def test_plugin_config_read_alone(ats_factory: ATSFactory, curl: Curl) -> None:
     assert_xdebug_loaded(ats, curl, "plugin-config-alone")
     diags = ats.diags_log.read_text(errors="replace")
     assert DEPRECATION in diags
-    assert CONVERT_COMMAND in diags
+    assert convert_command(ats) in diags
 
 
 def test_plugin_yaml_read_alone(ats_factory: ATSFactory, curl: Curl) -> None:
@@ -123,5 +134,5 @@ def test_verify_config_reports_plugin_config_and_yaml(ats_factory: ATSFactory) -
     # Under ASAN, LeakSanitizer replaces the exit status, so check the status the command prints.
     assert "ERROR: Failed to load plugins, exitStatus 4" in result.stderr, result.output
     diags = ats.diags_log.read_text(errors="replace")
-    assert re.search(r"ERROR: \S*" + conflict + r".*" + re.escape(CONVERT_COMMAND), diags), diags
+    assert re.search(r"ERROR: \S*" + conflict + r".*" + re.escape(convert_command(ats)), diags), diags
     assert "EMERGENCY" not in result.output + diags, result.output + diags
