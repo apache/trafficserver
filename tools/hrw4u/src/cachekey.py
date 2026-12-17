@@ -145,9 +145,11 @@ CACHEKEY_STATEMENTS: Final[dict[str, CacheKeyFlag]] = {
 class Presence:
     """How a cache.key.*.exists statement keys on a name being present, not on its value.
 
-    cachekey.so only copies values, so the lowering sets an @ header to "1" when
-    the name is present and keys on that header. The header is named after the
-    name, not numbered, so editing other statements never changes the key.
+    cachekey.so has no flag that keys on whether a header or cookie is present.
+    Its include flags add the value. So the compiler sets an internal header to "1"
+    when the header or cookie is present and keys on the internal header with
+    --include-headers. The X-User-Id header gets @Hrw4u-Header-X-User-Id, and the
+    session cookie gets @Hrw4u-Cookie-session.
     """
 
     header_prefix: str
