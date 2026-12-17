@@ -700,13 +700,39 @@ TEST_CASE("Targeted Cache-Control Cooking", "[proxy][hdrutils]")
      MIME_COOKED_MASK_CC_MAX_AGE,
      600},
 
-    {"the first targeted header in the list wins",
+    {"targeted header precedence follows the targeted_headers order",
      "CDN-Cache-Control: max-age=600\r\nATS-Cache-Control: max-age=60\r\n\r\n",
      MIME_COOKED_MASK_CC_MAX_AGE,
      60},
 
     {"parameters are ignored",
      "CDN-Cache-Control: max-age=600;foo=bar\r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     600},
+
+    {"a directive name after a semicolon is a parameter",
+     "CDN-Cache-Control: max-age=600;no-store\r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     600},
+
+    {"a directive name after a comma is a separate directive",
+     "CDN-Cache-Control: max-age=600, no-store\r\nCache-Control: no-store\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE | MIME_COOKED_MASK_CC_NO_STORE,
+     600},
+
+    {"separators in a quoted parameter do not hide the next directive",
+     "CDN-Cache-Control: max-age=600;tag=\"a, no-store;b\";max-age=10, public\r\n\r\n",
+     MIME_COOKED_MASK_CC_PUBLIC | MIME_COOKED_MASK_CC_MAX_AGE,
+     600},
+
+    {"a missing parameter value invalidates the entire targeted field",
+     "CDN-Cache-Control: max-age=600, public;foo=\r\nCache-Control: MAX-AGE=60\r\n\r\n",
+     MIME_COOKED_MASK_CC_MAX_AGE,
+     60},
+
+    {"an invalid parameter on a second line discards both lines and selects the next target",
+     "ATS-Cache-Control: no-store\r\nATS-Cache-Control: public;Foo=bar\r\n"
+     "CDN-Cache-Control: max-age=600\r\nCache-Control: max-age=60\r\n\r\n",
      MIME_COOKED_MASK_CC_MAX_AGE,
      600},
 
