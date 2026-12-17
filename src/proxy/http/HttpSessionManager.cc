@@ -480,7 +480,8 @@ HttpSessionManager::init()
 void
 HttpSessionManager::purge_keepalives(int64_t limit)
 {
-  int64_t const excess = Metrics::Gauge::load(http_rsb.current_server_connections) - limit + 1;
+  // The gauge still counts the sessions that a thread claimed but did not close yet.
+  int64_t const excess = Metrics::Gauge::load(http_rsb.current_server_connections) - m_purge_claimed.load() - limit + 1;
 
   if (excess <= 0) {
     return;
@@ -507,19 +508,29 @@ HttpSessionManager::purge_keepalives(int64_t limit)
 int64_t
 HttpSessionManager::claim_purge(int64_t available)
 {
-  // Sessions can close for other reasons after the purge started, so the budget can be more than
-  // the purge still needs.
-  int64_t const excess = Metrics::Gauge::load(http_rsb.current_server_connections) - m_purge_limit.load() + 1;
-  int64_t       budget = m_purge_budget.load();
-  int64_t       claim  = 0;
+  int64_t budget = m_purge_budget.load();
 
-  do {
-    claim = std::min({available, budget, excess});
+  while (true) {
+    // Sessions can close for other reasons after the purge started, so the budget can be more than
+    // the purge still needs.
+    int64_t const excess =
+      Metrics::Gauge::load(http_rsb.current_server_connections) - m_purge_claimed.load() - m_purge_limit.load() + 1;
+    int64_t const claim = std::min({available, budget, excess});
+
     if (claim <= 0) {
+      if (excess <= 0) {
+        // The purge is complete, so the threads that wait for the shared pool can stop.
+        m_purge_budget.compare_exchange_strong(budget, 0);
+      }
       return 0;
     }
-  } while (!m_purge_budget.compare_exchange_weak(budget, budget - claim));
-  return claim;
+    // The claim is counted before it leaves the budget, so a new purge always sees one of the two.
+    m_purge_claimed.fetch_add(claim);
+    if (m_purge_budget.compare_exchange_weak(budget, budget - claim)) {
+      return claim;
+    }
+    m_purge_claimed.fetch_sub(claim);
+  }
 }
 
 bool
@@ -554,10 +565,12 @@ HttpSessionManager::purge_thread_keepalives()
     for (size_t i = 0; i < sessions.size(); ++i) {
       candidates.emplace_back(sessions[i], i < shared_first ? pool : m_g_pool);
     }
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](auto const &lhs, auto const &rhs) { return lhs.first->pooled_time < rhs.first->pooled_time; });
 
     size_t const claim = static_cast<size_t>(this->claim_purge(static_cast<int64_t>(candidates.size())));
+
+    // Only the claimed sessions need their order, which keeps the time with the locks short.
+    std::partial_sort(candidates.begin(), candidates.begin() + claim, candidates.end(),
+                      [](auto const &lhs, auto const &rhs) { return lhs.first->pooled_time < rhs.first->pooled_time; });
 
     sessions.clear();
     for (size_t i = 0; i < claim; ++i) {
@@ -568,6 +581,7 @@ HttpSessionManager::purge_thread_keepalives()
 
   Dbg(dbg_ctl_http_ss, "[purge keepalives] closing %zu sessions owned by this thread", sessions.size());
   ServerSessionPool::closeSessions(sessions);
+  m_purge_claimed.fetch_sub(static_cast<int64_t>(sessions.size()));
   return shared_examined || m_purge_budget.load() <= 0;
 }
 
