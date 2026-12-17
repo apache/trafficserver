@@ -3766,7 +3766,8 @@ RAM Cache
    nothing remains, those volumes get no RAM cache and |TS| logs a warning
    naming them. If the per-volume allocations add up to more than this
    setting, |TS| fails to start, so with this setting at ``0`` any positive
-   per-volume ``ram_cache_size`` does.
+   per-volume ``ram_cache_size`` does, except on a volume that also sets
+   ``ram_cache: false``.
 
 .. ts:cv:: CONFIG proxy.config.cache.ram_cache_cutoff INT 4194304
 

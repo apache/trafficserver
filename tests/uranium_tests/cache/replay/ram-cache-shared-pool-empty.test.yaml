@@ -71,7 +71,7 @@ urtest:
     log_validation:
       diags_log:
         contains:
-          - expression: "Volume 2 gets no RAM cache"
+          - expression: "WARNING: Volume 2 gets no RAM cache"
             description: "A volume left without RAM cache is named in diags.log, since the operator may not have meant it."
 
     remap_config:

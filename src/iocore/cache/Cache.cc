@@ -857,6 +857,14 @@ ink_cache_init(ts::ModuleVersion v)
   RecEstablishStaticConfigInt(cache_config_ram_cache_size, "proxy.config.cache.ram_cache.size");
   Dbg(dbg_ctl_cache_init, "proxy.config.cache.ram_cache.size = %" PRId64 " = %" PRId64 "Mb", cache_config_ram_cache_size,
       cache_config_ram_cache_size / (1024 * 1024));
+  // -1 sizes the RAM cache automatically and 0 disables it. Any other negative
+  // value would otherwise reach the sizing code and fail there with a message
+  // about per-volume allocations, which is not what is wrong.
+  if (cache_config_ram_cache_size < AUTO_SIZE_RAM_CACHE) {
+    Fatal("proxy.config.cache.ram_cache.size is %" PRId64 ": use -1 for automatic sizing, 0 to disable the RAM cache, or a "
+          "positive size",
+          cache_config_ram_cache_size);
+  }
 
   RecEstablishStaticConfigInt32(cache_config_ram_cache_algorithm, "proxy.config.cache.ram_cache.algorithm");
   RecEstablishStaticConfigInt32(cache_config_ram_cache_compress, "proxy.config.cache.ram_cache.compress");

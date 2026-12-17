@@ -1585,7 +1585,7 @@ CacheProcessor::cacheInitialized()
 
         // A RAM cache of zero bytes looks like a slow cache, not a configuration, so say so in diags.log.
         if (cache_config_ram_cache_size == 0) {
-          Warning("RAM cache disabled: proxy.config.cache.ram_cache.size is 0");
+          Warning("RAM cache disabled: proxy.config.cache.ram_cache.size is 0; set it to -1 for automatic sizing");
         } else if (shared_pool == 0) {
           for (CacheVol *cp = cp_list.head; cp; cp = cp->link.next) {
             if (cp->ramcache_enabled && cp->ram_cache_size < 0) {
