@@ -1,0 +1,7 @@
+REMAP {
+    inbound.req.X-Region = "us";
+}
+
+CACHEKEY {
+    cache.key.headers.add("X-Region");
+}

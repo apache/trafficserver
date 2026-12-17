@@ -1,0 +1,1 @@
+(program (programItem (section CACHEKEY { (sectionBody (conditional (ifStatement if (condition (expression (term (factor (comparison (comparable inbound.req.Host) == (value "a.example.com")))))) (block { (blockItem (statement (functionCall cache.key.headers.add ( (argumentList (value "X-Tenant")) )) ;)) })))) })) <EOF>)

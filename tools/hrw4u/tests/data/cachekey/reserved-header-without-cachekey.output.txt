@@ -1,0 +1,2 @@
+cond %{REMAP_PSEUDO_HOOK} [AND]
+    set-header @Hrw4u-Header-X-User-Id "1"

@@ -1,0 +1,5 @@
+CACHEKEY {
+    if inbound.req.Host == "a.example.com" {
+        cache.key.headers.add("X-Tenant");
+    }
+}
