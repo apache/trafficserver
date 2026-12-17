@@ -60,55 +60,93 @@ namespace
       return false;
     }
     std::string const digits{text};
-    double const      parsed = std::strtod(digits.c_str(), nullptr);
-    if (parsed < 0.0 || parsed > 100.0) {
+    char             *end    = nullptr;
+    double const      parsed = std::strtod(digits.c_str(), &end);
+    // strtod reads the decimal point from the locale, so under a locale that writes it as ',' it would stop at the '.'.
+    if (end != digits.c_str() + digits.size() || parsed < 0.0 || parsed > 100.0) {
       return false;
     }
     percent = parsed;
     return true;
   }
 
+  /** Settings already applied, so a rule that sets one twice is refused rather than quietly keeping the last. */
+  struct Seen {
+    bool skipPostPut = false;
+    bool sample      = false;
+  };
+
   /** Apply one setting, given without its prefix, to @a config.
 
       @return @c nullptr on success, otherwise why the setting was rejected.
    */
   const char *
-  applySetting(std::string_view setting, Config &config)
+  applySetting(std::string_view setting, Config &config, Seen &seen)
   {
     auto const equals = setting.find('=');
     auto const name   = setting.substr(0, equals);
     auto const value  = equals == std::string_view::npos ? std::string_view{} : setting.substr(equals + 1);
     if (name == SKIP_POST_PUT) {
+      if (seen.skipPostPut) {
+        return "skip_post_put is set more than once";
+      }
       if (value != "1" && value != "0") {
         return "skip_post_put takes 0 or 1";
       }
       config.skipPostPut = value == "1";
+      seen.skipPostPut   = true;
       return nullptr;
     }
     if (name == SAMPLE) {
-      return parsePercent(value, config.samplePercent) ? nullptr : "sample takes a percentage from 0 to 100";
+      if (seen.sample) {
+        return "sample is set more than once";
+      }
+      if (!parsePercent(value, config.samplePercent)) {
+        return "sample takes a percentage from 0 to 100";
+      }
+      seen.sample = true;
+      return nullptr;
     }
     return "unknown setting";
+  }
+
+  /** @return why @a arg cannot be an origin host, or @c nullptr when it can. */
+  const char *
+  hostProblem(std::string_view arg)
+  {
+    if (arg.empty()) {
+      return "a host cannot be empty";
+    }
+    // No host name contains '=', so an argument with one is a setting written without its exact prefix, such as
+    // "sample=10%" or an upper-case name. Taking it as a host would copy every request to a host that does not exist.
+    if (arg.find('=') != std::string_view::npos) {
+      return "settings are written proxy.config.multiplexer.<name>=<value>";
+    }
+    // remap.yaml passes parameters through verbatim, so stray whitespace would end up in the copy's Host header.
+    if (arg.find_first_of(" \t\r\n") != std::string_view::npos) {
+      return "a host cannot contain whitespace";
+    }
+    return nullptr;
   }
 } // namespace
 
 bool
 parseConfig(std::span<const char *const> args, Config &config, std::string &error)
 {
+  Seen seen;
   for (std::string_view const arg : args) {
     if (!arg.starts_with(SETTING_PREFIX)) {
-      // No host name contains '=', so an argument with one is a setting written without its exact prefix, such as
-      // "sample=10%" or an upper-case name. Taking it as a host would copy every request to a host that does not exist.
-      if (arg.find('=') != std::string_view::npos) {
+      if (const char *const reason = hostProblem(arg); reason != nullptr) {
         error = "invalid host '";
         error.append(arg);
-        error.append("': settings are written proxy.config.multiplexer.<name>=<value>");
+        error.append("': ");
+        error.append(reason);
         return false;
       }
       config.origins.emplace_back(arg);
       continue;
     }
-    if (const char *const reason = applySetting(arg.substr(SETTING_PREFIX.size()), config); reason != nullptr) {
+    if (const char *const reason = applySetting(arg.substr(SETTING_PREFIX.size()), config, seen); reason != nullptr) {
       error = "invalid setting '";
       error.append(arg);
       error.append("': ");

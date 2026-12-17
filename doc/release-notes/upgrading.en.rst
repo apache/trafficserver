@@ -707,8 +707,9 @@ its output has more metrics than before, in each format.
 
 The :ref:`admin-plugins-multiplexer` plugin treats every ``pparam`` that starts
 with ``proxy.config.multiplexer.`` as a setting, and refuses a host ``pparam``
-that contains ``=``. An unknown setting, a malformed value, or such a host now
-makes :file:`remap.config` fail to load. A rule with one of these was already
+that is empty or contains ``=`` or whitespace. An unknown setting, a malformed
+value, a setting given more than once, or such a host now makes
+:file:`remap.config` fail to load. A rule with one of these was already
 broken: earlier versions took the ``pparam`` as a host name, so
 ``@pparam=proxy.config.multiplexer.skip_post_put=true`` did not skip POST and
 PUT requests, and every request was also copied to a host named

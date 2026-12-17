@@ -157,6 +157,40 @@ TEST_CASE("A setting written without its exact prefix is refused instead of beco
   CHECK(parsed.error.find(text) != std::string::npos);
 }
 
+TEST_CASE("An origin that cannot be a host name is refused", "[multiplexer][config]")
+{
+  auto const [text, reason] = GENERATE(table<const char *, const char *>({
+    {"",                    "cannot be empty"          },
+    {"host1.example.com ",  "cannot contain whitespace"},
+    {" host1.example.com",  "cannot contain whitespace"},
+    {"host1 example.com",   "cannot contain whitespace"},
+    {"host1.example.com\t", "cannot contain whitespace"},
+  }));
+  CAPTURE(text);
+
+  auto const parsed = parse({"host2.example.com", text});
+
+  CHECK_FALSE(parsed.ok);
+  CHECK(parsed.error.find("invalid host '" + std::string{text} + "'") != std::string::npos);
+  CHECK(parsed.error.find(reason) != std::string::npos);
+}
+
+TEST_CASE("A setting given twice is refused instead of keeping the last value", "[multiplexer][config]")
+{
+  auto const [first, second, reason] = GENERATE(table<const char *, const char *, const char *>({
+    {"proxy.config.multiplexer.sample=50",       "proxy.config.multiplexer.sample=5",        "sample is set more than once"       },
+    {"proxy.config.multiplexer.sample=50",       "proxy.config.multiplexer.sample=50",       "sample is set more than once"       },
+    {"proxy.config.multiplexer.skip_post_put=1", "proxy.config.multiplexer.skip_post_put=0", "skip_post_put is set more than once"},
+  }));
+  CAPTURE(first, second);
+
+  auto const parsed = parse({first, "host1.example.com", second});
+
+  CHECK_FALSE(parsed.ok);
+  CHECK(parsed.error.find(second) != std::string::npos);
+  CHECK(parsed.error.find(reason) != std::string::npos);
+}
+
 TEST_CASE("Settings may appear anywhere among the origins", "[multiplexer][config]")
 {
   auto const parsed = parse(

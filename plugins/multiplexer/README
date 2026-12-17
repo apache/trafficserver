@@ -17,8 +17,9 @@ Multiplexer dispatches the request in background without blocking the original
 
 A remap rule can multiplex only a percentage of its requests with
  "@pparam=proxy.config.multiplexer.sample=<percent>", for example
- "@pparam=proxy.config.multiplexer.sample=10%". The default is 100. An unknown
- or malformed proxy.config.multiplexer. setting stops remap.config from loading.
+ "@pparam=proxy.config.multiplexer.sample=10%". The default is 100. An unknown,
+ malformed or repeated proxy.config.multiplexer. setting stops remap.config from
+ loading, and so does a host pparam that is empty or contains '=' or whitespace.
 
 A global timeout can be overwritten through "multiplexer__timeout" environment variable representing how many nanoseconds to wait. A default 1s timeout is hard-coded.
 

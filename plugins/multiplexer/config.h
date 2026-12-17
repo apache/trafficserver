@@ -46,9 +46,9 @@ struct Config {
     @param[in] args The rule's arguments after its from and to URLs.
     @param[in,out] config Receives the settings; origins are appended in rule order.
     @param[out] error On failure, why the rule was refused, naming the offending argument.
-    @return @c true when every argument was accepted, @c false when a setting is unknown, a value is malformed, or an origin
-    contains '='. Refusing the rule keeps a mistyped setting from being taken as a host name, which would leave the rule copying
-    every request.
+    @return @c true when every argument was accepted, @c false when a setting is unknown, malformed or given twice, or an
+    origin is empty or contains '=' or whitespace. Refusing the rule keeps a mistyped setting from being taken as a host name, which
+   would leave the rule copying every request.
  */
 bool parseConfig(std::span<const char *const> args, Config &config, std::string &error);
 

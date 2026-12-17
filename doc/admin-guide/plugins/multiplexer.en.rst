@@ -104,9 +104,9 @@ Settings
 Each remap rule can carry these settings as ``pparam`` arguments alongside its hosts. Any ``pparam``
 that starts with ``proxy.config.multiplexer.`` is a setting, never a host. Every other ``pparam`` is
 a host, and one that contains ``=`` is refused, since that is a setting written without its exact
-prefix. A refused ``pparam``, a setting not listed here, or a malformed value makes
-:file:`remap.config` fail to load: Traffic Server does not start, and a reload keeps the previous
-configuration.
+prefix. A host that is empty or contains whitespace is refused too. A refused ``pparam``, a setting
+not listed here, a setting given more than once, or a malformed value makes :file:`remap.config`
+fail to load: Traffic Server does not start, and a reload keeps the previous configuration.
 
 ``proxy.config.multiplexer.skip_post_put=<0|1>``
    When ``1``, POST and PUT requests are not multiplexed. Defaults to ``0``.
