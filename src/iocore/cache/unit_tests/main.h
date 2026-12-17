@@ -34,6 +34,7 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include "proxy/hdrs/HTTP.h"
+#include "../P_CacheInternal.h"
 #include "../CacheVC.h"
 #include "CacheTestHandler.h"
 
@@ -242,6 +243,21 @@ public:
   get_global_user_agent_header() const override
   {
     return "";
+  }
+  int8_t
+  get_read_while_writer() const override
+  {
+    return cache_config_read_while_writer;
+  }
+  int
+  get_read_while_writer_max_retries() const override
+  {
+    return cache_config_read_while_writer_max_retries;
+  }
+  int
+  get_read_while_writer_retry_delay() const override
+  {
+    return cache_read_while_writer_retry_delay;
   }
 };
 

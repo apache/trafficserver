@@ -78,7 +78,7 @@ QUICPollCont::_process_packet(QUICPollEvent *e, NetHandler *nh)
   // Push QUICNetVC into nethandler's enabled list
   int isin = ink_atomic_swap(&vc->read.in_enabled_list, 1);
   if (!isin) {
-    nh->read_enable_list.push(vc);
+    nh->run_queue.read_enable_list.push(vc);
   }
 
   // Note: We should free QUICPollEvent here since vc could be freed from other thread.
@@ -118,7 +118,7 @@ QUICPollCont::_process_long_header_packet(QUICPollEvent *e, NetHandler *nh)
   if (vc != nullptr) {
     int isin = ink_atomic_swap(&vc->read.in_enabled_list, 1);
     if (!isin) {
-      nh->read_enable_list.push(vc);
+      nh->run_queue.read_enable_list.push(vc);
     }
   }
 
@@ -138,7 +138,7 @@ QUICPollCont::_process_short_header_packet(QUICPollEvent *e, NetHandler *nh)
   // Push QUICNetVC into nethandler's enabled list
   int isin = ink_atomic_swap(&vc->read.in_enabled_list, 1);
   if (!isin) {
-    nh->read_enable_list.push(vc);
+    nh->run_queue.read_enable_list.push(vc);
   }
 
   // Note: We should free QUICPollEvent here since vc could be freed from other thread.

@@ -240,6 +240,7 @@ SSLCertContext::SSLCertContext(SSLCertContext const &other)
   userconfig = other.userconfig;
   ctx_type   = other.ctx_type;
   ctx        = other.ctx;
+  cert_index = other.cert_index;
 }
 
 SSLCertContext &
@@ -251,6 +252,7 @@ SSLCertContext::operator=(SSLCertContext const &other)
     this->userconfig = other.userconfig;
     this->ctx_type   = other.ctx_type;
     this->ctx        = other.ctx;
+    this->cert_index = other.cert_index;
   }
   return *this;
 }
@@ -263,10 +265,30 @@ SSLCertContext::getCtx()
 }
 
 void
-SSLCertContext::setCtx(shared_SSL_CTX sc)
+SSLCertContext::setCtx(shared_SSL_CTX sc, std::optional<size_t> index)
 {
   std::lock_guard lock(ctx_mutex);
-  ctx = std::move(sc);
+  ctx        = std::move(sc);
+  cert_index = index;
+}
+
+std::pair<shared_SSL_CTX, std::optional<size_t>>
+SSLCertContext::getCtxAndCertIndex() const
+{
+  std::shared_lock lock(ctx_mutex);
+  return {ctx, cert_index};
+}
+
+bool
+SSLCertContext::setCtxIfCurrent(const shared_SSL_CTX &expected, shared_SSL_CTX sc, std::optional<size_t> index)
+{
+  std::lock_guard lock(ctx_mutex);
+  if (ctx.get() != expected.get()) {
+    return false;
+  }
+  ctx        = std::move(sc);
+  cert_index = index;
+  return true;
 }
 
 SSLCertLookup::SSLCertLookup()
@@ -306,6 +328,37 @@ SSLCertLookup::find(const IpEndpoint &address) const
 #endif
 
   return this->find(address, SSLCertContextType::RSA);
+}
+
+/// @return The context @a key names in @a rsa, else the one it names in @a ec, else nullptr.
+static SSLCertContext *
+lookup_rsa_then_ec(SSLContextStorage &rsa, SSLContextStorage &ec, const char *key)
+{
+  if (auto *cc = rsa.lookup(key)) {
+    return cc;
+  }
+  return ec.lookup(key);
+}
+
+SSLCertContext *
+SSLCertLookup::find_for_client(const IpEndpoint &address, SSLCertContextType ctxType) const
+{
+  if (ctxType != SSLCertContextType::RSA) {
+    return this->find(address);
+  }
+
+  // A client classified as RSA may be able to use an RSA certificate. It stays on the most specific entry and gets
+  // its EC context when it has no RSA one: only P-256 EC support is recognized, so the client may well be able to use it.
+  SSLAddressLookupKey key(address);
+
+  if (auto *cc = lookup_rsa_then_ec(*ssl_storage, *ec_storage, key.get())) {
+    return cc;
+  }
+  if (address.network_order_port()) {
+    key.split();
+    return lookup_rsa_then_ec(*ssl_storage, *ec_storage, key.get());
+  }
+  return nullptr;
 }
 
 SSLCertContext *
@@ -414,16 +467,10 @@ SSLCertLookup::get(unsigned i, SSLCertContextType ctxType) const
 }
 
 void
-SSLCertLookup::register_cert_secrets(std::vector<std::string> const &cert_secrets, std::set<std::string> &lookup_names)
+SSLCertLookup::register_cert_secrets(std::vector<std::string> const &cert_secrets, const shared_SSLMultiCertConfigParams &policy)
 {
-  for (auto &secret : cert_secrets) {
-    auto iter = cert_secret_registry.find(secret);
-    if (iter == cert_secret_registry.end()) {
-      std::vector<std::string> add_names;
-      cert_secret_registry.insert(std::make_pair(secret, add_names));
-      iter = cert_secret_registry.find(secret);
-    }
-    iter->second.insert(iter->second.end(), lookup_names.begin(), lookup_names.end());
+  for (auto const &secret : cert_secrets) {
+    cert_secret_registry[secret].insert(policy);
   }
 }
 
@@ -432,12 +479,7 @@ SSLCertLookup::getPolicies(const std::string &secret_name, std::set<shared_SSLMu
 {
   auto iter = cert_secret_registry.find(secret_name);
   if (iter != cert_secret_registry.end()) {
-    for (auto const &name : iter->second) {
-      SSLCertContext *cc = this->find(name);
-      if (cc) {
-        policies.insert(cc->userconfig);
-      }
-    }
+    policies.insert(iter->second.begin(), iter->second.end());
   }
 }
 

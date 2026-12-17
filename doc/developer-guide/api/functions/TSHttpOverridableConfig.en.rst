@@ -201,9 +201,13 @@ TSOverridableConfigKey Value                                               Confi
 :enumerator:`TS_CONFIG_NET_SOCK_NOTSENT_LOWAT`                           :ts:cv:`proxy.config.net.sock_notsent_lowat`
 :enumerator:`TS_CONFIG_BODY_FACTORY_RESPONSE_SUPPRESSION_MODE`           :ts:cv:`proxy.config.body_factory.response_suppression_mode`
 :enumerator:`TS_CONFIG_HTTP_CACHE_POST_METHOD`                           :ts:cv:`proxy.config.http.cache.post_method`
+:enumerator:`TS_CONFIG_HTTP_CACHE_QUERY_METHOD`                          :ts:cv:`proxy.config.http.cache.query_method`
 :enumerator:`TS_CONFIG_HTTP_CACHE_TARGETED_CACHE_CONTROL_HEADERS`        :ts:cv:`proxy.config.http.cache.targeted_cache_control_headers`
 :enumerator:`TS_CONFIG_HTTP_CACHE_MAX_STALE_AGE_PERCENT`                 :ts:cv:`proxy.config.http.cache.max_stale_age_percent`
 :enumerator:`TS_CONFIG_HTTP_REJECT_HEAD_WITH_CONTENT`                    :ts:cv:`proxy.config.http.reject_head_with_content`
+:enumerator:`TS_CONFIG_CACHE_ENABLE_READ_WHILE_WRITER`                   :ts:cv:`proxy.config.cache.enable_read_while_writer`
+:enumerator:`TS_CONFIG_CACHE_READ_WHILE_WRITER_MAX_RETRIES`              :ts:cv:`proxy.config.cache.read_while_writer.max_retries`
+:enumerator:`TS_CONFIG_CACHE_READ_WHILE_WRITER_RETRY_DELAY`              :ts:cv:`proxy.config.cache.read_while_writer_retry.delay`
 ======================================================================== ====================================================================
 
 Examples

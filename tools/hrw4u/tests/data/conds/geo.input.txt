@@ -4,5 +4,6 @@ SEND_RESPONSE {
         inbound.resp.ATS-Geo-Country-ISO = "{geo.COUNTRY-ISO}";
         inbound.resp.ATS-Geo-ASN = "{geo.ASN}";
         inbound.resp.ATS-Geo-ASN-NAME = "{geo.ASN-NAME}";
+        inbound.resp.ATS-Geo-Continent = "{geo.CONTINENT}";
     }
 }

@@ -373,11 +373,11 @@ HostDBContinuation::init(HostDBHash const &the_hash, Options const &opt)
   dns_lookup_timeout = opt.timeout;
   mutex              = new_ProxyMutex();
   timeout            = nullptr;
+  action.cancelled   = false;
   if (opt.cont) {
     action = opt.cont;
   } else {
-    // ink_assert(!"this sucks");
-    ink_zero(action);
+    action       = nullptr;
     action.mutex = mutex;
   }
 }

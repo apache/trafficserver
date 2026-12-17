@@ -162,8 +162,11 @@ The keys in a rule are:
 ``methods``
    This is optional. If not present, the rule action applies to all methods. If present, the rule
    action is applied to connections using those methods and its opposite to all other connections. The
-   keyword "ALL" means all methods, making the specification of any other method redundant. All
-   methods comparisons are case insensitive. This is an optional key.
+   keyword "ALL" means all methods, making the specification of any other method redundant. Method
+   names in the list are case insensitive for well known methods, so ``delete`` names ``DELETE``.
+   A request method must match an allowed method exactly, so ``allow`` with ``FETCH`` does not
+   allow ``fetch``. A denied method is matched without regard to case, so ``deny`` with ``DELETE``
+   also denies ``delete``. This is an optional key.
 
 An IP address range for ``ip_addrs`` or ``ip_categories`` can be specified in several ways. A range
 is always IPv4 or IPv6, it is not allowed to have a range that contains addresses from different IP

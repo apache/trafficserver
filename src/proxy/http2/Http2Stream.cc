@@ -556,6 +556,11 @@ Http2Stream::do_io_read(Continuation *c, int64_t nbytes, MIOBuffer *buf)
 VIO *
 Http2Stream::do_io_write(Continuation *c, int64_t nbytes, IOBufferReader *abuffer, bool /* owner ATS_UNUSED */)
 {
+  // Do not attach caller state to the VIO when the stream cannot accept a write.
+  if (!this->is_state_writeable()) {
+    return nullptr;
+  }
+
   if (abuffer) {
     write_vio.set_reader(abuffer);
   } else {
@@ -569,11 +574,8 @@ Http2Stream::do_io_write(Continuation *c, int64_t nbytes, IOBufferReader *abuffe
   write_vio.op        = VIO::WRITE;
   _send_reader        = abuffer;
 
-  if (c != nullptr && nbytes > 0 && this->is_state_writeable()) {
+  if (c != nullptr && nbytes > 0) {
     update_write_request(false);
-  } else if (!this->is_state_writeable()) {
-    // Cannot start a write on a closed stream
-    return nullptr;
   }
   return &write_vio;
 }

@@ -27,7 +27,9 @@
 #include "iocore/net/SSLTypes.h"
 #include "records/RecCore.h"
 #include "tsutil/Bravo.h"
+#include <cstddef>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 
 #include <set>
@@ -97,6 +99,11 @@ struct SSLCertContext {
 private:
   mutable std::shared_mutex ctx_mutex;
   shared_SSL_CTX            ctx;
+  /// The position in the entry's certificate list of the certificate @c ctx was built from, where @c ctx was built from that
+  /// certificate alone because not every certificate of the entry had the name this SSLCertContext is stored under; empty where
+  /// @c ctx was made for the whole entry. A secret rotation can leave a name in the lookup that the entry's current certificates
+  /// no longer have, so this is recorded rather than worked out from the names.
+  std::optional<size_t> cert_index;
 
 public:
   SSLCertContext() : ctx_mutex(), ctx(nullptr), opt(SSLCertContextOption::OPT_NONE), userconfig(nullptr) {}
@@ -104,8 +111,9 @@ public:
   {
   }
 
-  SSLCertContext(shared_SSL_CTX sc, SSLCertContextType ctx_type, const shared_SSLMultiCertConfigParams &u)
-    : ctx_mutex(), ctx(std::move(sc)), ctx_type(ctx_type), opt(u->opt), userconfig(u)
+  SSLCertContext(shared_SSL_CTX sc, SSLCertContextType ctx_type, const shared_SSLMultiCertConfigParams &u,
+                 std::optional<size_t> index = std::nullopt)
+    : ctx_mutex(), ctx(std::move(sc)), cert_index(index), ctx_type(ctx_type), opt(u->opt), userconfig(u)
   {
   }
 
@@ -115,8 +123,37 @@ public:
 
   /// Threadsafe Functions to get and set shared SSL_CTX pointer
   shared_SSL_CTX getCtx();
-  void           setCtx(shared_SSL_CTX sc);
   void           release();
+
+  /** Replace the context together with the certificate it was built from.
+
+      @param[in] sc The new context.
+      @param[in] index The position in the entry's certificate list of the certificate @a sc was built from, where @a sc was
+          built from that certificate alone because not every certificate of the entry had the name this SSLCertContext is
+          stored under, or empty if @a sc was made for the whole entry.
+   */
+  void setCtx(shared_SSL_CTX sc, std::optional<size_t> index);
+
+  /** The context together with the certificate it was built from, read under one lock.
+
+      @return The current context, and the position in the entry's certificate list of the certificate the context was built
+          from, where it was built from that certificate alone because not every certificate of the entry had the name this
+          SSLCertContext is stored under, or empty if it was made for the whole entry.
+   */
+  std::pair<shared_SSL_CTX, std::optional<size_t>> getCtxAndCertIndex() const;
+
+  /** Replace the context only if it is still the one that was read.
+
+      A replacement built from an earlier read is refused when a rotation has replaced the context since, so that the
+      replacement cannot restore a context the rotation has superseded. The contexts are compared by identity, which works
+      because every writer installs a newly built context.
+
+      @param[in] expected The context that the replacement was built from, as returned by @c getCtxAndCertIndex.
+      @param[in] sc The new context.
+      @param[in] index The certificate position @a sc was built from, as in @c setCtx.
+      @return @c true if the context was replaced, @c false if it had changed and was left as it is.
+   */
+  bool setCtxIfCurrent(const shared_SSL_CTX &expected, shared_SSL_CTX sc, std::optional<size_t> index);
 
   SSLCertContextType              ctx_type   = SSLCertContextType::GENERIC;
   SSLCertContextOption            opt        = SSLCertContextOption::OPT_NONE; ///< Special handling option.
@@ -145,6 +182,18 @@ struct SSLCertLookup : public ConfigInfo {
   SSLCertContext *find(const IpEndpoint &address) const;
   SSLCertContext *find(const IpEndpoint &address, [[maybe_unused]] SSLCertContextType ctxType) const;
 
+  /** Find the certificate context for a client connecting to @a address.
+      Where each key type has its own context, a client classified as EC is looked up as by find(): an EC
+      context for the address and port, else for the address alone, then the same for RSA. A client
+      classified as RSA, which may be able to use an RSA certificate and isn't recognized as able to use
+      EC, gets the most specific entry for the address (address and port before address alone), and that
+      entry's RSA context if it has one, else its EC one.
+      @param address The address the client connected to.
+      @param ctxType The key type the client was classified as; GENERIC where contexts are not split by key type.
+      @return @c A pointer to the matched context, @c nullptr if no match is found.
+  */
+  SSLCertContext *find_for_client(const IpEndpoint &address, SSLCertContextType ctxType) const;
+
   /** Find certificate context by name (FQDN).
       Exact matches have priority, then wildcards. Only destination based matches are checked.
       @return @c A pointer to the matched context, @c nullptr if no match is found.
@@ -169,7 +218,7 @@ struct SSLCertLookup : public ConfigInfo {
   unsigned        count(SSLCertContextType ctxType = SSLCertContextType::GENERIC) const;
   SSLCertContext *get(unsigned i, SSLCertContextType ctxType = SSLCertContextType::GENERIC) const;
 
-  void register_cert_secrets(std::vector<std::string> const &cert_secrets, std::set<std::string> &lookup_names);
+  void register_cert_secrets(std::vector<std::string> const &cert_secrets, const shared_SSLMultiCertConfigParams &policy);
   void getPolicies(const std::string &secret_name, std::set<shared_SSLMultiCertConfigParams> &policies) const;
 
   SSLCertLookup();
@@ -179,8 +228,8 @@ private:
   mutable ts::bravo::shared_mutex default_ctx_mutex;
   mutable shared_SSL_CTX          ssl_default;
 
-  // Map cert_secret name to lookup keys
-  std::unordered_map<std::string, std::vector<std::string>> cert_secret_registry;
+  // Keep the owning policies so secret updates do not use hostname or certificate-type fallback.
+  std::unordered_map<std::string, std::set<shared_SSLMultiCertConfigParams>> cert_secret_registry;
 };
 
 void                  ticket_block_free(void *ptr);

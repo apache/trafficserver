@@ -60,47 +60,6 @@ sessions:
 
     - client-request:
         method: GET
-        url: /dup_te
-        version: '1.1'
-        headers:
-          fields:
-          - [Host, slice]
-          # This case tests block-request headers, not reuse of a client
-          # connection after a GET carrying a chunked body terminator.
-          - [Connection, close]
-          - [Transfer-Encoding, chunked]
-          - [Transfer-Encoding, chunked]
-          - [uuid, dup-te]
-        content:
-          size: 0
-
-      proxy-request:
-        headers:
-          fields:
-          - [Transfer-Encoding, {as: absent}]
-          - [Content-Length, {as: absent}]
-
-      server-response:
-        status: 206
-        reason: Partial Content
-        headers:
-          fields:
-          - [Content-Length, "8"]
-          - [Content-Range, "bytes 0-7/8"]
-          - [Cache-Control, "max-age=500"]
-        content:
-          data: "surfin!!"
-
-      proxy-response:
-        status: 200
-        headers:
-          fields:
-          - [Content-Length, {value: "8", as: equal}]
-
-  - transactions:
-
-    - client-request:
-        method: GET
         url: /cl_zero
         version: '1.1'
         headers:

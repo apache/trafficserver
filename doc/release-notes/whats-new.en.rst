@@ -67,6 +67,9 @@ Configuration
   lag by one turn, and code that increments a counter and reads it back on the
   same thread no longer sees its own increment immediately. Set it to ``0`` to
   update counters directly.
+* A log format's ``escape`` accepts ``hex``, and the peer-supplied fields
+  ``cssn``, ``ppa``, ``pptc``, ``pptv`` and ``pptg`` are ``hex`` escaped by default.
+  See :ref:`admin-logging-defining-format`.
 
 Metrics
 -------
@@ -83,6 +86,9 @@ Metrics
 * Added :ts:stat:`proxy.process.net.inactivity_cop_fired`.
 * Added :ts:stat:`proxy.process.net.inactivity_cop_pass_time_us`.
 * Added :ts:stat:`proxy.process.net.inactivity_cop_pass_max_us`.
+* Added ``plugin.regex_remap.userinfo_refused``, counting requests
+  ``regex_remap`` refused because a substitution added an ``@`` to the authority
+  of the rewritten URL.
 
 Performance
 -----------
@@ -104,6 +110,9 @@ Plugins
   one, and the ImageMagick ``convert`` operators it will run are allowlisted.
 * ``jax_fingerprint`` and ``ja4_fingerprint``: JA4 fingerprints of HTTP/3
   connections start with ``q`` instead of ``t``.
+* ``esi``: an ``allowlistHeader`` entry in the handler configuration names a
+  request header that ``$(HTTP_HEADER{...})`` may expand. No header is expanded
+  without one.
 
 TS API
 ------
@@ -221,6 +230,8 @@ Configuration
 
 * Added :ts:cv:`proxy.config.http.negative_revalidating_list` to configure the
   list of status codes that apply to the negative revalidating feature
+* Added :ts:cv:`proxy.config.http.cache.query_method` to enable caching of
+  responses to the HTTP ``QUERY`` method
 * :ts:cv:`proxy.config.http.cache.targeted_cache_control_headers` now defaults
   to ``CDN-Cache-Control``. Set it to an empty string to disable targeted cache
   control.

@@ -24,6 +24,7 @@
 #pragma once
 
 #include <map>
+#include <unordered_set>
 
 #include "proxy/IPAllow.h"
 
@@ -94,6 +95,11 @@ private:
 
   std::map<QUICStreamId, Http3StreamType> _remote_uni_stream_map;
   std::map<QUICStreamId, Http3StreamType> _local_uni_stream_map;
+
+  // Open request streams that have had a transaction. A request stream carries one request, and its transaction can
+  // finish and be deleted while the stream's last read or write events are still queued; those events must not start
+  // another transaction on the stream.
+  std::unordered_set<QUICStreamId> _streams_with_transaction;
 
   bool _is_control_stream_initialized = false;
 };

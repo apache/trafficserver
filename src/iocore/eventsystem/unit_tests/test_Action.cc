@@ -26,6 +26,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <atomic>
+#include <type_traits>
 
 using inkevent_test::CountingContinuation;
 using inkevent_test::EventProcessorListener;
@@ -195,6 +196,14 @@ TEST_CASE("Action::cancel_action sets the cancelled flag without invoking a deri
 
   REQUIRE(derived.cancelled == true);
   REQUIRE(derived.derived_cancel_calls.load() == 0);
+}
+
+TEST_CASE("An Action can be neither copied nor moved", "[inkevent][action]")
+{
+  STATIC_REQUIRE_FALSE(std::is_copy_constructible_v<Action>);
+  STATIC_REQUIRE_FALSE(std::is_copy_assignable_v<Action>);
+  STATIC_REQUIRE_FALSE(std::is_move_constructible_v<Action>);
+  STATIC_REQUIRE_FALSE(std::is_move_assignable_v<Action>);
 }
 
 TEST_CASE("Destroying an Action that is bound to a Continuation drops its retained ProxyMutex reference", "[inkevent][action]")

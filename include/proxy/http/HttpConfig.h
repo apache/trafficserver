@@ -524,6 +524,14 @@ static std::map<std::string, Action> action_map = {
   {"reject", Action::REJECT},
   {"follow", Action::FOLLOW},
 };
+
+/** The address a redirect target is classified as.
+ *
+ * A connection to an IPv4-mapped IPv6 address from a dual-stack socket is carried over IPv4 to the
+ * address it embeds, so that IPv4 address is what decides the target's class. Every other address
+ * is classified as itself.
+ */
+swoc::IPAddr classified_address(swoc::IPAddr const &addr);
 } // namespace RedirectEnabled
 
 /////////////////////////////////////////////////////////////
@@ -649,7 +657,18 @@ struct OverridableHttpConfigParams {
 
   MgmtByte reject_head_with_content = 1;
 
+  MgmtByte cache_enable_read_while_writer      = 1;
+  MgmtInt  cache_read_while_writer_max_retries = 10;
+  MgmtInt  cache_read_while_writer_retry_delay = 50;
+
   MgmtByte cache_post_method = 0;
+
+  //////////////////////////////////////////////////////////////
+  // Cache responses to the QUERY method. The request content  //
+  // is folded into the cache key, so this requires buffering  //
+  // the full request body before the cache lookup.            //
+  //////////////////////////////////////////////////////////////
+  MgmtByte cache_query_method = 0;
 
   ////////////////////////////////////////////////
   // Buffer post body before connecting servers //

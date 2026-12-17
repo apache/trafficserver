@@ -82,7 +82,7 @@ class LanguageKeyword(Enum):
 class SuffixGroup(Enum):
     URL_FIELDS = frozenset({"SCHEME", "HOST", "PORT", "PATH", "QUERY", "URL"})
     NEXTHOP_FIELDS = frozenset({"HOST", "PORT", "STRATEGY"})
-    GEO_FIELDS = frozenset({"COUNTRY", "COUNTRY-ISO", "ASN", "ASN-NAME"})
+    GEO_FIELDS = frozenset({"COUNTRY", "COUNTRY-ISO", "ASN", "ASN-NAME", "CONTINENT"})
     CONN_FIELDS = frozenset(
         {
             "LOCAL-ADDR",

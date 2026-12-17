@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <tuple>
 #include <unordered_map>
 #include <string_view>
@@ -45,6 +46,7 @@
 #include "tscore/PluginUserArgs.h"
 #include "tscore/Layout.h"
 #include "tscore/Diags.h"
+#include "tscore/ScopedOpenSSL.h"
 #include "tsutil/Metrics.h"
 
 #include "api/InkAPIInternal.h"
@@ -174,6 +176,42 @@ DbgCtl dbg_ctl_ssl{"ssl"};
 DbgCtl dbg_ctl_ssl_cert_update{"ssl.cert_update"};
 DbgCtl dbg_ctl_ssl_session_cache_insert{"ssl.session_cache.insert"};
 DbgCtl dbg_ctl_rpc_api{"rpc.api"};
+
+// The scheduling APIs take an event count reference on the plugin continuation, which TSActionCancel has to give
+// back. The TSAction handed to the plugin is the Event pointer with a tag in its low bits saying where that
+// continuation is found, since the Event's own continuation is not always the plugin's.
+enum class ScheduledActionTag : uintptr_t {
+  NONE         = 0x0, ///< Not a scheduled plugin event, e.g. an Action from a net or cache API.
+  PLUGIN_CONT  = 0x1, ///< The Event's continuation is the plugin's INKContInternal.
+  HTTP_SM_CONT = 0x2, ///< A TSHttpSchedule Event: its continuation is the HttpSM, its cookie the plugin's INKContInternal.
+};
+
+constexpr uintptr_t SCHEDULED_ACTION_TAG_MASK = 0x3;
+static_assert(alignof(Event) > SCHEDULED_ACTION_TAG_MASK, "Event alignment must leave room for the TSAction tag bits");
+
+// Build the TSAction returned to the plugin for a scheduled Event: the Event's address with @a tag ORed into its
+// unused low bits. The Event itself is not modified.
+TSAction
+make_tagged_action(Event *e, ScheduledActionTag tag)
+{
+  return reinterpret_cast<TSAction>(reinterpret_cast<uintptr_t>(e) | static_cast<uintptr_t>(tag));
+}
+
+// Read back which ScheduledActionTag a plugin supplied TSAction carries, so TSActionCancel knows where to find the
+// plugin continuation whose event count it must release.
+ScheduledActionTag
+get_action_tag(TSAction actionp)
+{
+  return static_cast<ScheduledActionTag>(reinterpret_cast<uintptr_t>(actionp) & SCHEDULED_ACTION_TAG_MASK);
+}
+
+// Recover the real Action pointer from a plugin supplied TSAction by clearing the tag bits. Untagged actions, such as
+// those from the net or cache APIs, come back unchanged.
+Action *
+get_untagged_action(TSAction actionp)
+{
+  return reinterpret_cast<Action *>(reinterpret_cast<uintptr_t>(actionp) & ~SCHEDULED_ACTION_TAG_MASK);
+}
 
 } // end anonymous namespace
 
@@ -2044,7 +2082,11 @@ TSMimeHdrFieldNext(TSMBuffer bufp, TSMLoc hdr, TSMLoc field)
 
   if (auto handle = reinterpret_cast<MIMEFieldSDKHandle *>(field); handle->mh != nullptr) {
     if (auto spot = handle->mh->find(handle->field_ptr); spot != handle->mh->end()) {
-      if (++spot != handle->mh->end()) {
+      // find() steps past a destroyed field, so spot already is the field after it.
+      if (&*spot == handle->field_ptr) {
+        ++spot;
+      }
+      if (spot != handle->mh->end()) {
         MIMEFieldSDKHandle *h = sdk_alloc_field_handle(bufp, handle->mh);
         h->field_ptr          = &*spot;
         return reinterpret_cast<TSMLoc>(h);
@@ -3923,16 +3965,14 @@ TSContScheduleOnPool(TSCont contp, TSHRTime timeout, TSThreadPool tp)
     break;
   }
 
-  TSAction action;
+  Event *e;
   if (timeout == 0) {
-    action = reinterpret_cast<TSAction>(eventProcessor.schedule_imm(i, etype));
+    e = eventProcessor.schedule_imm(i, etype);
   } else {
-    action = reinterpret_cast<TSAction>(eventProcessor.schedule_in(i, HRTIME_MSECONDS(timeout), etype));
+    e = eventProcessor.schedule_in(i, HRTIME_MSECONDS(timeout), etype);
   }
 
-  /* This is a hack. Should be handled in ink_types */
-  action = reinterpret_cast<TSAction>(reinterpret_cast<uintptr_t>(action) | 0x1);
-  return action;
+  return make_tagged_action(e, ScheduledActionTag::PLUGIN_CONT);
 }
 
 TSAction
@@ -3955,16 +3995,14 @@ TSContScheduleOnThread(TSCont contp, TSHRTime timeout, TSEventThread ethread)
     i->setThreadAffinity(eth);
   }
 
-  TSAction action;
+  Event *e;
   if (timeout == 0) {
-    action = reinterpret_cast<TSAction>(eth->schedule_imm(i));
+    e = eth->schedule_imm(i);
   } else {
-    action = reinterpret_cast<TSAction>(eth->schedule_in(i, HRTIME_MSECONDS(timeout)));
+    e = eth->schedule_in(i, HRTIME_MSECONDS(timeout));
   }
 
-  /* This is a hack. Should be handled in ink_types */
-  action = reinterpret_cast<TSAction>(reinterpret_cast<uintptr_t>(action) | 0x1);
-  return action;
+  return make_tagged_action(e, ScheduledActionTag::PLUGIN_CONT);
 }
 
 std::vector<TSAction>
@@ -4015,6 +4053,9 @@ TSContScheduleEveryOnPool(TSCont contp, TSHRTime every, TSThreadPool tp)
   /* ensure we are on a EThread */
   sdk_assert(sdk_sanity_check_null_ptr((void *)this_ethread()) == TS_SUCCESS);
 
+  /* a non-positive period would schedule a polling event or a one-shot event */
+  sdk_assert(every > 0);
+
   FORCE_PLUGIN_SCOPED_MUTEX(contp);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
@@ -4043,11 +4084,7 @@ TSContScheduleEveryOnPool(TSCont contp, TSHRTime every, TSThreadPool tp)
     break;
   }
 
-  TSAction action = reinterpret_cast<TSAction>(eventProcessor.schedule_every(i, HRTIME_MSECONDS(every), etype));
-
-  /* This is a hack. Should be handled in ink_types */
-  action = reinterpret_cast<TSAction>(reinterpret_cast<uintptr_t>(action) | 0x1);
-  return action;
+  return make_tagged_action(eventProcessor.schedule_every(i, HRTIME_MSECONDS(every), etype), ScheduledActionTag::PLUGIN_CONT);
 }
 
 TSAction
@@ -4056,6 +4093,9 @@ TSContScheduleEveryOnThread(TSCont contp, TSHRTime every, TSEventThread ethread)
   ink_release_assert(ethread != nullptr);
 
   sdk_assert(sdk_sanity_check_iocore_structure(contp) == TS_SUCCESS);
+
+  /* a non-positive period would schedule a polling event or a one-shot event */
+  sdk_assert(every > 0);
 
   FORCE_PLUGIN_SCOPED_MUTEX(contp);
 
@@ -4070,11 +4110,7 @@ TSContScheduleEveryOnThread(TSCont contp, TSHRTime every, TSEventThread ethread)
     i->setThreadAffinity(eth);
   }
 
-  TSAction action = reinterpret_cast<TSAction>(eth->schedule_every(i, HRTIME_MSECONDS(every)));
-
-  /* This is a hack. Should be handled in ink_types */
-  action = reinterpret_cast<TSAction>(reinterpret_cast<uintptr_t>(action) | 0x1);
-  return action;
+  return make_tagged_action(eth->schedule_every(i, HRTIME_MSECONDS(every)), ScheduledActionTag::PLUGIN_CONT);
 }
 
 std::vector<TSAction>
@@ -4085,6 +4121,7 @@ TSContScheduleEveryOnEntirePool(TSCont contp, TSHRTime every, TSThreadPool tp)
   /* ensure we are on a EThread */
   sdk_assert(sdk_sanity_check_null_ptr((void *)this_ethread()) == TS_SUCCESS);
 
+  /* negative periods are internal (poll events) and not a supported interface */
   sdk_assert(every != 0);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
@@ -4174,20 +4211,20 @@ TSHttpSchedule(TSCont contp, TSHttpTxn txnp, TSHRTime timeout)
     ink_assert(!"not reached");
   }
 
-  TSAction      action;
-  Continuation *cont = reinterpret_cast<Continuation *>(contp);
-  HttpSM       *sm   = reinterpret_cast<HttpSM *>(txnp);
+  HttpSM *sm = reinterpret_cast<HttpSM *>(txnp);
 
-  sm->set_http_schedule(cont);
+  sm->set_http_schedule(i);
 
+  // The Event goes to the HttpSM, which relays it to the plugin continuation. The cookie records that continuation
+  // so TSActionCancel can return the event count reference taken above.
+  Event *e;
   if (timeout == 0) {
-    action = reinterpret_cast<TSAction>(eventProcessor.schedule_imm(sm, ET_NET));
+    e = eventProcessor.schedule_imm(sm, ET_NET, EVENT_IMMEDIATE, i);
   } else {
-    action = reinterpret_cast<TSAction>(eventProcessor.schedule_in(sm, HRTIME_MSECONDS(timeout), ET_NET));
+    e = eventProcessor.schedule_in(sm, HRTIME_MSECONDS(timeout), ET_NET, EVENT_INTERVAL, i);
   }
 
-  action = reinterpret_cast<TSAction>(reinterpret_cast<uintptr_t>(action) | 0x1);
-  return action;
+  return make_tagged_action(e, ScheduledActionTag::HTTP_SM_CONT);
 }
 
 int
@@ -6374,25 +6411,26 @@ TSHttpConnectTransparent(sockaddr const *client_addr, sockaddr const *server_add
 void
 TSActionCancel(TSAction actionp) noexcept
 try {
-  Action          *thisaction;
-  INKContInternal *i;
+  Action *thisaction = get_untagged_action(actionp);
 
   // Nothing to cancel
-  if (actionp == nullptr) {
+  if (thisaction == nullptr) {
     return;
   }
 
-  /* This is a hack. Should be handled in ink_types */
-  if (reinterpret_cast<uintptr_t>(actionp) & 0x1) {
-    thisaction = reinterpret_cast<Action *>(reinterpret_cast<uintptr_t>(actionp) - 1);
-    if (thisaction) {
-      i = static_cast<INKContInternal *>(thisaction->continuation);
-      i->handle_event_count(EVENT_IMMEDIATE);
-    } else { // The action pointer for an INKContInternal was effectively null, just go away
-      return;
-    }
-  } else {
-    thisaction = reinterpret_cast<Action *>(actionp);
+  INKContInternal *i = nullptr;
+  switch (get_action_tag(actionp)) {
+  case ScheduledActionTag::PLUGIN_CONT:
+    i = static_cast<INKContInternal *>(thisaction->continuation);
+    break;
+  case ScheduledActionTag::HTTP_SM_CONT:
+    i = static_cast<INKContInternal *>(static_cast<Event *>(thisaction)->cookie);
+    break;
+  default:
+    break;
+  }
+  if (i != nullptr) {
+    i->handle_event_count(EVENT_IMMEDIATE);
   }
 
   thisaction->cancel();
@@ -6637,6 +6675,25 @@ TSTransformOutputVConnGet(TSVConn connp)
   return data;
 }
 
+// Only one intercept takes effect on a transaction. The continuation of an earlier intercept gets
+// TS_EVENT_NET_ACCEPT_FAILED, except when it is also the continuation of this intercept: then that event would
+// arrive while the continuation serves the response, so the earlier core stays. Only the core that this call
+// replaces is examined: a continuation that an earlier call replaced must not come back in a later call.
+static void
+set_plugin_tunnel(HttpSM *http_sm, TSCont contp, TSHttpTxn txnp, HttpPluginTunnel_t type)
+{
+  auto *acceptor = reinterpret_cast<INKContInternal *>(contp);
+
+  http_sm->plugin_tunnel_type = type;
+  if (http_sm->plugin_tunnel != nullptr) {
+    if (http_sm->plugin_tunnel->acceptor() == acceptor) {
+      return;
+    }
+    http_sm->plugin_tunnel->kill_no_connect();
+  }
+  http_sm->plugin_tunnel = PluginVCCore::alloc(acceptor, TSPluginVCIOBufferIndexGet(txnp), TSPluginVCIOBufferWaterMarkGet(txnp));
+}
+
 void
 TSHttpTxnServerIntercept(TSCont contp, TSHttpTxn txnp)
 {
@@ -6645,11 +6702,7 @@ TSHttpTxnServerIntercept(TSCont contp, TSHttpTxn txnp)
   sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
   sdk_assert(sdk_sanity_check_continuation(contp) == TS_SUCCESS);
 
-  TSIOBufferSizeIndex buffer_index      = TSPluginVCIOBufferIndexGet(txnp);
-  TSIOBufferWaterMark buffer_water_mark = TSPluginVCIOBufferWaterMarkGet(txnp);
-
-  http_sm->plugin_tunnel_type = HttpPluginTunnel_t::AS_SERVER;
-  http_sm->plugin_tunnel      = PluginVCCore::alloc(reinterpret_cast<INKContInternal *>(contp), buffer_index, buffer_water_mark);
+  set_plugin_tunnel(http_sm, contp, txnp, HttpPluginTunnel_t::AS_SERVER);
 }
 
 void
@@ -6660,11 +6713,7 @@ TSHttpTxnIntercept(TSCont contp, TSHttpTxn txnp)
   sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
   sdk_assert(sdk_sanity_check_continuation(contp) == TS_SUCCESS);
 
-  TSIOBufferSizeIndex buffer_index      = TSPluginVCIOBufferIndexGet(txnp);
-  TSIOBufferWaterMark buffer_water_mark = TSPluginVCIOBufferWaterMarkGet(txnp);
-
-  http_sm->plugin_tunnel_type = HttpPluginTunnel_t::AS_INTERCEPT;
-  http_sm->plugin_tunnel      = PluginVCCore::alloc(reinterpret_cast<INKContInternal *>(contp), buffer_index, buffer_water_mark);
+  set_plugin_tunnel(http_sm, contp, txnp, HttpPluginTunnel_t::AS_INTERCEPT);
 }
 
 TSIOBufferSizeIndex
@@ -8847,7 +8896,8 @@ TSSslClientContextFindByName(const char *ca_paths, const char *ck_paths)
     auto ca_iter = params->top_level_ctx_map.find(ca_paths);
     if (ca_iter != params->top_level_ctx_map.end()) {
       auto ctx_iter = ca_iter->second.find(ck_paths);
-      if (ctx_iter != ca_iter->second.end()) {
+      // A cached key can outlive its context during certificate rotation.
+      if (ctx_iter != ca_iter->second.end() && ctx_iter->second) {
         SSL_CTX_up_ref(ctx_iter->second.get());
         retval = reinterpret_cast<TSSslContext>(ctx_iter->second.get());
       }
@@ -8867,7 +8917,9 @@ TSSslServerContextCreate(TSSslX509 cert, const char *certname, const char *rsp_f
     ret = reinterpret_cast<TSSslContext>(SSLCreateServerContext(config, nullptr));
     if (ret && SSLConfigParams::ssl_ocsp_enabled && cert && certname) {
       if (SSL_CTX_set_tlsext_status_cb(reinterpret_cast<SSL_CTX *>(ret), ssl_callback_ocsp_stapling)) {
-        if (!ssl_stapling_init_cert(reinterpret_cast<SSL_CTX *>(ret), reinterpret_cast<X509 *>(cert), certname, rsp_file)) {
+        // The context holds no chain for the plugin's certificate, so its issuer can only come from the certificate store.
+        if (!ssl_stapling_init_cert(reinterpret_cast<SSL_CTX *>(ret), reinterpret_cast<X509 *>(cert), nullptr, certname,
+                                    rsp_file)) {
           Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", certname);
         }
       }
@@ -9057,13 +9109,38 @@ TSSslServerCertUpdate(const char *cert_path, const char *key_path)
         common_name_str.data());
     // Update context to use cert
     cc = lookup->find(common_name_str);
-    if (cc && cc->getCtx()) {
-      test_ctx = shared_SSL_CTX(SSLCreateServerContext(config, cc->userconfig.get(), cert_path, key_path), SSLReleaseContext);
+    if (cc == nullptr) {
+      return TS_ERROR;
+    }
+    // Read the context and its position together, so the replacement is built from the position that goes with the context it
+    // will replace. A secret rotation can replace the context while the replacement is built; publishing then fails rather than
+    // restoring the context the rotation superseded.
+    auto const [expected_ctx, cert_index] = cc->getCtxAndCertIndex();
+    if (expected_ctx) {
+      test_ctx =
+        shared_SSL_CTX(SSLCreateServerContext(config, cc->userconfig.get(), cert_path, key_path, cert_index), SSLReleaseContext);
       if (!test_ctx) {
         return TS_ERROR;
       }
-      // Atomic Swap
-      cc->setCtx(std::move(test_ctx));
+      // SSLCreateServerContext keeps the replacement to the algorithm of the certificate the configuration has at this position,
+      // but a rotation can leave the entry serving an earlier certificate. The replacement has to keep the algorithm of what the
+      // entry serves, or the entry would hold a certificate of another type than the one it is filed under.
+      if (cert_index.has_value()) {
+        std::string const serving     = SSLContextLeafKeyAlgorithm(expected_ctx.get());
+        std::string const replacement = SSLContextLeafKeyAlgorithm(test_ctx.get());
+
+        if (serving.empty() || serving != replacement) {
+          SSLError("Failed to update server cert %s: the certificate for %s is served with a %s key and the update has a %s key",
+                   cert_path, common_name_str.c_str(), serving.empty() ? "unreadable" : serving.c_str(),
+                   replacement.empty() ? "unreadable" : replacement.c_str());
+          return TS_ERROR;
+        }
+      }
+      if (!cc->setCtxIfCurrent(expected_ctx, std::move(test_ctx), cert_index)) {
+        SSLError("Failed to update server cert %s: the context for %s was replaced while the update was being built", cert_path,
+                 common_name_str.c_str());
+        return TS_ERROR;
+      }
       return TS_SUCCESS;
     }
   }
@@ -9919,7 +9996,10 @@ TSLogAddrMarshal(char *buf, sockaddr *addr)
   } else if (ats_is_unix(addr)) {
     if (buf) {
       data._un._family = AF_UNIX;
-      strncpy(data._un._path, ats_unix_cast(addr)->sun_path, TS_UNIX_SIZE);
+      // Keep the field a terminated string, as UnAddr::_path is. A kernel sockaddr_un may fill sun_path with no terminator,
+      // and this field is the same size as sun_path, so such a path loses its last byte.
+      strncpy(data._un._path, ats_unix_cast(addr)->sun_path, TS_UNIX_SIZE - 1);
+      data._un._path[TS_UNIX_SIZE - 1] = '\0';
     }
     len = sizeof(data._un);
   } else {
@@ -9950,7 +10030,9 @@ TSLogAddrUnmarshal(char **buf, char *dest, int len)
   } else if (AF_UNIX == raw->_family) {
     LogFieldUn *un = static_cast<LogFieldUn *>(raw);
     ats_unix_set(&endpoint, un->_path, TS_UNIX_SIZE);
-    read_len = sizeof(*un);
+    // The stored field may lack a terminator; keep sun_path terminated.
+    endpoint.sun.sun_path[TS_UNIX_SIZE - 1] = '\0';
+    read_len                                = sizeof(*un);
   } else {
     ats_ip_invalidate(&endpoint);
   }
@@ -9960,7 +10042,11 @@ TSLogAddrUnmarshal(char **buf, char *dest, int len)
     dest[1] = '\0';
     return {-1, 1};
   } else if (ats_ip_ntop(&endpoint, dest, len)) {
-    return {read_len, static_cast<int>(::strlen(dest))};
+    // ats_ip_ntop does not terminate a unix path that fills dest, so count only within dest; a full dest is an overrun.
+    int n = static_cast<int>(::strnlen(dest, len));
+    if (n < len) {
+      return {read_len, n};
+    }
   }
 
   return {-1, -1};

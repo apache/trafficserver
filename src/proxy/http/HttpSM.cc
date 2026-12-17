@@ -93,8 +93,6 @@ static constexpr int MIN_CONFIG_BUFFER_SIZE_INDEX       = 5; // 4K
 
 #define USE_NEW_EMPTY_MIOBUFFER
 
-extern int cache_config_read_while_writer;
-
 HttpBodyFactory *body_factory = nullptr;
 
 // We have a debugging list that can use to find stuck
@@ -902,16 +900,98 @@ HttpSM::wait_for_full_body()
   tunnel.tunnel_run(p);
 }
 
+// The content of a QUERY request is part of the resource it identifies, so it
+// has to take part in the cache key. wait_for_full_body() holds the full body
+// at this point. The digest also covers each Content-Type and Content-Encoding
+// field line, because the same bytes are a different query under a different
+// media type or content coding.
+// A chunked body gets no digest: its bytes here include the chunk framing. A
+// QUERY without Content-Type is not valid (RFC 10008, section 2.1), so it also
+// gets no digest.
+void
+HttpSM::compute_request_body_digest()
+{
+  t_state.cache_info.request_body_digest_valid = false;
+
+  if (t_state.method != HTTP_WKSIDX_QUERY || t_state.txn_conf->cache_query_method != 1 || !this->_postbuf.is_valid() ||
+      t_state.client_info.transfer_encoding == HttpTransact::TransferEncoding_t::CHUNKED ||
+      !t_state.hdr_info.client_request.presence(MIME_PRESENCE_CONTENT_TYPE)) {
+    return;
+  }
+
+  CryptoContext ctx;
+
+  // Each value has its length before it, so that two different sets of values
+  // cannot give the same input to the hash.
+  auto update_with_length = [&ctx](std::string_view value) {
+    uint64_t const length = value.size();
+
+    ctx.update(&length, sizeof(length));
+    ctx.update(value.data(), static_cast<int>(value.size()));
+  };
+
+  // The origin gets each line of a field, so each line is in the digest. The
+  // number of lines goes first, for the same reason as the length of a value.
+  auto update_with_field = [&](std::string_view name) {
+    MIMEField *const first = t_state.hdr_info.client_request.field_find(name);
+    uint64_t         count = 0;
+
+    for (MIMEField *field = first; field != nullptr; field = field->m_next_dup) {
+      ++count;
+    }
+    ctx.update(&count, sizeof(count));
+    for (MIMEField *field = first; field != nullptr; field = field->m_next_dup) {
+      update_with_length(field->value_get());
+    }
+  };
+
+  update_with_field(static_cast<std::string_view>(MIME_FIELD_CONTENT_TYPE));
+  update_with_field(static_cast<std::string_view>(MIME_FIELD_CONTENT_ENCODING));
+
+  IOBufferReader *reader = this->get_postbuf_clone_reader();
+
+  for (int64_t avail = reader->block_read_avail(); avail > 0; avail = reader->block_read_avail()) {
+    ctx.update(reader->start(), static_cast<int>(avail));
+    reader->consume(avail);
+  }
+  reader->dealloc();
+
+  ctx.finalize(t_state.cache_info.request_body_digest);
+  t_state.cache_info.request_body_digest_valid = true;
+
+  SMDbg(dbg_ctl_http_cache_write, "request body digest is ready for the cache key");
+}
+
+// Mixes the method and the request body digest, when compute_request_body_digest()
+// made one, into a cache key that was built from the URL. The key of a QUERY
+// always has both, so it is never the key of a GET for the same URL (RFC 9111,
+// section 2). The method check keeps the digest out of the key after a plugin
+// changes the request to a different method.
+void
+HttpSM::fold_request_body_digest(HttpCacheKey *key)
+{
+  if (t_state.cache_info.request_body_digest_valid && t_state.hdr_info.client_request.method_get_wksidx() == HTTP_WKSIDX_QUERY) {
+    CryptoContext ctx;
+
+    ctx.update(key->hash.u8, sizeof(key->hash.u8));
+    ctx.update(HTTP_METHOD_QUERY.c_str(), static_cast<int>(HTTP_METHOD_QUERY.length()));
+    ctx.update(t_state.cache_info.request_body_digest.u8, sizeof(t_state.cache_info.request_body_digest.u8));
+    ctx.finalize(key->hash);
+  }
+}
+
 void
 HttpSM::generate_cache_key(HttpCacheKey *key, URL *url)
 {
   Cache::generate_key(key, url, t_state.txn_conf->cache_ignore_query, t_state.txn_conf->cache_generation_number);
+  fold_request_body_digest(key);
 }
 
 void
 HttpSM::generate_cache_key92(HttpCacheKey *key, URL *url)
 {
   Cache::generate_key92(key, url, t_state.txn_conf->cache_ignore_query, t_state.txn_conf->cache_generation_number);
+  fold_request_body_digest(key);
 }
 
 int
@@ -2847,6 +2927,9 @@ HttpSM::state_cache_open_read(int event, void *data)
           -cache_sm.get_last_error());
 
     SMDbg(dbg_ctl_http, "open read failed.");
+    if (cache_sm.get_last_error() == -ECACHE_ALT_MISS) {
+      cache_lookup_alt_miss = true;
+    }
     // A path that carries its own ";params" segment already hashes to the 9.2
     // key, so a compatibility lookup would just repeat the lookup that missed.
     if (cache_sm.get_last_error() != -ECACHE_DOC_BUSY && t_state.http_config_param->cache_try_compat_key_read &&
@@ -3132,6 +3215,7 @@ HttpSM::tunnel_handler_post(int event, void *data)
       is_buffering_request_body = true;
       client_request_body_bytes = this->postbuf_buffer_avail();
 
+      compute_request_body_digest();
       call_transact_and_set_next_state(HttpTransact::HandleRequestBufferDone);
       break;
     }
@@ -3772,6 +3856,10 @@ HttpSM::is_bg_fill_necessary(HttpTunnelConsumer *c)
     //   fill regardless of the content length.  Since this
     //   is floating point just make sure the number is near zero
     if (t_state.txn_conf->background_fill_threshold <= 0.001) {
+      return true;
+    }
+    // A reader whose transaction overrides the threshold to zero would otherwise lose the rest of its response.
+    if (tunnel.has_cache_writer_with_readers()) {
       return true;
     }
 
@@ -5249,7 +5337,7 @@ HttpSM::parse_range_and_compare(MIMEField *field, int64_t content_length)
     ++nr;
 
     if (cache_sm.cache_read_vc && t_state.cache_info.object_read) {
-      if (!cache_sm.cache_read_vc->is_pread_capable() && cache_config_read_while_writer == 2) {
+      if (!cache_sm.cache_read_vc->is_pread_capable() && cache_sm.read_while_writer_mode() == 2) {
         // write in progress, check if request range not in cache yet
         HTTPInfo::FragOffset *frag_offset_tbl = t_state.cache_info.object_read->get_frag_table();
         int                   frag_offset_cnt = t_state.cache_info.object_read->get_frag_offset_count();
@@ -5467,18 +5555,34 @@ HttpSM::do_range_setup_if_necessary()
 //
 // hdr_info.client_request's URL always names the *current* request:
 // redirect_request() rewrites it in place, so after a redirect follow it is the
-// Location target. cache_info.lookup_url is set once, before the first lookup
-// (HttpTransact::DecideCacheLookup), and names the *original* request. Whether
-// it also moves with a redirect is an accident of how it was set: with
-// pristine_host_hdr off it aliases client_request's URL and follows it, with
-// pristine_host_hdr on it is a private copy and stays put. It is therefore not
-// a reliable way to reach the redirected URL, which is why the redirect case
-// below reads client_request instead.
+// Location target. What cache_info.lookup_url names depends on who set it:
+//  - DecideCacheLookup, before the first lookup: with pristine_host_hdr on, a private
+//    copy of the request URL that takes its host and port from the Host header; with
+//    it off, an alias of client_request's URL, which follows every redirect.
+//  - do_cache_lookup_and_read, on a lookup that has none yet (a redirect hop, or the
+//    fallback for a lookup that started without one): the same alias.
+//  - TSCacheUrlSet: a private copy, and only when no lookup_url exists yet.
+//  - TSHttpTxnCacheLookupUrlSet: a private copy when no lookup_url exists yet;
+//    otherwise it writes into whatever lookup_url points at, which can be
+//    client_request's URL.
+//  - TSHttpTxnRedoCacheLookup: it writes into whatever lookup_url points at.
+// It is therefore not a reliable way to reach the redirected URL, which is why the
+// redirect case below reads client_request instead.
+//
+// Null means no lookup key exists: no redirect is in process and nothing has set
+// lookup_url. That holds only before the first lookup, since do_cache_lookup_and_read
+// always leaves lookup_url set, and the open-read failure handler relies on it. The
+// deletes take null as nothing to delete; a lookup must not start without a key.
 URL *
 HttpSM::cache_lookup_url()
 {
-  // Follow the redirect unless configured to keep the original cache key.
-  if (t_state.redirect_info.redirect_in_process && !t_state.txn_conf->redirect_use_orig_cache_key) {
+  // Follow the redirect unless configured to keep the original cache key. Keeping
+  // it needs one to exist: a request that is not cache-lookupable (for example a
+  // POST to a dynamic-looking URL when caching of such URLs is disabled) never
+  // establishes a lookup URL, so fall back to the current request URL rather than
+  // hand callers null.
+  if (t_state.redirect_info.redirect_in_process &&
+      (!t_state.txn_conf->redirect_use_orig_cache_key || t_state.cache_info.lookup_url == nullptr)) {
     return t_state.hdr_info.client_request.url_get();
   }
   return t_state.cache_info.lookup_url;
@@ -5502,9 +5606,39 @@ HttpSM::do_cache_lookup_and_read()
     ATS_PROBE1(milestone_cache_open_read_begin, sm_id);
     milestones[TS_MILESTONE_CACHE_OPEN_READ_BEGIN] = ink_get_hrtime();
     t_state.cache_info.lookup_count++;
+    cache_lookup_alt_miss = false;
   }
   t_state.cache_lookup_result = HttpTransact::CacheLookupResult_t::NONE;
   URL *c_url                  = cache_lookup_url();
+
+  // cache_lookup_url() returns null only when lookup_url is null and no redirect is
+  // in process. No lookup should start in that state: outside a redirect the first
+  // lookup comes from DecideCacheLookup, which sets lookup_url, and a read retry or
+  // compatibility-key retry repeats a lookup that left it set. A redirect hop always
+  // gets a URL: lookup_url when redirect_use_orig_cache_key is on and one exists,
+  // otherwise the client request URL. Should a lookup start in that state anyway, use
+  // the client request URL rather than dereference null below.
+  if (c_url == nullptr) {
+    SiteThrottledWarning("[%" PRId64 "] cache lookup started without a lookup URL; using the client request URL", sm_id);
+    c_url = t_state.hdr_info.client_request.url_get();
+  }
+
+  // cache_info.lookup_url can still be null here, on a redirect hop or after the
+  // fallback above. DecideCacheLookup takes the NO_ACTION path whenever a redirect is
+  // in process, so it never establishes one on a redirect hop, and a request that was
+  // not cache-lookupable to begin with never had one.
+  // Later hops under redirect_use_orig_cache_key, and the cache deletes and cache
+  // write once a buffered request body has cleared redirect_in_process, address
+  // lookup_url, so point it at the URL this lookup used. An existing lookup_url is
+  // kept: whoever set it (DecideCacheLookup, a plugin, or an earlier hop) already chose
+  // what those later lookups, deletes and writes address.
+  if (t_state.cache_info.lookup_url == nullptr) {
+    // Alias, as DecideCacheLookup does with pristine_host_hdr off. c_url is the client
+    // request URL, which redirect_request rewrites in place, so lookup_url names the URL
+    // each later hop looks up. lookup_url_storage stays unset so that the cache lookup
+    // URL log field falls back to the request URL.
+    t_state.cache_info.lookup_url = c_url;
+  }
 
   SMDbg(dbg_ctl_http_seq, "Issuing cache lookup for URL %s", c_url->string_get(&t_state.arena));
 
@@ -5536,11 +5670,29 @@ HttpSM::do_cache_delete_all_alts()
 {
   // Do not delete a non-existent object.
   ink_assert(t_state.cache_info.object_read);
+  do_cache_remove_url();
+}
+
+// Remove every stored response for the URL that was looked up.
+void
+HttpSM::do_cache_remove_url()
+{
+  if (HttpTransact::is_query_without_cache_key(&t_state)) {
+    return;
+  }
 
   // Address the object that was looked up. A redirect follow can look up a
-  // different URL than cache_info.lookup_url, which is set once and does not
-  // track the redirect when the pristine host header is maintained.
+  // different URL than cache_info.lookup_url: a private copy, such as the one
+  // DecideCacheLookup makes when the pristine host header is kept, does not
+  // track the redirect.
   URL *url = cache_lookup_url();
+
+  // Without a lookup URL there is no key to delete. Returning is safe because nothing
+  // is pending here, unlike in do_cache_prepare_action.
+  if (url == nullptr) {
+    SMDbg(dbg_ctl_http_seq, "Skipping cache delete: no cache lookup URL was recorded");
+    return;
+  }
 
   SMDbg(dbg_ctl_http_seq, "Issuing cache delete for %s", url->string_get_ref());
 
@@ -5566,12 +5718,13 @@ HttpSM::do_cache_delete_all_alts()
 void
 HttpSM::do_cache_delete_compat_alts()
 {
-  // Same URL the lookup used; see do_cache_delete_all_alts().
+  // Same URL the lookup used; see do_cache_remove_url(), including why a
+  // missing one skips the delete.
   URL *url = cache_lookup_url();
 
   // A path that carries its own ";params" segment hashes to the same key
   // under both schemes, so the canonical delete already reached it.
-  if (!t_state.http_config_param->cache_try_compat_key_read || url->has_path_params()) {
+  if (url == nullptr || !t_state.http_config_param->cache_try_compat_key_read || url->has_path_params()) {
     return;
   }
   SMDbg(dbg_ctl_http_seq, "Issuing compatibility cache delete for %s", url->string_get_ref());
@@ -5638,6 +5791,15 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
 
   ink_assert(pending_action.empty());
 
+  // The same outcome as a failed write lock on a redirect: no cache write, and no error for the client.
+  if (HttpTransact::is_query_without_cache_key(&t_state)) {
+    SMDbg(dbg_ctl_http_cache_write, "QUERY without a cache key, no cache write");
+    t_state.cache_open_write_fail_action = static_cast<MgmtByte>(CacheOpenWriteFailAction_t::DEFAULT);
+    t_state.cache_info.write_lock_state  = HttpTransact::CacheWriteLock_t::FAIL;
+    call_transact_and_set_next_state(nullptr);
+    return;
+  }
+
   if (t_state.redirect_info.redirect_in_process) {
     o_url = &(t_state.redirect_info.original_url);
     ink_assert(o_url->valid());
@@ -5659,7 +5821,11 @@ HttpSM::do_cache_prepare_action(HttpCacheSM *c_sm, CacheHTTPInfo *object_read_in
     s_url->copy(c_url);
   }
 
-  ink_assert(s_url != nullptr && s_url->valid());
+  // An early return here would leave the state machine with nothing pending, since this
+  // function ends by setting pending_action from open_write, and risk a hung transaction.
+  // A release assert turns a null or invalid URL into a diagnosable crash in every build
+  // rather than a bad dereference below.
+  ink_release_assert(s_url != nullptr && s_url->valid());
   SMDbg(dbg_ctl_http_cache_write, "writing to cache with URL %s", s_url->string_get(&t_state.arena));
 
   HttpCacheKey key;
@@ -5831,7 +5997,7 @@ HttpSM::ip_allow_is_request_forbidden(const IpAllow::ACL &acl)
     if (acl.isDenyAll()) {
       result = true;
     } else if (!acl.isAllowAll()) {
-      if (this->get_request_method_wksidx() != -1) {
+      if (IpAllow::ACL::IsMethodIdx(this->get_request_method_wksidx())) {
         result = !acl.isMethodAllowed(this->get_request_method_wksidx());
       } else {
         auto method{t_state.hdr_info.server_request.method_get()};
@@ -6125,7 +6291,7 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
   // if we have gone above the max allowed.
   if (t_state.http_config_param->server_max_connections > 0) {
     if (Metrics::Gauge::load(http_rsb.current_server_connections) >= t_state.http_config_param->server_max_connections) {
-      httpSessionManager.purge_keepalives();
+      httpSessionManager.purge_keepalives(t_state.http_config_param->server_max_connections);
       // Eventually may want to have a queue as the origin_max_connection does to allow for a combination
       // of retries and errors.  But at this point, we are just going to allow the error case.
       if (t_state.cause_of_death_errno == -UNKNOWN_INTERNAL_ERROR) {
@@ -6276,9 +6442,8 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
     EThread *ethread = this_ethread();
     if (nullptr != ethread->connecting_pool) {
       SMDbg(dbg_ctl_http_ss, "Queue multiplexed request");
-      new_entry         = new ConnectingEntry();
-      new_entry->mutex  = this->mutex;
-      new_entry->ua_txn = _ua.get_txn();
+      new_entry        = new ConnectingEntry();
+      new_entry->mutex = this->mutex;
       SET_CONTINUATION_HANDLER(new_entry, &ConnectingEntry::state_http_server_open);
       new_entry->ipaddr.assign(&t_state.current.server->dst_addr.sa);
       new_entry->hostname            = t_state.current.server->name;
@@ -6787,9 +6952,9 @@ HttpSM::handle_server_setup_error(int event, void *data)
     t_state.set_connect_fail(EPIPE);
     break;
   case VC_EVENT_ERROR:
-    // A QUERY body may have been consumed before a TLS read error. Only an
-    // admitted not-processed retry can rearm it after the request was sent.
-    if (t_state.method == HTTP_WKSIDX_QUERY && server_request_hdr_bytes_written > 0) {
+    // The request content may have been consumed before a TLS read error. Only
+    // an admitted not-processed retry can rearm it after the request was sent.
+    if (server_request_hdr_bytes_written > 0 && (t_state.method == HTTP_WKSIDX_QUERY || sent_content_is_consumed())) {
       t_state.current.state = this->prepare_for_origin_retry() ? HttpTransact::CONNECTION_ERROR : HttpTransact::CONNECTION_CLOSED;
     } else {
       t_state.current.state = HttpTransact::CONNECTION_ERROR;
@@ -7118,6 +7283,16 @@ HttpSM::perform_transform_cache_write_action()
   }
 }
 
+// RFC 9111 Section 4.4: a non-error response to an unsafe request invalidates
+// the target URI, and with it each stored response for that URI.
+bool
+HttpSM::does_response_invalidate_url()
+{
+  HTTPHdr *response = &t_state.hdr_info.server_response;
+  return !HttpTransactHeaders::is_method_safe(&t_state.hdr_info.client_request) && response->valid() &&
+         !HttpTransactHeaders::is_status_an_error_response(response->status_get());
+}
+
 // void HttpSM::perform_cache_write_action()
 //
 //   Called to do cache write, delete and updates based
@@ -7133,8 +7308,12 @@ HttpSM::perform_cache_write_action()
   case HttpTransact::CacheAction_t::NO_ACTION:
 
   {
-    // Nothing to do
     cache_sm.end_both();
+    // No stored response matched the request, but the cache has other
+    // responses for the URL. An unsafe request invalidates them too.
+    if (cache_lookup_alt_miss && does_response_invalidate_url()) {
+      do_cache_remove_url();
+    }
     break;
   }
 
@@ -7144,6 +7323,14 @@ HttpSM::perform_cache_write_action()
   }
 
   case HttpTransact::CacheAction_t::DELETE: {
+    if (does_response_invalidate_url()) {
+      // Remove all the stored responses, not only the one that matched.
+      cache_sm.abort_write();
+      cache_sm.close_read();
+      do_cache_delete_all_alts();
+      t_state.cache_info.write_lock_state = HttpTransact::CacheWriteLock_t::INIT;
+      break;
+    }
     // Write close deletes the old alternate
     cache_sm.close_write();
     // That reached only one of the two keys the object can live under while
@@ -8654,6 +8841,11 @@ HttpSM::set_next_state()
   }
 
   case HttpTransact::StateMachineAction_t::CACHE_LOOKUP: {
+    if (HttpTransact::is_query_without_cache_key(&t_state)) {
+      SMDbg(dbg_ctl_http_seq, "QUERY without a cache key, skipping the cache lookup");
+      call_transact_and_set_next_state(HttpTransact::SkipCacheLookup);
+      break;
+    }
     HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::state_cache_open_read);
     // Every lookup starts from the canonical key. A redirect follow or a read
     // retry looks up a different object than the one a previous compatibility

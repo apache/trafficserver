@@ -2287,8 +2287,13 @@ main(int /* argc ATS_UNUSED */, const char **argv)
   SET_INTERVAL(RecProcess, "proxy.config.raw_stat_sync_interval_ms", raw_stat_sync_interval_ms);
   SET_INTERVAL(RecProcess, "proxy.config.remote_sync_interval_ms", remote_sync_interval_ms);
 
-  num_of_net_threads = ink_number_of_processors();
-  Dbg(dbg_ctl_threads, "number of processors: %d", num_of_net_threads);
+  // -n / --net_threads / PROXY_NET_THREADS gives the initial count; without it, it is the number of processors.
+  if (num_of_net_threads <= 0) {
+    num_of_net_threads = ink_number_of_processors();
+    Dbg(dbg_ctl_threads, "number of processors: %d", num_of_net_threads);
+  } else {
+    Dbg(dbg_ctl_threads, "number of net threads from the command line: %d", num_of_net_threads);
+  }
   num_of_net_threads = adjust_num_of_net_threads(num_of_net_threads);
 
   size_t stacksize;
@@ -2360,13 +2365,15 @@ main(int /* argc ATS_UNUSED */, const char **argv)
   eventProcessor.start(num_of_net_threads, stacksize);
 
   eventProcessor.schedule_every(new SignalContinuation, HRTIME_MSECOND * 500, ET_CALL);
-  eventProcessor.schedule_every(new DiagsLogContinuation, HRTIME_SECOND, ET_TASK);
-  // Only monitor RSS and enforce the memory limit when the feature is enabled.
-  // proxy.config.memory.max_usage requires a restart to change, so this gate is
-  // stable for the life of the process. This also avoids reading RSS and
-  // publishing the memory.rss gauge when the feature is off.
-  if (RecGetRecordInt("proxy.config.memory.max_usage").value_or(0) > 0) {
-    eventProcessor.schedule_every(new MemoryLimit, HRTIME_SECOND * 10, ET_TASK);
+  auto schedule_maintenance = []() {
+    eventProcessor.schedule_every(new DiagsLogContinuation, HRTIME_SECOND, ET_TASK);
+    // proxy.config.memory.max_usage requires a restart, so this gate is stable.
+    if (RecGetRecordInt("proxy.config.memory.max_usage").value_or(0) > 0) {
+      eventProcessor.schedule_every(new MemoryLimit, HRTIME_SECOND * 10, ET_TASK);
+    }
+  };
+  if (command_flag) {
+    schedule_maintenance();
   }
   RecRegisterConfigUpdateCb("proxy.config.dump_mem_info_frequency", init_memory_tracker, nullptr);
   init_memory_tracker(nullptr, RECD_NULL, RecData(), nullptr);
@@ -2432,6 +2439,7 @@ main(int /* argc ATS_UNUSED */, const char **argv)
     tasksProcessor.register_event_type();
     eventProcessor.thread_group[ET_TASK]._afterStartCallback = task_threads_started_callback;
     tasksProcessor.start(num_task_threads, stacksize);
+    schedule_maintenance();
 
     RecProcessStart();
     initCacheControl();

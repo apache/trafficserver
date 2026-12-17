@@ -357,7 +357,7 @@ protected:
 
   bool           _isTryingRenegotiation() const override;
   shared_SSL_CTX _lookupContextByName(const std::string &servername, SSLCertContextType ctxType) override;
-  shared_SSL_CTX _lookupContextByIP() override;
+  shared_SSL_CTX _lookupContextByIP(SSLCertContextType ctxType) override;
 
   /// @return The PROXY protocol destination address, or null if the connection did not carry one.
   IpEndpoint const *_proxy_protocol_dst_endpoint() const;
@@ -408,6 +408,7 @@ private:
   enum SSLHandshakeStatus sslHandshakeStatus          = SSLHandshakeStatus::SSL_HANDSHAKE_ONGOING;
   bool                    sslClientRenegotiationAbort = false;
   bool                    first_ssl_connect           = true;
+  bool                    _cert_selection_paused      = false;
 
   /** The buffer storing the initial CLIENT_HELLO bytes. */
   MIOBuffer *handShakeBuffer = nullptr;

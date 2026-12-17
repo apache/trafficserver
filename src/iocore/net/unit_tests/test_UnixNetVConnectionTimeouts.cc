@@ -80,9 +80,7 @@ thread_net_handler()
     }
     ink_release_assert(unix_netProcessor.netHandler_offset > 0);
 
-    auto *h                          = new (get_NetHandler(this_ethread())) NetHandler();
-    h->mutex                         = new_ProxyMutex();
-    h->thread                        = this_ethread();
+    auto *h                          = new (get_NetHandler(this_ethread())) NetHandler(this_ethread());
     h->max_connections_per_thread_in = 0;
     h->max_requests_per_thread_in    = 0;
     return h;

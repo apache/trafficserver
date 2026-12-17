@@ -45,6 +45,12 @@ public:
     operator integer(); // This should not be explicit, nor const
     self_type &operator=(int status);
 
+    void
+    _reset()
+    {
+      _status = TS_HTTP_STATUS_NONE;
+    }
+
   private:
     Header      *_owner  = nullptr;
     TSHttpStatus _status = TS_HTTP_STATUS_NONE;
@@ -94,6 +100,12 @@ public:
     Method(Header *owner) : _owner(owner) {}
 
     cripts::string_view GetSV();
+
+    void
+    _reset()
+    {
+      _method.clear();
+    }
 
     operator cripts::string_view() { return GetSV(); }
 
@@ -148,6 +160,17 @@ public:
     using self_type  = String;
 
   public:
+    String() = default;
+
+    // Each String releases its field handle, so a copy would release it twice. Header::operator[] returns by moving.
+    String(const self_type &) = delete;
+
+    String(self_type &&other) noexcept
+      : super_type(other.GetSV()), _owner(other._owner), _field_loc(other._field_loc), _name(other._name)
+    {
+      other._field_loc = nullptr;
+    }
+
     ~String()
     {
       if (_field_loc) {
@@ -172,6 +195,13 @@ public:
     //}
 
     self_type &operator=(std::nullptr_t) = delete;
+
+    // The implicit copy-assign would alias the other field's TSMLoc, which both destructors then release.
+    self_type &
+    operator=(const self_type &other)
+    {
+      return operator=(other.GetSV());
+    }
 
     self_type &
     operator=(char const *str)
@@ -306,6 +336,7 @@ public:
       _hdr_loc = nullptr;
       _bufp    = nullptr;
     }
+    status._reset();
     _initialized = false;
   }
 
@@ -386,6 +417,13 @@ class RequestHeader : public Header
 
 public:
   RequestHeader() : method(this) {} // Special case since only this header has a method
+
+  void
+  Reset()
+  {
+    super_type::Reset();
+    method._reset();
+  }
 
   Method method;
 }; // End class RequestHeader
