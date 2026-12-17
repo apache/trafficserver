@@ -138,7 +138,7 @@ def test_body_factory_yaml_diagnostics_and_invalid_sets(ats_factory: ATSFactory,
     diags = wait_for_file_lines(ats.diags_log, r"Not loading body_factory templates", 2)
     assert re.search(r"WARNING:.*content_langauge.*de/body_factory\.yaml", diags), diags
     assert re.search(r"WARNING:.*bad/body_factory\.yaml", diags), diags
-    assert re.search(r"WARNING:.*Invalid body_factory\.yaml in .*bad.*Not loading body_factory templates", diags), diags
+    assert re.search(r"WARNING:.*Unable to load body_factory\.yaml in .*bad.*Not loading body_factory templates", diags), diags
     assert re.search(r"WARNING:.*ymldir/body_factory\.yaml", diags), diags
 
 

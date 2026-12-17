@@ -997,7 +997,7 @@ HttpBodySet::init(char *set, char *dir)
     Warning("%.*s", static_cast<int>(note.text().size()), note.text().data());
   }
   if (has_error) {
-    Warning("Invalid %s in %s.  Not loading body_factory templates", ts::filename::BODY_FACTORY, dir);
+    Warning("Unable to load %s in %s.  Not loading body_factory templates", ts::filename::BODY_FACTORY, dir);
     return -1;
   }
   if (result.value.content_language.has_value()) {

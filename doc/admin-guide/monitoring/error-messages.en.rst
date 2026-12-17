@@ -159,7 +159,7 @@ is treated as unset. Unknown keys log a warning and their values are ignored, wh
 horizontal tabs are allowed in field values. The template set is skipped with a warning if the file
 is unreadable or unparseable, contains multiple YAML documents, is a bare ``---`` or explicit
 ``null`` root document, lacks a ``body_factory`` mapping, has duplicate recognized keys, uses a
-non-scalar field value, or has a field value containing other control characters or leading/trailing
+non-scalar key or field value, or has a field value containing other control characters or leading/trailing
 whitespace.
 
 Legacy ``.body_factory_info`` files are no longer supported in |TS| 11: if a template set
