@@ -114,6 +114,68 @@ sessions:
               # Verify this is the new response from the server
               - [Content-Length, { value: 5, as: equal }]
 
+      # Populate the cache with a response that carries a validator, so ATS
+      # can revalidate it rather than replace it.
+      - client-request:
+          method: "GET"
+          version: "1.1"
+          url: /cc/request-no-cache-revalidate
+          headers:
+            fields:
+              - [uuid, request-cc-no-cache-revalidate]
+              - [Host, example.com]
+
+        server-response:
+          status: 200
+          reason: OK
+          headers:
+            fields:
+              - [Content-Length, 4]
+              - [Cache-Control, "max-age=300"]
+              - [ETag, '"no-cache-revalidate"']
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              - [Content-Length, { value: 4, as: equal }]
+
+      # A client no-cache requires validation on the origin, not a fresh
+      # download: ATS sends a conditional request even though its copy is
+      # fresh, and on a 304 it serves the stored response.
+      - client-request:
+          # Add a delay so ATS has time to finish any caching IO for the
+          # previous transaction.
+          delay: 100ms
+          method: "GET"
+          version: "1.1"
+          url: /cc/request-no-cache-revalidate
+          headers:
+            fields:
+              - [uuid, request-cc-no-cache-revalidate-verify]
+              - [Host, example.com]
+              - [Cache-Control, "no-cache"]
+
+        proxy-request:
+          headers:
+            fields:
+              - [If-None-Match, { value: '"no-cache-revalidate"', as: equal }]
+
+        server-response:
+          status: 304
+          reason: Not Modified
+          headers:
+            fields:
+              - [ETag, '"no-cache-revalidate"']
+
+        proxy-response:
+          status: 200
+          headers:
+            fields:
+              # The stored body, since the origin sent none with its 304.
+              - [Content-Length, { value: 4, as: equal }]
+              - [ETag, { value: '"no-cache-revalidate"', as: equal }]
+
       # Verify that Cache-Control: no-store in the request is honored
       - client-request:
           method: "GET"
@@ -161,7 +223,7 @@ sessions:
               # response to verify it was not cached.
               - [Content-Length, 5]
 
-        eroxy-response:
+        proxy-response:
           status: 200
           headers:
             fields:
