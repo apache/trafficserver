@@ -61,17 +61,18 @@ def configure_server(name: str, status: int, services: ServiceFactory) -> tuple[
     return server, port
 
 
-def configure_ats(name: str, scheme: str, server_port: int, ats_factory: ATSFactory, dns: DNSServer) -> ATS:
+def configure_ats(name: str, scheme: str, enable_quic: bool, server_port: int, ats_factory: ATSFactory, dns: DNSServer) -> ATS:
     """Create one ATS instance that maps each request to the origin.
 
     :param name: Name of the ATS instance.
     :param scheme: URL scheme that the client uses.
+    :param enable_quic: Open the UDP listener for HTTP/3.
     :param server_port: Allocated server listener port number.
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param dns: The DNS server that resolves the origin name.
     """
 
-    ats = ats_factory.create(name, enable_tls=scheme == "https")
+    ats = ats_factory.create(name, enable_tls=scheme == "https", enable_quic=enable_quic)
     if scheme == "https":
         ats.add_default_ssl_files()
     ats.remap_config.add_line(f"map / http://backend.server.com:{server_port}")
@@ -99,13 +100,16 @@ def test_interim_response(status: int, ats_factory: ATSFactory, services: Servic
     dns.start()
 
     cases = PROTOCOL_CASES
+    if ats_factory.has_feature("TS_USE_QUIC") and curl.supports("http3"):
+        # Without --http3-only, curl can use HTTP/2 when the QUIC connection fails.
+        cases += (("HTTP3", ("--insecure", "--http3-only"), "https"),)
     if curl.uses_uds:
-        # The Unix socket listener is a clear-text stream socket, so it cannot carry the TLS cases.
+        # The Unix socket listener is a clear-text stream socket, so it cannot carry the TLS or QUIC cases.
         cases = tuple(case for case in cases if case[2] == "http")
 
     for name, curl_arguments, scheme in cases:
         server, server_port = configure_server(f"server_{name}", status, services)
-        ats = configure_ats(f"ts_{name}", scheme, server_port, ats_factory, dns)
+        ats = configure_ats(f"ts_{name}", scheme, name == "HTTP3", server_port, ats_factory, dns)
         server.start()
         ats.start()
         port = ats.https_port if scheme == "https" else ats.http_port
