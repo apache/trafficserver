@@ -144,14 +144,14 @@ OpenDir::open_read(const CryptoHash *key) const
 // return value 1 means no loop
 // zero indicates loop
 int
-dir_bucket_loop_check(Dir *start_dir, Dir *seg)
+dir_bucket_loop_check(const Dir *start_dir, const Dir *seg)
 {
   if (start_dir == nullptr) {
     return 1;
   }
 
-  Dir *p1 = start_dir;
-  Dir *p2 = start_dir;
+  const Dir *p1 = start_dir;
+  const Dir *p2 = start_dir;
 
   while (p2) {
     // p1 moves by one entry per iteration
@@ -175,10 +175,10 @@ dir_bucket_loop_check(Dir *start_dir, Dir *seg)
 int
 Directory::segment_entries_used(int s) const
 {
-  Dir *seg  = this->get_segment(s);
-  int  used = 0;
+  const Dir *seg  = this->get_segment(s);
+  int        used = 0;
   for (int b = 0; b < this->buckets; b++) {
-    Dir *bucket = dir_bucket(b, seg);
+    const Dir *bucket = dir_bucket(b, seg);
     for (int l = 0; l < DIR_DEPTH; l++) {
       if (dir_offset(dir_bucket_row(bucket, l))) {
         used++;
@@ -218,7 +218,7 @@ Directory::init_segment(int s, Stripe *stripe)
 // break the infinite loop in directory entries
 // Note : abuse of the token bit in dir entries
 int
-Directory::bucket_loop_fix(Dir *start_dir, int s, Stripe *stripe)
+Directory::bucket_loop_fix(const Dir *start_dir, int s, Stripe *stripe)
 {
   if (!dir_bucket_loop_check(start_dir, this->get_segment(s))) {
     Warning("Dir loop exists, clearing segment %d", s);
@@ -231,9 +231,9 @@ Directory::bucket_loop_fix(Dir *start_dir, int s, Stripe *stripe)
 int
 Directory::freelist_length(int s)
 {
-  int  free = 0;
-  Dir *seg  = this->get_segment(s);
-  Dir *e    = dir_from_offset(this->header->freelist[s], seg);
+  int        free = 0;
+  const Dir *seg  = this->get_segment(s);
+  const Dir *e    = dir_from_offset(this->header->freelist[s], seg);
   // The caller owns the gauges for the count this returns.
   if (this->bucket_loop_fix(e, s, nullptr)) {
     return (DIR_DEPTH - 1) * this->buckets;
@@ -246,11 +246,11 @@ Directory::freelist_length(int s)
 }
 
 int
-Directory::bucket_length(Dir *b, int s) const
+Directory::bucket_length(const Dir *b, int s) const
 {
-  Dir *e   = b;
-  int  i   = 0;
-  Dir *seg = this->get_segment(s);
+  const Dir *e   = b;
+  int        i   = 0;
+  const Dir *seg = this->get_segment(s);
   while (e) {
     i++;
     if (i > this->max_bucket_depth()) {
@@ -264,10 +264,10 @@ Directory::bucket_length(Dir *b, int s) const
 int
 Directory::check_segment(int s) const
 {
-  Dir *seg = this->get_segment(s);
+  const Dir *seg = this->get_segment(s);
 
   for (int i = 0; i < this->buckets; i++) {
-    Dir *b = dir_bucket(i, seg);
+    const Dir *b = dir_bucket(i, seg);
     if (!(this->bucket_length(b, s) >= 0)) {
       return 0;
     }
@@ -296,14 +296,14 @@ Directory::check() const
 bool
 Directory::segment_links_valid(int s) const
 {
-  Dir              *seg     = this->get_segment(s);
+  const Dir        *seg     = this->get_segment(s);
   int64_t           entries = this->buckets * DIR_DEPTH;
   std::vector<bool> seen(entries);
 
   auto walk = [&](int64_t next) {
     while (next != 0) {
-      Dir    *e     = dir_from_offset(next, seg);
-      int64_t index = e - seg;
+      const Dir *e     = dir_from_offset(next, seg);
+      int64_t    index = e - seg;
       if (index >= entries || index % DIR_DEPTH == 0 || seen[index]) {
         return false;
       }
@@ -324,8 +324,8 @@ Directory::segment_links_valid(int s) const
 bool
 Directory::segment_offsets_valid(int s, off_t max_offset) const
 {
-  Dir    *seg     = this->get_segment(s);
-  int64_t entries = this->buckets * DIR_DEPTH;
+  const Dir *seg     = this->get_segment(s);
+  int64_t    entries = this->buckets * DIR_DEPTH;
 
   for (int64_t i = 0; i < entries; i++) {
     if (dir_offset(dir_in_seg(seg, i)) > max_offset) {
@@ -409,7 +409,7 @@ void
 Directory::clear_range(off_t start, off_t end, StripeSM *stripe)
 {
   for (off_t i = 0; i < this->entries(); i++) {
-    Dir *e = dir_index(stripe, i);
+    Dir *e = this->get_entry(i);
     if (dir_offset(e) >= static_cast<int64_t>(start) && dir_offset(e) < static_cast<int64_t>(end)) {
       dir_set_offset(e, 0);
     }
@@ -477,14 +477,14 @@ Directory::free_entry(Dir *e, int s)
 }
 
 int
-Directory::probe(const CacheKey *key, StripeSM *stripe, Dir *result, Dir **last_collision) const
+Directory::probe(const CacheKey *key, const StripeSM *stripe, Dir *result, const Dir **last_collision) const
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
-  int  s         = key->slice32(0) % this->segments;
-  int  b         = key->slice32(1) % this->buckets;
-  Dir *seg       = this->get_segment(s);
-  Dir *e         = nullptr;
-  Dir *collision = *last_collision;
+  int        s         = key->slice32(0) % this->segments;
+  int        b         = key->slice32(1) % this->buckets;
+  const Dir *seg       = this->get_segment(s);
+  const Dir *e         = nullptr;
+  const Dir *collision = *last_collision;
   CHECK_DIR(d);
 Lagain:
   e = dir_bucket(b, seg);
@@ -546,7 +546,7 @@ Lagain:
 }
 
 int
-Directory::insert(const CacheKey *key, StripeSM *stripe, Dir *to_part)
+Directory::insert(const CacheKey *key, StripeSM *stripe, const Dir *to_part)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
   int s  = key->slice32(0) % this->segments, l;
@@ -624,7 +624,7 @@ Lfill:
 }
 
 int
-Directory::overwrite(const CacheKey *key, StripeSM *stripe, Dir *dir, Dir *overwrite, bool must_overwrite)
+Directory::overwrite(const CacheKey *key, StripeSM *stripe, const Dir *dir, const Dir *overwrite, bool must_overwrite)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
   int          s   = key->slice32(0) % this->segments, l;
@@ -710,7 +710,7 @@ Lfill:
 }
 
 int
-Directory::remove(const CacheKey *key, StripeSM *stripe, Dir *del)
+Directory::remove(const CacheKey *key, StripeSM *stripe, const Dir *del)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
   int  s   = key->slice32(0) % this->segments;
@@ -773,9 +773,9 @@ dir_lookaside_probe(const CacheKey *key, StripeSM *stripe, Dir *result, Evacuati
 }
 
 int
-dir_lookaside_insert(EvacuationBlock *eblock, StripeSM *stripe, Dir *to)
+dir_lookaside_insert(const EvacuationBlock *eblock, StripeSM *stripe, const Dir *to)
 {
-  CacheKey *key = &eblock->evac_frags.earliest_key;
+  const CacheKey *key = &eblock->evac_frags.earliest_key;
   DDbg(dbg_ctl_dir_lookaside, "insert %X %X, offset %" PRId64 " phase %d", key->slice32(0), key->slice32(1), dir_offset(to),
        dir_phase(to));
   ink_assert(stripe->mutex->thread_holding == this_ethread());
@@ -927,10 +927,10 @@ Directory::entries_used()
   uint64_t full  = 0;
   uint64_t sfull = 0;
   for (int s = 0; s < this->segments; full += sfull, s++) {
-    Dir *seg = this->get_segment(s);
-    sfull    = 0;
+    const Dir *seg = this->get_segment(s);
+    sfull          = 0;
     for (int b = 0; b < this->buckets; b++) {
-      Dir *e = dir_bucket(b, seg);
+      const Dir *e = dir_bucket(b, seg);
       // The caller owns the gauges for the count this returns.
       if (this->bucket_loop_fix(e, s, nullptr)) {
         sfull = 0;

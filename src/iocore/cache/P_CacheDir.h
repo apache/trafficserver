@@ -34,6 +34,7 @@
 
 #include <cstdint>
 #include <ctime>
+#include <utility>
 
 class Stripe;
 class StripeSM;
@@ -79,7 +80,6 @@ class CacheEvacuateDocVC;
 #define CHECK_DIR(_d) ((void)0)
 #endif
 
-#define dir_index(_e, _i) ((Dir *)((char *)(_e)->directory.dir + (SIZEOF_DIR * (_i))))
 #define dir_assign(_e, _x)   \
   do {                       \
     (_e)->w[0] = (_x)->w[0]; \
@@ -299,7 +299,13 @@ public:
 
   /* Returns the first dir in segment @a s.
    */
-  Dir *get_segment(int s) const;
+  const Dir *get_segment(int s) const;
+  Dir       *get_segment(int s);
+
+  /* Returns entry @a i, counting across all segments.
+   */
+  const Dir *get_entry(int64_t i) const;
+  Dir       *get_entry(int64_t i);
 
   /* Longest chain a bucket can legitimately hold.
    *
@@ -309,10 +315,10 @@ public:
    */
   int max_bucket_depth() const;
 
-  int  probe(const CacheKey *, StripeSM *, Dir *, Dir **) const;
-  int  insert(const CacheKey *key, StripeSM *stripe, Dir *to_part);
-  int  overwrite(const CacheKey *key, StripeSM *stripe, Dir *to_part, Dir *overwrite, bool must_overwrite = true);
-  int  remove(const CacheKey *key, StripeSM *stripe, Dir *del);
+  int  probe(const CacheKey *, const StripeSM *, Dir *, const Dir **) const;
+  int  insert(const CacheKey *key, StripeSM *stripe, const Dir *to_part);
+  int  overwrite(const CacheKey *key, StripeSM *stripe, const Dir *to_part, const Dir *overwrite, bool must_overwrite = true);
+  int  remove(const CacheKey *key, StripeSM *stripe, const Dir *del);
   void free_entry(Dir *e, int s);
   int  check() const;
   /// check() for one segment, so a caller already walking segments need not stream the whole directory a second time.
@@ -320,12 +326,12 @@ public:
   void     cleanup(StripeSM *stripe);
   void     clear_range(off_t start, off_t end, StripeSM *stripe);
   uint64_t entries_used();
-  int      bucket_length(Dir *b, int s) const;
+  int      bucket_length(const Dir *b, int s) const;
   int      freelist_length(int s);
   void     clean_segment(int s, StripeSM *stripe);
   /// @a stripe owns the used-entry gauges to debit; null when the caller is itself counting for them.
   void init_segment(int s, Stripe *stripe);
-  int  bucket_loop_fix(Dir *start_dir, int s, Stripe *stripe);
+  int  bucket_loop_fix(const Dir *start_dir, int s, Stripe *stripe);
   Dir *delete_entry(Dir *e, Dir *p, int s);
 
   /* Whether every non-head row of segment @a s is on at most one list, a bucket chain or the free list, with no list
@@ -349,7 +355,7 @@ private:
 // Global Functions
 
 int  dir_lookaside_probe(const CacheKey *key, StripeSM *stripe, Dir *result, EvacuationBlock **eblock);
-int  dir_lookaside_insert(EvacuationBlock *b, StripeSM *stripe, Dir *to);
+int  dir_lookaside_insert(const EvacuationBlock *b, StripeSM *stripe, const Dir *to);
 int  dir_lookaside_fixup(const CacheKey *key, StripeSM *stripe);
 void dir_lookaside_cleanup(StripeSM *stripe);
 void dir_lookaside_remove(const CacheKey *key, StripeSM *stripe);
@@ -358,7 +364,21 @@ void sync_cache_dir_on_shutdown();
 
 // Inline Functions
 
-#define dir_in_seg(_s, _i) ((Dir *)(((char *)(_s)) + (SIZEOF_DIR * (_i))))
+// Each of the segment-walking helpers below comes as a const/non-const pair so that a reader holding a const Dir *
+// cannot silently launder it into a writable one. The non-const overload delegates and casts back, which is safe
+// because its argument was writable to begin with.
+
+inline const Dir *
+dir_in_seg(const Dir *s, int64_t i)
+{
+  return reinterpret_cast<const Dir *>(reinterpret_cast<const char *>(s) + (SIZEOF_DIR * i));
+}
+
+inline Dir *
+dir_in_seg(Dir *s, int64_t i)
+{
+  return const_cast<Dir *>(dir_in_seg(static_cast<const Dir *>(s), i));
+}
 
 inline bool
 dir_compare_tag(const Dir *e, const CacheKey *key)
@@ -366,8 +386,8 @@ dir_compare_tag(const Dir *e, const CacheKey *key)
   return (dir_tag(e) == DIR_MASK_TAG(key->slice32(2)));
 }
 
-inline Dir *
-dir_from_offset(int64_t i, Dir *seg)
+inline const Dir *
+dir_from_offset(int64_t i, const Dir *seg)
 {
 #if DIR_DEPTH < 5
   if (!i) {
@@ -381,10 +401,22 @@ dir_from_offset(int64_t i, Dir *seg)
 }
 
 inline Dir *
-next_dir(Dir *d, Dir *seg)
+dir_from_offset(int64_t i, Dir *seg)
+{
+  return const_cast<Dir *>(dir_from_offset(i, static_cast<const Dir *>(seg)));
+}
+
+inline const Dir *
+next_dir(const Dir *d, const Dir *seg)
 {
   int i = dir_next(d);
   return dir_from_offset(i, seg);
+}
+
+inline Dir *
+next_dir(Dir *d, Dir *seg)
+{
+  return const_cast<Dir *>(next_dir(static_cast<const Dir *>(d), static_cast<const Dir *>(seg)));
 }
 
 inline int64_t
@@ -399,16 +431,28 @@ dir_to_offset(const Dir *d, const Dir *seg)
 #endif
 }
 
-inline Dir *
-dir_bucket(int64_t b, Dir *seg)
+inline const Dir *
+dir_bucket(int64_t b, const Dir *seg)
 {
   return dir_in_seg(seg, b * DIR_DEPTH);
 }
 
 inline Dir *
-dir_bucket_row(Dir *b, int64_t i)
+dir_bucket(int64_t b, Dir *seg)
+{
+  return const_cast<Dir *>(dir_bucket(b, static_cast<const Dir *>(seg)));
+}
+
+inline const Dir *
+dir_bucket_row(const Dir *b, int64_t i)
 {
   return dir_in_seg(b, i);
+}
+
+inline Dir *
+dir_bucket_row(Dir *b, int64_t i)
+{
+  return const_cast<Dir *>(dir_bucket_row(static_cast<const Dir *>(b), i));
 }
 
 inline int
@@ -417,10 +461,28 @@ Directory::entries() const
   return this->buckets * DIR_DEPTH * this->segments;
 }
 
-inline Dir *
+inline const Dir *
 Directory::get_segment(int s) const
 {
-  return reinterpret_cast<Dir *>((reinterpret_cast<char *>(this->dir)) + (s * this->buckets) * DIR_DEPTH * SIZEOF_DIR);
+  return reinterpret_cast<const Dir *>((reinterpret_cast<const char *>(this->dir)) + (s * this->buckets) * DIR_DEPTH * SIZEOF_DIR);
+}
+
+inline Dir *
+Directory::get_segment(int s)
+{
+  return const_cast<Dir *>(std::as_const(*this).get_segment(s));
+}
+
+inline const Dir *
+Directory::get_entry(int64_t i) const
+{
+  return dir_in_seg(static_cast<const Dir *>(this->dir), i);
+}
+
+inline Dir *
+Directory::get_entry(int64_t i)
+{
+  return const_cast<Dir *>(std::as_const(*this).get_entry(i));
 }
 
 inline int

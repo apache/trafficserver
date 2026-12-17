@@ -266,7 +266,7 @@ struct CacheVC : public CacheVConnection {
   uint32_t                  agg_len        = 0; // for communicating with aggWrite
   uint32_t                  write_serial   = 0; // serial of the final write for SYNC
   StripeSM                 *stripe         = nullptr;
-  Dir                      *last_collision = nullptr;
+  const Dir                *last_collision = nullptr;
   Event                    *trigger        = nullptr;
   CacheKey                 *read_key       = nullptr;
   ContinuationHandler       save_handler;
