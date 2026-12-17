@@ -2047,7 +2047,13 @@ int TSHttpSsnDebugGet(TSHttpSsn ssnp, int *on);
     TSHttpTxnIntercept() primary use is allow plugins to serve data
     about their functioning directly.
 
-    TSHttpTxnIntercept() must only be called once per transaction.
+    Only one intercept takes effect on a transaction. If a plugin
+    calls TSHttpTxnIntercept() or TSHttpTxnServerIntercept() again on
+    the same transaction, the last call takes effect. If the earlier
+    call used a different continuation, that continuation gets a
+    TS_EVENT_NET_ACCEPT_FAILED event after the last call returns. Do
+    not use a replaced continuation in a later intercept call on the
+    same transaction.
 
     @param contp continuation called to handle the interception.
     @param txnp transaction to be intercepted.
@@ -2079,8 +2085,9 @@ void TSHttpTxnIntercept(TSCont contp, TSHttpTxn txnp);
     the next hop to the server. TSHttpTxnInterceptServer() overrides
     parent cache configuration.
 
-    TSHttpTxnInterceptServer() must only be called once per
-    transaction.
+    Only one intercept takes effect on a transaction. A later call
+    of this function or of TSHttpTxnIntercept() replaces an earlier
+    one, as the description of TSHttpTxnIntercept() says.
 
     @param contp continuation called to handle the interception
     @param txnp transaction to be intercepted.
