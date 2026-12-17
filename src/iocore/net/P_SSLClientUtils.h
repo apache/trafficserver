@@ -46,6 +46,10 @@ SSL_CTX *SSLCreateClientContext(const struct SSLConfigParams *params, const char
 int  verify_callback(int preverify_ok, X509_STORE_CTX *ctx);
 bool validate_server_certificate_hostname(NetVConnection *netvc, std::string_view hostname);
 
+// Matches addr against an IP SAN or, for compatibility, addr_text, the text form of addr, against a DNS SAN or the
+// common name.
+bool is_cert_for_ip(X509 *cert, sockaddr const *addr, std::string_view addr_text, char **matched_name);
+
 /** @return the key that selects an outbound connection's sni.yaml next-hop properties.
 
     That is the name the connection was given as its SNI, or the text of @a remote_addr when it has
