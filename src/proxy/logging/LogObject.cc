@@ -1186,14 +1186,19 @@ LogObjectManager::preproc_buffers(int idx)
   return buffers_preproced;
 }
 
-bool
+LogObjectManager::UnmanageResult
 LogObjectManager::unmanage_api_object(LogObject *logObject)
 {
   if (!logObject) {
-    return false;
+    return UnmanageResult::NOT_MANAGED;
   }
 
   ACQUIRE_API_MUTEX("A LogObjectManager::unmanage_api_object");
+
+  if (_retired) {
+    RELEASE_API_MUTEX("R LogObjectManager::unmanage_api_object");
+    return UnmanageResult::RETIRED;
+  }
 
   auto index = std::find(this->_APIobjects.begin(), this->_APIobjects.end(), logObject);
 
@@ -1205,11 +1210,11 @@ LogObjectManager::unmanage_api_object(LogObject *logObject)
     new_Derefer(logObject, HRTIME_SECONDS(60));
 
     RELEASE_API_MUTEX("R LogObjectManager::unmanage_api_object");
-    return true;
+    return UnmanageResult::RELEASED;
   }
 
   RELEASE_API_MUTEX("R LogObjectManager::unmanage_api_object");
-  return false;
+  return UnmanageResult::NOT_MANAGED;
 }
 
 void
