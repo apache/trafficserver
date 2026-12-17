@@ -141,6 +141,12 @@ size_t getSignature(const char *awsSecret, size_t awsSecretLen, const char *awsR
                     size_t stringToSignLen, char *base16Signature, size_t base16SignatureLen);
 size_t getIso8601Time(time_t *now, char *dateTime, size_t dateTimeLen);
 
+bool   deriveSigV4APrivateKeyBytes(const char *awsAccessKeyId, size_t awsAccessKeyIdLen, const char *awsSecretAccessKey,
+                                   size_t awsSecretAccessKeyLen, uint8_t outPrivateKey[32]);
+String getStringToSignV4A(const char *dateTime, size_t dateTimeLen, const char *service, size_t serviceLen,
+                          const char *canonicalRequestSha256Hash, size_t canonicalRequestSha256HashLen);
+String signSigV4A(EVP_PKEY *signingKey, const char *stringToSign, size_t stringToSignLen);
+
 extern const StringMap defaultDefaultRegionMap;
 extern const StringSet defaultExcludeHeaders;
 extern const StringSet defaultIncludeHeaders;
