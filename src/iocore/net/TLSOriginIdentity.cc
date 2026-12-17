@@ -97,7 +97,8 @@ tls_origin_may_carry(NetVConnection *vc, TLSOriginIdentity const &identity)
 
   auto const policy = vc->options.verifyServerPolicy;
 
-  if (policy == YamlSNIConfig::Policy::DISABLED) {
+  if (policy == YamlSNIConfig::Policy::DISABLED ||
+      !has_property(vc->options.verifyServerProperties, YamlSNIConfig::Property::NAME_MASK)) {
     return true;
   }
 

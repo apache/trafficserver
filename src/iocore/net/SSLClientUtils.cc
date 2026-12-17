@@ -187,8 +187,7 @@ verify_callback(int signature_ok, X509_STORE_CTX *ctx)
   err   = X509_STORE_CTX_get_error(ctx);
 
   bool enforce_mode = (netvc->options.verifyServerPolicy == YamlSNIConfig::Policy::ENFORCED);
-  bool check_sig =
-    static_cast<uint8_t>(netvc->options.verifyServerProperties) & static_cast<uint8_t>(YamlSNIConfig::Property::SIGNATURE_MASK);
+  bool check_sig    = has_property(netvc->options.verifyServerProperties, YamlSNIConfig::Property::SIGNATURE_MASK);
 
 #if HAVE_SSL_CTX_SET1_SERVER_CERT_TYPE
   if (EVP_PKEY *peer_rpk = X509_STORE_CTX_get0_rpk(ctx); peer_rpk != nullptr) {
@@ -267,8 +266,7 @@ verify_callback(int signature_ok, X509_STORE_CTX *ctx)
     return signature_ok;
   }
 
-  bool check_name =
-    static_cast<uint8_t>(netvc->options.verifyServerProperties) & static_cast<uint8_t>(YamlSNIConfig::Property::NAME_MASK);
+  bool check_name = has_property(netvc->options.verifyServerProperties, YamlSNIConfig::Property::NAME_MASK);
   if (check_name && !is_cert_for_origin(netvc, cert, enforce_mode)) {
     return !enforce_mode;
   }
@@ -482,10 +480,8 @@ ssl_client_custom_verify_callback(SSL *ssl, uint8_t *out_alert)
   int  alert    = SSL_AD_CERTIFICATE_UNKNOWN;
   if (initialized) {
     bool const signature_ok = X509_verify_cert(store_ctx) == 1;
-    bool const check_sig =
-      static_cast<uint8_t>(netvc->options.verifyServerProperties) & static_cast<uint8_t>(YamlSNIConfig::Property::SIGNATURE_MASK);
-    bool const check_name =
-      static_cast<uint8_t>(netvc->options.verifyServerProperties) & static_cast<uint8_t>(YamlSNIConfig::Property::NAME_MASK);
+    bool const check_sig    = has_property(netvc->options.verifyServerProperties, YamlSNIConfig::Property::SIGNATURE_MASK);
+    bool const check_name   = has_property(netvc->options.verifyServerProperties, YamlSNIConfig::Property::NAME_MASK);
 
     char buff[INET6_ADDRSTRLEN];
     ats_ip_ntop(netvc->get_effective_remote_addr(), buff, INET6_ADDRSTRLEN);
@@ -644,8 +640,7 @@ validate_server_certificate_hostname(NetVConnection *netvc, std::string_view hos
     return true;
   }
 
-  bool check_name =
-    static_cast<uint8_t>(netvc->options.verifyServerProperties) & static_cast<uint8_t>(YamlSNIConfig::Property::NAME_MASK);
+  bool check_name = has_property(netvc->options.verifyServerProperties, YamlSNIConfig::Property::NAME_MASK);
   if (!check_name) {
     return true;
   }

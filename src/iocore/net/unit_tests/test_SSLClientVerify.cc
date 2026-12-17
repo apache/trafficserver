@@ -83,14 +83,21 @@ ConnectResult connect_with_name_check(sockaddr const *destination, YamlSNIConfig
 
 // How the test's origin connection is set up.
 struct ConnectionSettings {
-  std::string_view      sni;                                     // The connection's SNI, or empty to send none.
-  YamlSNIConfig::Policy policy{YamlSNIConfig::Policy::ENFORCED}; // How the connection's handshake acts on a mismatch.
+  std::string_view        sni;                                            // The connection's SNI, or empty to send none.
+  YamlSNIConfig::Policy   policy{YamlSNIConfig::Policy::ENFORCED};        // How the connection's handshake acts on a mismatch.
+  YamlSNIConfig::Property properties{YamlSNIConfig::Property::NAME_MASK}; // What the connection's handshake checks.
+  char const             *ca_cert_file{nullptr}; // The certificate the connection trusts, or nullptr for the configured default.
 };
 
-// Connects under a name check as connection sets it up, and reports whether the established connection may carry a
-// request for identity.
-bool may_carry_after_name_check(sockaddr const *destination, TLSOriginIdentity const &identity,
-                                ConnectionSettings const &connection = {});
+struct UnprovenCarryCase {
+  char const        *description; // What the case exercises.
+  ConnectionSettings connection;  // A setup under which a mismatched name does not keep a request off the connection.
+};
+
+// Connects with the checks and policy that connection sets up, and reports whether the established connection may carry
+// a request for identity.
+bool may_carry_after_handshake(sockaddr const *destination, TLSOriginIdentity const &identity,
+                               ConnectionSettings const &connection = {});
 
 // The mapped address keeps v4's port.
 swoc::IPEndpoint make_ipv4_mapped(sockaddr const *v4);
@@ -188,7 +195,7 @@ TEST_CASE("An origin connection verified by an IP SAN may carry only a request t
   swoc::IPEndpoint const destination =
     test.address != nullptr ? swoc::IPEndpoint{std::string_view{test.address}} : swoc::IPEndpoint{server.get_addr()};
 
-  CHECK(may_carry_after_name_check(server.get_addr(), TLSOriginIdentity::of_connection(test.sni, &destination.sa)) ==
+  CHECK(may_carry_after_handshake(server.get_addr(), TLSOriginIdentity::of_connection(test.sni, &destination.sa)) ==
         test.may_carry);
 }
 
@@ -200,15 +207,15 @@ TEST_CASE("An origin identity keeps its address after the caller reuses the stor
 
   address = swoc::IPEndpoint{"127.0.0.2"};
 
-  CHECK(may_carry_after_name_check(server.get_addr(), identity));
+  CHECK(may_carry_after_handshake(server.get_addr(), identity));
 }
 
 TEST_CASE("An origin connection verified by a name may not carry a request for its address when no IP SAN holds it")
 {
   TLSTestServer server{"origin.example", no_ip_san};
 
-  CHECK_FALSE(
-    may_carry_after_name_check(server.get_addr(), TLSOriginIdentity::of_connection("", server.get_addr()), {"origin.example"}));
+  CHECK_FALSE(may_carry_after_handshake(server.get_addr(), TLSOriginIdentity::of_connection("", server.get_addr()),
+                                        {.sni = "origin.example"}));
 }
 
 // The handshake also accepts the text of the address as a name, for certificates that predate IP SANs, so reuse must too.
@@ -216,25 +223,33 @@ TEST_CASE("An origin connection may carry a request for its address when the cer
 {
   TLSTestServer server{"127.0.0.1", no_ip_san};
 
-  CHECK(may_carry_after_name_check(server.get_addr(), TLSOriginIdentity::of_connection("", server.get_addr())));
+  CHECK(may_carry_after_handshake(server.get_addr(), TLSOriginIdentity::of_connection("", server.get_addr())));
 }
 
-TEST_CASE("An origin connection that does not verify its server may carry any request")
+TEST_CASE("An origin connection that does not hold a mismatched name against its server may carry a request its "
+          "certificate does not prove")
 {
+  auto const test = GENERATE(values<UnprovenCarryCase>({
+    {"no verification",                  {.policy = YamlSNIConfig::Policy::DISABLED}  },
+    {"a permissive name check",          {.policy = YamlSNIConfig::Policy::PERMISSIVE}},
+    {"an enforced policy checking none", {.properties = YamlSNIConfig::Property::NONE}},
+  }));
+  CAPTURE(test.description);
+
   TLSTestServer          server{"unrelated.example", loopback_v4};
   swoc::IPEndpoint const other_address{"127.0.0.2"};
 
-  CHECK(may_carry_after_name_check(server.get_addr(), TLSOriginIdentity::of_connection("", &other_address.sa),
-                                   {{}, YamlSNIConfig::Policy::DISABLED}));
+  CHECK(may_carry_after_handshake(server.get_addr(), TLSOriginIdentity::of_connection("", &other_address.sa), test.connection));
 }
 
-TEST_CASE("An origin connection that continues past a mismatch may carry a request its certificate does not prove")
+TEST_CASE("An origin connection that checks only its server's signature may carry a request for a name its trusted "
+          "certificate lacks")
 {
-  TLSTestServer          server{"unrelated.example", loopback_v4};
-  swoc::IPEndpoint const other_address{"127.0.0.2"};
+  TLSTestServer server{"unrelated.example", loopback_v4};
 
-  CHECK(may_carry_after_name_check(server.get_addr(), TLSOriginIdentity::of_connection("", &other_address.sa),
-                                   {{}, YamlSNIConfig::Policy::PERMISSIVE}));
+  CHECK(
+    may_carry_after_handshake(server.get_addr(), TLSOriginIdentity::of_connection("origin.example", server.get_addr()),
+                              {.properties = YamlSNIConfig::Property::SIGNATURE_MASK, .ca_cert_file = server.create_cert_file()}));
 }
 
 namespace
@@ -249,13 +264,14 @@ connect_with_name_check(sockaddr const *destination, YamlSNIConfig::Policy polic
 }
 
 bool
-may_carry_after_name_check(sockaddr const *destination, TLSOriginIdentity const &identity, ConnectionSettings const &connection)
+may_carry_after_handshake(sockaddr const *destination, TLSOriginIdentity const &identity, ConnectionSettings const &connection)
 {
   // The callback owns what it touches, because after a timed_out result it may still run on the event thread.
   auto         may_carry = std::make_shared<bool>(false);
   NetVCOptions opts;
-  opts.verifyServerPolicy     = connection.policy;
-  opts.verifyServerProperties = YamlSNIConfig::Property::NAME_MASK;
+  opts.verifyServerPolicy      = connection.policy;
+  opts.verifyServerProperties  = connection.properties;
+  opts.ssl_client_ca_cert_name = connection.ca_cert_file;
   opts.set_sni_servername(connection.sni.data(), connection.sni.size());
 
   REQUIRE(connect_tls(destination, opts, [may_carry, identity](NetVConnection &vc) {
