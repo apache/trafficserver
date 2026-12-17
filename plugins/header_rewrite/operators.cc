@@ -796,8 +796,8 @@ OperatorRMHeader::initialize(Parser &p)
 
   // A field name is a token, which cannot contain '/', so a leading slash can
   // only mean a pattern. Each check below rejects a pattern rule that would
-  // otherwise load but remove nothing, remove every header, or ignore part of
-  // what the operator wrote.
+  // otherwise load but remove nothing, match the empty string, or ignore part
+  // of what the operator wrote.
   if (_header.empty() || _header.front() != '/') {
     return;
   }
@@ -824,8 +824,11 @@ OperatorRMHeader::initialize(Parser &p)
   }
   // A pattern that matches the empty string matches every name, Host and the
   // framing headers included, which is almost certainly a typo such as a
-  // trailing '|'.
-  if (name_pattern.exec(std::string_view{""})) {
+  // trailing '|'. Test it the way exec does below, where any result other than
+  // a clean miss removes the field, so a pattern that errors here is refused
+  // too rather than loading and then removing every header.
+  RegexMatches probe;
+  if (name_pattern.exec(std::string_view{""}, probe) != RE_ERROR_NOMATCH) {
     throw std::runtime_error("rm-header pattern " + _header + " matches every header name");
   }
   // Engaged only once every check has passed, because exec treats any result
@@ -849,9 +852,8 @@ OperatorRMHeader::exec(const Resources &res) const
 
     field_loc = TSMimeHdrFieldGet(res.bufp, res.hdr_loc, 0);
     while (field_loc) {
-      // Must come before the destroy: TSMimeHdrFieldNext steps from this
-      // field's slot to the next live one, so once this slot is deleted it
-      // would skip the field right after it.
+      // Take the next handle before destroying this field, so the walk never
+      // steps from a destroyed field.
       tmp = TSMimeHdrFieldNext(res.bufp, res.hdr_loc, field_loc);
 
       int         name_len = 0;

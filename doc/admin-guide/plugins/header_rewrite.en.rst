@@ -1225,8 +1225,11 @@ rejected if the pattern is empty (``//``), has no closing slash, does not
 compile, matches the empty string (and so every header, as ``/x-amz-|/``
 would), or is followed by anything other than modifiers, or if it is given the
 ``[I]`` modifier. In :file:`remap.config` that stops |TS| from starting, or
-fails the reload. In :file:`plugin.config` |TS| still starts, but the rules
-in that file do not all load, so check :file:`diags.log` after a change.
+fails the reload. In :file:`plugin.config` |TS| still starts and logs the
+error in :file:`diags.log`. If the plugin line names only that file, none of
+its rules run. If it names several files, the rules in the other files and
+the rules before the rejected one in its own file still run, and the rest of
+that file is dropped.
 
 The pattern is tested against every header in the message, while a plain
 ``<name>`` is a single lookup, so prefer the plain form for a known name. A
