@@ -257,6 +257,22 @@ private:
    */
   void _expand_storage_size(uint32_t new_storage_size);
 
+  /** The number of ring slots @a _entries needs for a table of @a max_size bytes.
+   *
+   * @param[in] max_size The maximum size of the table, in bytes.
+   * @return The most entries that fit in @a max_size, plus one empty slot.
+   */
+  static uint32_t _entry_slots_for(uint32_t max_size);
+
+  /** Grow @a _entries so that a table of @a new_max_size bytes fits.
+   *
+   * The ring is sized for the table's maximum size, so it has to grow when the
+   * maximum size does. It never shrinks.
+   *
+   * @param[in] new_max_size The new maximum size of the table, in bytes.
+   */
+  void _expand_entry_slots(uint32_t new_max_size);
+
   /** Evict entries to obtain the extra space needed.
    *
    * The type of reuired_size is uint64 so that we can handle a size that is bigger than the table capacity.
