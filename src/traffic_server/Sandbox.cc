@@ -96,7 +96,7 @@ const char *const system_read_paths[] = {
 };
 
 uint64_t
-handled_rights(int abi)
+handled_rights([[maybe_unused]] int abi)
 {
   uint64_t rights = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_READ_FILE |
                     LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_REMOVE_DIR | LANDLOCK_ACCESS_FS_REMOVE_FILE |
