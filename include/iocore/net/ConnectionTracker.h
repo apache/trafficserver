@@ -257,8 +257,9 @@ public:
      */
     static std::string host_metric_name(const Key &key, std::string_view fqdn, std::string metric_prefix);
 
-    /// Release the reference count to this group and remove it from the
-    /// group table if it is no longer referenced.
+    /// Release the reference count to this group. On the last release, remove
+    /// the group from the group table, unless the table entry for its key is a
+    /// different group that replaced it.
     void release();
   };
 
