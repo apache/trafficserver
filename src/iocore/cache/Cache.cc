@@ -637,6 +637,37 @@ Lcallreturn: {
 }
 }
 
+Action *
+Cache::open_read_from_writer(Continuation *cont, CacheVC *writer, const HttpConfigAccessor *params) const
+{
+  if (!CacheProcessor::IsCacheReady(CACHE_FRAG_TYPE_HTTP)) {
+    cont->handleEvent(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<void *>(-ECACHE_NOT_READY));
+    return ACTION_RESULT_DONE;
+  }
+  ink_assert(writer->vio.op == VIO::WRITE && writer->frag_type == CACHE_FRAG_TYPE_HTTP);
+
+  CacheVC *c   = new_CacheVC(cont);
+  c->first_key = c->key = writer->first_key;
+  // The key the writer's alternate ends up with, also on a replace (see CacheVC::die()).
+  c->earliest_key = writer->earliest_key;
+  c->stripe       = writer->stripe;
+  c->vio.op       = VIO::READ;
+  c->op_type      = static_cast<int>(CacheOpType::Read);
+  ts::Metrics::Gauge::increment(cache_rsb.status[c->op_type].active);
+  ts::Metrics::Gauge::increment(c->stripe->cache_vol->vol_rsb.status[c->op_type].active);
+  c->frag_type          = CACHE_FRAG_TYPE_HTTP;
+  c->params             = params;
+  c->od                 = nullptr;
+  c->write_vc           = writer;
+  c->f.reads_own_writer = 1;
+
+  SET_CONTINUATION_HANDLER(c, &CacheVC::openReadFromWriter);
+  if (c->handleEvent(EVENT_IMMEDIATE, nullptr) == EVENT_DONE) {
+    return ACTION_RESULT_DONE;
+  }
+  return &c->_action;
+}
+
 // main entry point for writing of http documents
 Action *
 Cache::open_write(Continuation *cont, const CacheKey *key, CacheHTTPInfo *old_info, time_t pin_in_cache, CacheFragType type,

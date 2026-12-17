@@ -16,3 +16,4 @@
 #######################
 
 add_urtest_plugin(update_cached_object update_cached_object.cc)
+add_urtest_plugin(rww_fill_response_sink rww_fill_response_sink.cc)

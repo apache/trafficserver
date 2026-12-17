@@ -208,6 +208,33 @@ HttpCacheSM::state_cache_open_read(int event, void *data)
   return VC_EVENT_CONT;
 }
 
+int
+HttpCacheSM::state_cache_open_read_from_writer(int event, void *data)
+{
+  STATE_ENTER(&HttpCacheSM::state_cache_open_read_from_writer, event);
+  pending_action = nullptr;
+
+  if (captive_action.cancelled == 1) {
+    return VC_EVENT_CONT;
+  }
+
+  switch (event) {
+  case CACHE_EVENT_OPEN_READ:
+    Metrics::Gauge::increment(http_rsb.current_cache_connections);
+    ink_assert(cache_read_vc == nullptr);
+    cache_read_vc = static_cast<CacheVConnection *>(data);
+    break;
+  case CACHE_EVENT_OPEN_READ_FAILED:
+    err_code = reinterpret_cast<intptr_t>(data);
+    break;
+  default:
+    ink_release_assert(0);
+  }
+  master_sm->handleEvent(event, &captive_action);
+
+  return VC_EVENT_CONT;
+}
+
 bool
 HttpCacheSM::write_retry_done() const
 {
@@ -374,6 +401,22 @@ HttpCacheSM::do_cache_open_read(const HttpCacheKey &key)
       return ACTION_RESULT_DONE;
     }
   }
+}
+
+Action *
+HttpCacheSM::open_read_from_writer(CacheVConnection *writer, const OverridableHttpConfigParams *params)
+{
+  ink_assert(pending_action == nullptr);
+  SET_HANDLER(&HttpCacheSM::state_cache_open_read_from_writer);
+  captive_action.cancelled = false;
+
+  http_params    = HttpConfigAccessorImpl(params);
+  Action *action = cacheProcessor.open_read_from_writer(this, writer, &http_params);
+  if (action == ACTION_RESULT_DONE) {
+    return ACTION_RESULT_DONE;
+  }
+  pending_action = action;
+  return &captive_action;
 }
 
 Action *

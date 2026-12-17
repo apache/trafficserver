@@ -91,6 +91,9 @@ public:
   Action *open_read(const HttpCacheKey *key, URL *url, HTTPHdr *hdr, const OverridableHttpConfigParams *params,
                     time_t pin_in_cache);
 
+  /// Open a reader on @a writer, the write VC of this transaction's own fill. The reader waits for the writer instead of
+  /// retrying on a busy document.
+  Action *open_read_from_writer(CacheVConnection *writer, const OverridableHttpConfigParams *params);
   Action *open_write(const HttpCacheKey *key, URL *url, HTTPHdr *request, CacheHTTPInfo *old_info, time_t pin_in_cache, bool retry,
                      bool allow_multiple);
 
@@ -306,6 +309,7 @@ private:
   bool write_retry_done() const;
 
   int state_cache_open_read(int event, void *data);
+  int state_cache_open_read_from_writer(int event, void *data);
   int state_cache_open_write(int event, void *data);
 
   HttpCacheAction captive_action;

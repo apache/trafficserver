@@ -127,7 +127,8 @@ struct CacheVC : public CacheVConnection {
   bool
   has_readers() const override
   {
-    return f.readers;
+    ink_assert(vio.op == VIO::WRITE);
+    return f.has_other_readers;
   }
 
   bool writer_done();
@@ -314,6 +315,8 @@ struct CacheVC : public CacheVConnection {
       unsigned int hit_evacuate             : 1;
       unsigned int compressed_in_ram        : 1; // compressed state in ram cache
       unsigned int allow_empty_doc          : 1; // used for cache empty http document
+      unsigned int reads_own_writer         : 1; // reader opened by open_read_from_writer
+      unsigned int has_other_readers        : 1; // a reader of another transaction attached; readers also counts our own
     } f;
   };
   // BTF optimization used to skip reading stuff in cache partition that doesn't contain any
