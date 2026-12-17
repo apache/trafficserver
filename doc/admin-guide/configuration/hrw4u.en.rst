@@ -709,7 +709,7 @@ Cache Keys
 ----------
 
 The `CACHEKEY` section picks which parts of the request go into the cache key.
-The compiler lowers it to ``run-plugin "cachekey.so"`` with the matching
+The compiler emits it as ``run-plugin "cachekey.so"`` with the matching
 :doc:`../plugins/cachekey.en` flags, so the plugin must be installed. For
 example::
 
