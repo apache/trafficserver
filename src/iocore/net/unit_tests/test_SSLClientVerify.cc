@@ -83,7 +83,7 @@ ConnectResult connect_with_name_check(sockaddr const *destination, YamlSNIConfig
 
 // How the test's origin connection is set up.
 struct ConnectionSettings {
-  std::string_view        sni;                                            // The connection's SNI, or empty to send none.
+  std::string_view        sni{};                                          // The connection's SNI, or empty to send none.
   YamlSNIConfig::Policy   policy{YamlSNIConfig::Policy::ENFORCED};        // How the connection's handshake acts on a mismatch.
   YamlSNIConfig::Property properties{YamlSNIConfig::Property::NAME_MASK}; // What the connection's handshake checks.
   char const             *ca_cert_file{nullptr}; // The certificate the connection trusts, or nullptr for the configured default.
@@ -179,15 +179,15 @@ TEST_CASE("Permissive name verification without SNI completes the handshake desp
 TEST_CASE("An origin connection verified by an IP SAN may carry only a request that would verify the same address")
 {
   auto const test = GENERATE(values<MayCarryCase>({
-    {"no SNI, the connection's address",                                        "",                  nullptr,         MAY_CARRY    },
-    {"no SNI, a different address",                                             "",                  "127.0.0.2",     MAY_NOT_CARRY},
-    {"no SNI, the IPv4-mapped form of the connection's address",                "",                  "::ffff:7f00:1", MAY_CARRY    },
-    {"an SNI the certificate lacks",                                            "origin.example",    nullptr,         MAY_NOT_CARRY},
-    {"an SNI the certificate's common name holds",                              "unrelated.example", nullptr,         MAY_CARRY    },
-    {"an IP-literal SNI, which is never sent, the connection's address",        "127.0.0.1",         nullptr,         MAY_CARRY    },
-    {"a short-form IPv4 SNI, which is never sent, the connection's address",    "127.1",             nullptr,         MAY_CARRY    },
-    {"a single-number IPv4 SNI, which is never sent, the connection's address", "2130706433",        nullptr,         MAY_CARRY    },
-    {"an IPv6-literal SNI, which is never sent, the connection's address",      "::1",               nullptr,         MAY_CARRY    },
+    {"no SNI, the connection's address",                                         "",                  nullptr,         MAY_CARRY    },
+    {"no SNI, a different address",                                              "",                  "127.0.0.2",     MAY_NOT_CARRY},
+    {"no SNI, the IPv4-mapped form of the connection's address",                 "",                  "::ffff:7f00:1", MAY_CARRY    },
+    {"an SNI the certificate lacks",                                             "origin.example",    nullptr,         MAY_NOT_CARRY},
+    {"an SNI only the certificate's common name holds, which its SAN overrides", "unrelated.example", nullptr,         MAY_NOT_CARRY},
+    {"an IP-literal SNI, which is never sent, the connection's address",         "127.0.0.1",         nullptr,         MAY_CARRY    },
+    {"a short-form IPv4 SNI, which is never sent, the connection's address",     "127.1",             nullptr,         MAY_CARRY    },
+    {"a single-number IPv4 SNI, which is never sent, the connection's address",  "2130706433",        nullptr,         MAY_CARRY    },
+    {"an IPv6-literal SNI, which is never sent, the connection's address",       "::1",               nullptr,         MAY_CARRY    },
   }));
   CAPTURE(test.description, test.sni, test.address);
 
@@ -216,6 +216,15 @@ TEST_CASE("An origin connection verified by a name may not carry a request for i
 
   CHECK_FALSE(may_carry_after_handshake(server.get_addr(), TLSOriginIdentity::of_connection("", server.get_addr()),
                                         {.sni = "origin.example"}));
+}
+
+TEST_CASE("An origin connection may carry a request for its SNI when the certificate's common name holds it and no SAN "
+          "overrides it")
+{
+  TLSTestServer server{"origin.example", no_ip_san};
+
+  CHECK(may_carry_after_handshake(server.get_addr(), TLSOriginIdentity::of_connection("origin.example", server.get_addr()),
+                                  {.sni = "origin.example"}));
 }
 
 // The handshake also accepts the text of the address as a name, for certificates that predate IP SANs, so reuse must too.
