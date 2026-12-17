@@ -90,6 +90,9 @@ def configure_origin(services: ServiceFactory) -> OriginServer:
         "/h3",
         "/delayed",
         "/delayed-h3",
+        "/before",
+        "/updated",
+        "/failed-update",
     ):
         origin.add_response(
             {"headers": f"GET {path} HTTP/1.1\r\nHost: {INNER_NAME}\r\n\r\n"},
@@ -214,6 +217,21 @@ def reload(_ats: ATS, ech_filename: str, *, expect_success: bool = True) -> None
     result = _ats.traffic_ctl("config", "reload", "-m", "-T", "30s", timeout=40)
     if expect_success:
         assert result.returncode == 0, result.output
+
+
+def raw_client_output(_ats: ATS, services: ServiceFactory, label: str, *arguments: str) -> str:
+    """Send a hand-built ClientHello carrying an ECH extension and return what the client saw.
+
+    :param _ats: Test-local ats configured by the test.
+    :param services: Factory owning support services and their cleanup.
+    :param label: Name of this client run, unique within the test.
+    :param arguments: Extra arguments for tls_ech_inner_client.py, such as the ECHClientHelloType.
+    """
+
+    client = services.process(
+        f"raw-ech-client-{label}", [sys.executable, INNER_CLIENT, "127.0.0.1", str(_ats.https_port), INNER_NAME, *arguments]
+    )
+    return client.run(timeout=15).output
 
 
 def metric(_ats: ATS, name: str) -> int:
@@ -500,11 +518,7 @@ def test_tls_ech_refuses_extension_it_cannot_decrypt(
     ats = configure_raw_client_ats(ats_factory, with_keys=True)
     ats.start()
 
-    client = services.process(
-        "raw-ech-client",
-        [sys.executable, INNER_CLIENT, "127.0.0.1", str(ats.https_port), INNER_NAME, "--type", str(extension_type)],
-    )
-    output = client.run(timeout=15).output
+    output = raw_client_output(ats, services, "refused", "--type", str(extension_type))
     assert f"alert {ILLEGAL_PARAMETER}" in output, output
 
 
@@ -520,8 +534,7 @@ def test_tls_ech_without_keys(ats_factory: ATSFactory, services: ServiceFactory)
     ats = configure_raw_client_ats(ats_factory, with_keys=False)
     ats.start()
 
-    client = services.process("raw-ech-client", [sys.executable, INNER_CLIENT, "127.0.0.1", str(ats.https_port), INNER_NAME])
-    output = client.run(timeout=15).output
+    output = raw_client_output(ats, services, "no-keys")
     assert "server_hello" in output and "alert" not in output, output
     for name in (
         "proxy.process.ssl.total_ech_accepted",
@@ -530,3 +543,122 @@ def test_tls_ech_without_keys(ats_factory: ATSFactory, services: ServiceFactory)
         "proxy.process.ssl.user_agent_ech_required",
     ):
         assert metric(ats, name) == 0, name
+
+
+def configure_live_update_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
+    """Configure ECH keys and a default certificate that a plugin replaces while ATS runs.
+
+    The secret loader plugin reads certificates from the ssl directory below the certificate path, and
+    replaces a certificate when its file changes.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param _origin: Test-local origin behind the remap rule.
+    """
+
+    ats = ats_factory.create("ts", enable_tls=True, enable_cache=False)
+    ats.copy_to_ssl(SSL_DIRECTORY / "signed-bar.pem", SSL_DIRECTORY / "signed-bar.key", SSL_DIRECTORY / "ech-current.pem")
+    ats.copy_custom_plugin("{AtsTestPluginsDir}/ssl_secret_load_test.so")
+    ats.plugin_config.add_line("ssl_secret_load_test.so")
+    ats.set_ssl_multicert_yaml(
+        {"ssl_multicert": [{"ssl_cert_name": "signed-bar.pem", "ssl_key_name": "signed-bar.key", "dest_ip": "*"}]}
+    )
+    ats.records.update(
+        {
+            "proxy.config.ssl.server.cert.path": str(ats.ssl_directory.parent),
+            "proxy.config.ssl.server.private_key.path": str(ats.ssl_directory.parent),
+            "proxy.config.ssl.server.ech.filename": "ssl/ech-current.pem",
+            # The test plugin keeps its secrets in a map that is not safe to fill from several threads.
+            "proxy.config.ssl.server.multicert.concurrency": 1,
+            # The origin matches the Host header the client sent.
+            "proxy.config.url_remap.pristine_host_hdr": 1,
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "ssl_secret_load_test",
+        }
+    )
+    # From the replacement that the test makes unreadable on purpose. The TLS library words its own error
+    # differently, but every library names the PEM routines.
+    ats.allow_errors(r"failed to load certificate chain from")
+    ats.allow_errors(r"error:[0-9a-fA-F]+:PEM routines")
+    ats.remap_config.add_line(f"map / http://127.0.0.1:{_origin.port}")
+    return ats
+
+
+def replace_atomically(path: Path, text: str) -> None:
+    """Replace a file so that a reader never sees it half written, with a modification time of now.
+
+    The secret loader plugin checks its files every few seconds and reloads one whose modification time is
+    newer than the one it saw last, so the new content has to be complete the moment the file changes.
+
+    :param path: File to replace.
+    :param text: New content.
+    """
+
+    temporary = path.with_name(f"{path.name}.new")
+    temporary.write_text(text)
+    temporary.replace(path)
+
+
+def default_certificate_output(_ats: ATS, _curl: Curl, path: str) -> str:
+    """Connect without SNI, which gets ATS's default certificate, and return curl's TLS diagnostics.
+
+    :param _ats: Test-local ats configured by the test.
+    :param _curl: Test-local curl configured by the test.
+    :param path: Request path, which selects the origin response.
+    """
+
+    arguments = [
+        "--verbose",
+        "--insecure",
+        "--ipv4",
+        "--header",
+        f"Host: {INNER_NAME}",
+        f"https://127.0.0.1:{_ats.https_port}{path}",
+    ]
+    result = _curl.run_for(_ats, shlex.join(arguments), timeout=15)
+    assert result.returncode == 0, result.output
+    return result.output
+
+
+def test_tls_ech_live_certificate_update(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    """The default context keeps its ECH keys when a plugin replaces its certificate, and when the replacement cannot be loaded.
+
+    A ClientHello with the inner extension is refused only by a default context that holds the ECH keys, so
+    the refusal shows that the keys are there. The client sends raw bytes, so no curl with ECH support is
+    needed. The keys failing to install on a replacement cannot be provoked, so that case is not covered.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param curl: Transport-aware curl command runner.
+    """
+    if not ats_factory.has_feature("TS_USE_ECH"):
+        pytest.skip("ATS was built without ECH support")
+    if curl.uses_uds:
+        pytest.skip("ECH requires a TLS listener")
+
+    _origin = configure_origin(services)
+    _ats = configure_live_update_ats(ats_factory, _origin=_origin)
+    _origin.start()
+    _ats.start()
+
+    output = default_certificate_output(_ats, curl, "/before")
+    assert "signer.yahoo.com" in output and "signer2.yahoo.com" not in output, output
+    output = raw_client_output(_ats, services, "before")
+    assert f"alert {ILLEGAL_PARAMETER}" in output, output
+
+    # The plugin compares modification times in whole seconds, so let one pass.
+    time.sleep(2)
+    replace_atomically(_ats.ssl_directory / "signed-bar.pem", (SSL_DIRECTORY / "signed2-bar.pem").read_text())
+    wait_for_file_lines(_ats.traffic_out, r"updated cert for secret .*signed-bar\.pem", 1, timeout=20)
+    output = default_certificate_output(_ats, curl, "/updated")
+    assert "signer2.yahoo.com" in output, output
+    output = raw_client_output(_ats, services, "updated")
+    assert f"alert {ILLEGAL_PARAMETER}" in output, output
+
+    # A replacement that cannot be loaded leaves the previous context in place, keys included.
+    time.sleep(2)
+    replace_atomically(_ats.ssl_directory / "signed-bar.pem", "not a certificate\n")
+    wait_for_file_lines(_ats.traffic_out, r"updated cert for secret .*signed-bar\.pem", 2, timeout=20)
+    output = default_certificate_output(_ats, curl, "/failed-update")
+    assert "signer2.yahoo.com" in output, output
+    output = raw_client_output(_ats, services, "failed-update")
+    assert f"alert {ILLEGAL_PARAMETER}" in output, output

@@ -2780,8 +2780,18 @@ SSLMultiCertConfigLoader::update_ssl_ctx(const std::string &secret_name)
             }
           }
           if (cc && cc->userconfig.get() == policy_iter->get()) {
+            bool const is_default = strcmp((*policy_iter)->addr, "*") == 0;
+
+            // This lookup is live and nothing checks it again after an update, so a replacement that cannot
+            // take the ECH keys is not committed anywhere, and the previous context keeps serving with them.
+            if (is_default && !lookup->install_ech_keys(ctx.get())) {
+              Error("keeping the previous default context for secret %s, as the ECH keys cannot be installed on its replacement",
+                    secret_name.c_str());
+              retval = false;
+              continue;
+            }
             cc->setCtx(ctx, std::nullopt);
-            if (strcmp((*policy_iter)->addr, "*") == 0) {
+            if (is_default) {
               lookup->setDefaultContext(ctx);
             }
           }
@@ -2843,6 +2853,13 @@ SSLMultiCertConfigLoader::_store_single_ssl_ctx(SSLCertLookup *lookup, const sha
       Dbg(dbg_ctl_ssl_load, "Addr is '*'; setting %p to default", ctx.get());
       if (lookup->insert(sslMultCertSettings->addr, SSLCertContext(ctx, ctx_type, sslMultCertSettings, cert_index)) >= 0) {
         inserted = true;
+        // The keys go on before the context is published, so no connection starts from it without them. A
+        // context that cannot take them is published anyway, because a lookup needs a default context.
+        // load() reports the failure, so a reload keeps the previous lookup and at startup
+        // exit_on_load_fail decides.
+        if (!lookup->install_ech_keys(ctx.get())) {
+          lookup->ech_install_failed = true;
+        }
         lookup->setDefaultContext(ctx);
       }
     } else {

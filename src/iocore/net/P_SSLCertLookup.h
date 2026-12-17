@@ -182,7 +182,7 @@ struct SSLCertLookup : public ConfigInfo {
   std::shared_ptr<TLSECH::Keys> ech_keys;
   /// The ECH key files failed to load. Committing such a lookup would drop ECH, so even a partial reload must not.
   bool ech_load_failed = false;
-  /// Installing the ECH keys on a default context failed; set by setDefaultContext(), which load() calls from several threads.
+  /// Installing the ECH keys on a default context failed while loading; set by the loader, which runs on several threads.
   mutable std::atomic<bool> ech_install_failed{false};
 
   int insert(const char *name, SSLCertContext const &cc);
@@ -222,7 +222,13 @@ struct SSLCertLookup : public ConfigInfo {
     return ssl_default;
   }
 
-  /// Make @a ctx the context new connections start from, with the ECH keys installed on it.
+  /** Install the ECH keys on @a ctx. A context has to hold them before it becomes the default context, because the TLS
+      library decrypts ECH with the keys of the context a connection starts from.
+      @return false if the lookup has ECH keys and the TLS library did not take them.
+  */
+  bool install_ech_keys(SSL_CTX *ctx) const;
+
+  /// Make @a ctx the context new connections start from. It has to hold the ECH keys already, see install_ech_keys().
   void setDefaultContext(shared_SSL_CTX ctx) const;
 
   unsigned        count(SSLCertContextType ctxType = SSLCertContextType::GENERIC) const;
