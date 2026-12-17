@@ -158,6 +158,7 @@ produce_features(bool json)
   print_feature("TS_HAS_CERT_COMPRESSION_ZSTD", ts_has_cert_compression_zstd, json);
   print_feature("TS_HAS_TLS_NEGOTIATED_SIGNATURE_ALGORITHM", ts_has_tls_negotiated_signature_algorithm, json);
   print_feature("TS_HAS_CRIPTS", TS_HAS_CRIPTS, json);
+  print_feature("TS_HAS_MAXMINDDB", TS_HAS_MAXMINDDB, json);
 #ifdef F_GETPIPE_SZ
   print_feature("TS_HAS_PIPE_BUFFER_SIZE_CONFIG", 1, json);
 #else
