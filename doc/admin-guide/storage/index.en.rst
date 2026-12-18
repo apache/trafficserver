@@ -136,11 +136,16 @@ To change the RAM cache size:
 Disabling the RAM Cache
 -----------------------
 
-It is possible to disable the RAM cache. If you have configured your
-storage using the :file:`storage.yaml` you can add an optional directive
-of ``ram_cache: false`` to whichever volumes you wish to have it disabled on.
-This may be desirable for volumes composed of storage like RAM disks where
-you may want to avoid double RAM caching.
+To disable the RAM cache for every volume, set
+:ts:cv:`proxy.config.cache.ram_cache.size` to ``0`` and remove any
+``ram_cache_size`` from :file:`storage.yaml`. With the global size at ``0``, a
+per-volume allocation stops |TS| from starting, unless that volume also sets
+``ram_cache: false``.
+
+To disable it for only some volumes, add the directive ``ram_cache: false``
+to those volumes in :file:`storage.yaml`. This may be desirable for volumes
+composed of storage like RAM disks where you may want to avoid double RAM
+caching.
 
 Changing Cache Capacity
 =======================
