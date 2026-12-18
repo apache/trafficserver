@@ -22,6 +22,7 @@
 #include "tscore/PendingAction.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 namespace
 {
@@ -88,4 +89,26 @@ TEST_CASE("PendingAction::clear_if_action_is on a null action is a no-op", "[Pen
   REQUIRE_FALSE(pa.clear_if_action_is(nullptr));
   REQUIRE(pa.get() == &actionA);
   REQUIRE(pa.clear_if_action_is(&actionA));
+}
+
+TEST_CASE("PendingAction ignores synchronous result sentinels", "[PendingAction]")
+{
+  auto *result = GENERATE(ACTION_RESULT_DONE, ACTION_IO_ERROR);
+  CAPTURE(result == ACTION_IO_ERROR);
+  TestAction    action;
+  PendingAction pa;
+
+  pa               = result;
+  bool const empty = pa.empty();
+  pa.clear_if_action_is(result);
+  CHECK(empty);
+
+  pa                   = &action;
+  pa                   = result;
+  bool const unchanged = pa.get() == &action;
+  // Clear the stored value before checking the expectations.
+  pa.clear_if_action_is(result);
+  pa.clear_if_action_is(&action);
+  CHECK(unchanged);
+  CHECK(action.cancel_count == 0);
 }
