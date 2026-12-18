@@ -3071,7 +3071,6 @@ HttpTransact::HandleCacheOpenReadHit(State *s)
 void
 HttpTransact::HandleCacheOpenReadHitRevalidate(State *s)
 {
-  bool server_up = true;
   find_server_and_update_current_info(s);
 
   // For origin servers (ResolveInfo::ORIGIN_SERVER): OSDNSLookup handles serving stale when all origin servers are down.
@@ -3079,67 +3078,58 @@ HttpTransact::HandleCacheOpenReadHitRevalidate(State *s)
   // there are no available parents (all down).
   if (s->current.request_to == ResolveInfo::HOST_NONE && s->parent_result.result == ParentResultType::FAIL) {
     if (s->cache_info.response_returnable == true && is_stale_cache_response_returnable(s) == true) {
-      server_up = false;
       update_current_info(&s->current, nullptr, ResolveInfo::UNDEFINED_LOOKUP, true);
       TxnDbg(dbg_ctl_http_trans, "CacheOpenReadHit - server_down, returning stale document");
+      SET_VIA_STRING(VIA_DETAIL_CACHE_TYPE, VIA_DETAIL_CACHE);
+      HandleCacheOpenReadHitServe(s, false);
     } else {
       handle_parent_down(s);
-      return;
     }
-  }
-
-  if (server_up) {
-    // set a default version for the outgoing request
-    HTTPVersion http_version;
-
-    if (s->current.server != nullptr) {
-      bool check_hostdb = get_ka_info_from_config(s, s->current.server);
-      TxnDbg(dbg_ctl_http_trans, "CacheOpenReadHit - check_hostdb %d", check_hostdb);
-      if (check_hostdb || !s->current.server->dst_addr.isValid()) {
-        // We must be going a PARENT PROXY since so did
-        //  origin server DNS lookup right after state Start
-        //
-        // If we end up here in the release case just fall
-        //  through.  The request will fail because of the
-        //  missing ip but we won't take down the system
-        //
-        if (s->current.request_to == ResolveInfo::PARENT_PROXY) {
-          // Set ourselves up to handle pending revalidate issues
-          //  after the PP DNS lookup
-          ink_assert(s->pending_work == nullptr);
-          s->pending_work = issue_revalidate;
-
-          TRANSACT_RETURN(StateMachineAction_t::DNS_LOOKUP, PPDNSLookupAPICall);
-        } else if (s->current.request_to == ResolveInfo::ORIGIN_SERVER) {
-          return CallOSDNSLookup(s);
-        } else {
-          handle_parent_down(s);
-          return;
-        }
-      }
-      // override the default version with what the server has
-      http_version = s->current.server->http_version;
-    } else {
-      handle_parent_down(s);
-      return;
-    }
-
-    TxnDbg(dbg_ctl_http_trans, "CacheOpenReadHit - version %d.%d", http_version.get_major(), http_version.get_minor());
-    build_request(s, &s->hdr_info.client_request, &s->hdr_info.server_request, http_version);
-
-    issue_revalidate(s);
-
-    // this can not be anything but a simple origin server connection.
-    // in other words, we would not have looked up the cache for a
-    // connect request, so the next action can not be origin_server_raw_open.
-    s->next_action = how_to_open_connection(s);
-
-    ink_release_assert(s->next_action != StateMachineAction_t::ORIGIN_SERVER_RAW_OPEN);
     return;
   }
-  // The parent is down, but the cached response can still be served.
-  SET_VIA_STRING(VIA_DETAIL_CACHE_TYPE, VIA_DETAIL_CACHE);
-  HandleCacheOpenReadHitServe(s, false);
+
+  if (s->current.server == nullptr) {
+    handle_parent_down(s);
+    return;
+  }
+
+  bool check_hostdb = get_ka_info_from_config(s, s->current.server);
+  TxnDbg(dbg_ctl_http_trans, "CacheOpenReadHit - check_hostdb %d", check_hostdb);
+  if (check_hostdb || !s->current.server->dst_addr.isValid()) {
+    // We must be going a PARENT PROXY since so did
+    //  origin server DNS lookup right after state Start
+    //
+    // If we end up here in the release case just fall
+    //  through.  The request will fail because of the
+    //  missing ip but we won't take down the system
+    //
+    if (s->current.request_to == ResolveInfo::PARENT_PROXY) {
+      // Set ourselves up to handle pending revalidate issues
+      //  after the PP DNS lookup
+      ink_assert(s->pending_work == nullptr);
+      s->pending_work = issue_revalidate;
+
+      TRANSACT_RETURN(StateMachineAction_t::DNS_LOOKUP, PPDNSLookupAPICall);
+    } else if (s->current.request_to == ResolveInfo::ORIGIN_SERVER) {
+      return CallOSDNSLookup(s);
+    } else {
+      handle_parent_down(s);
+      return;
+    }
+  }
+
+  HTTPVersion http_version = s->current.server->http_version;
+  TxnDbg(dbg_ctl_http_trans, "CacheOpenReadHit - version %d.%d", http_version.get_major(), http_version.get_minor());
+  build_request(s, &s->hdr_info.client_request, &s->hdr_info.server_request, http_version);
+
+  issue_revalidate(s);
+
+  // this can not be anything but a simple origin server connection.
+  // in other words, we would not have looked up the cache for a
+  // connect request, so the next action can not be origin_server_raw_open.
+  s->next_action = how_to_open_connection(s);
+
+  ink_release_assert(s->next_action != StateMachineAction_t::ORIGIN_SERVER_RAW_OPEN);
 }
 
 void
