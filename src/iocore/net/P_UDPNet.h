@@ -33,10 +33,14 @@
 #include "P_UnixUDPConnection.h"
 #include "iocore/net/UDPNet.h"
 #include "iocore/net/PollCont.h"
+#include "tscore/ink_config.h"
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <netinet/in.h>
 #include <netinet/udp.h>
+
+struct mmsghdr;
 
 // added by YTS Team, yamsat
 static inline PollCont *get_UDPPollCont(EThread *);
@@ -298,6 +302,13 @@ class UDPQueue
 #endif
 
 public:
+  /// The most messages one sendmmsg() call takes, and so the most packets one batch takes.
+#ifdef UIO_MAXIOV
+  static constexpr int MAX_MESSAGES_PER_SEND = UIO_MAXIOV;
+#else
+  static constexpr int MAX_MESSAGES_PER_SEND = 1024;
+#endif
+
   // Outgoing UDP Packet Queue
   ASLL(UDPPacket, alink) outQueue;
 
@@ -305,13 +316,26 @@ public:
 
   void SendPackets();
   void SendUDPPacket(UDPPacket *p);
-  int  SendMultipleUDPPackets(UDPPacket **p, uint16_t n);
+  /// Sends as many of the @a n packets at @a p, all for one socket, as one sendmmsg() call can take, and returns how
+  /// many it dealt with: those that went out, and one that went out in part. Returns -1 and sets @a err to the errno
+  /// when the first packet did not go out. Without sendmmsg(), sends each packet with SendUDPPacket(), which handles its
+  /// own errors, and returns @a n.
+  int SendMultipleUDPPackets(UDPPacket **p, int n, int &err);
 
   // Interface exported to the outside world
   void send(UDPPacket *p);
 
   UDPQueue(bool enable_gso);
-  ~UDPQueue();
+  virtual ~UDPQueue();
+
+protected:
+#ifdef HAVE_SENDMMSG
+  /// Hands @a vlen messages to the kernel on @a fd and returns how many went out, or -1 with errno set.
+  virtual int send_messages(int fd, struct mmsghdr *msgvec, unsigned int vlen);
+#endif
+
+private:
+  bool send_batch(UDPPacket **p, int n);
 };
 
 void initialize_thread_for_udp_net(EThread *thread);
