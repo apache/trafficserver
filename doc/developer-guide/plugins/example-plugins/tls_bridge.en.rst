@@ -203,45 +203,75 @@ useful case.
                certification_level: 2
 
 
-#. Enable the |Name| plugin in ``plugin.config``. The plugin is configured by arguments in
-   ``plugin.config``. These are arguments are in pairs of a *destination* and a *peer*. The
+#. Enable the |Name| plugin in :file:`plugin.yaml`. The plugin is configured by the ``params`` of
+   its :file:`plugin.yaml` entry. These arguments are in pairs of a *destination* and a *peer*. The
    destination is an anchored regular expression which is matched against the host name in the Client
    ``CONNECT``. The destinations are checked in order and the first match is used to select the peer
    |TS|. The peer should be an FQDN or IP address with an optional port. For the example above, if
    the Peer |TS| was named "peer.ats" on port 4443 and the Service at ``*.service.com``, the
-   peer argument would be "peer.ats:4443". In ``plugin.config`` this would be::
+   peer argument would be "peer.ats:4443". In :file:`plugin.yaml` this would be:
 
-      tls_bridge.so .*[.]service[.]com peer.ats:4443
+   .. code-block:: yaml
+
+      plugins:
+        - path: tls_bridge.so
+          params:
+            - .*[.]service[.]com
+            - peer.ats:4443
 
    Note the '.' characters are escaped with brackets so that, for instance, "someservice.com" does
    not match the rule.
 
    If there was another service, "\*.altsvc.ats", via a different peer "altpeer.ats" on port 4443,
-   the configuration would be ::
+   the configuration would be:
 
-      tls_bridge.so .*[.]service[.]com peer.ats:4443 .*[.]altsvc.ats altpeer.ats:4443
+   .. code-block:: yaml
+
+      plugins:
+        - path: tls_bridge.so
+          params:
+            - .*[.]service[.]com
+            - peer.ats:4443
+            - .*[.]altsvc.ats
+            - altpeer.ats:4443
 
    Mappings can also be specified in an external file. For instance, if there was file named
    "bridge.config" in the default |TS| configuration directory which contained mappings, the
-   ``plugin.config`` configuration line could look like ::
+   :file:`plugin.yaml` entry could look like:
 
-      tls_bridge.so .*[.]service[.]com peer.ats:4443 --file bridge.config
+   .. code-block:: yaml
+
+      plugins:
+        - path: tls_bridge.so
+          params:
+            - .*[.]service[.]com
+            - peer.ats:4443
+            - --file
+            - bridge.config
 
    or
 
-      tls_bridge.so --file bridge.config .*[.]service[.]com peer.ats:4443
+   .. code-block:: yaml
+
+      plugins:
+        - path: tls_bridge.so
+          params:
+            - --file
+            - bridge.config
+            - .*[.]service[.]com
+            - peer.ats:4443
 
    These are not identical - direct mappings and file mappings are processed in order. This means in
    the first example, the direct mapping is checked before any mapping in "bridge.config", and in
    the latter example the mappings in "bridge.config" are checked before the direct mappings. There
    can be multiple "--file" arguments, which are processed in the order they appear in
-   "plugin.config". The file name can be absolute, or relative. If the file name is relative, it is
+   the ``params``. The file name can be absolute, or relative. If the file name is relative, it is
    relative to the |TS| configuration directory. Therefore, in these examples, "bridge.config" must
-   be in the same directory as ``plugin.config``.
+   be in the same directory as :file:`plugin.yaml`.
 
    The contents of "bridge.config" must be one mapping per line, with a regular expression separated
-   by white space from the destination service. This is identical to the format in ``plugin.config``
-   except there is only one pair per line. E.g., valid content for "bridge.config" could be ::
+   by white space from the destination service, the same destination and peer pair given as two
+   ``params`` items in :file:`plugin.yaml`. E.g., valid content for "bridge.config" could be ::
 
       # Primary service location.
       .*[.]service[.]com peer.ats:4443
@@ -251,11 +281,25 @@ useful case.
 
    Leading whitespace on a line is ignored, and if the first non-whitespace character is '#' then
    the entire line is ignored. Therefore if that is the content of "bridge.config", these two
-   lines in "plugin.config" would behave identically ::
+   entries in :file:`plugin.yaml` would behave identically:
 
-      tls_bridge.so --file bridge.config
+   .. code-block:: yaml
 
-      tls_bridge.so .*[.]service[.]com peer.ats:4443     .*[.]altsvc.ats altpeer.ats:4443
+      plugins:
+        - path: tls_bridge.so
+          params:
+            - --file
+            - bridge.config
+
+   .. code-block:: yaml
+
+      plugins:
+        - path: tls_bridge.so
+          params:
+            - .*[.]service[.]com
+            - peer.ats:4443
+            - .*[.]altsvc.ats
+            - altpeer.ats:4443
 
 Notes
 =====

@@ -123,34 +123,47 @@ The Traffic Server API adheres to the following naming conventions:
 Plugin Loading and Configuration
 ================================
 
-When Traffic Server is first started, it consults the plugin.config
+When Traffic Server is first started, it consults the :file:`plugin.yaml`
 file to determine the names of all shared plugin libraries that
-need to be loaded. The plugin.config file also defines arguments
+need to be loaded. The :file:`plugin.yaml` file also defines arguments
 that are to be passed to each plugin's initialization function,
 :func:`TSPluginInit`. The :file:`records.yaml` file defines the path to
 each plugin shared library.
 
-The sample :file:`plugin.config` file below contains a comment line, a blank
-line, and two plugin configurations::
+The sample :file:`plugin.yaml` file below contains a comment line and two
+plugin entries:
 
-    # This is a comment line.
-    my-plugin.so www.junk.com www.trash.com www.garbage.com
-    some-plugin.so arg1 arg2 $proxy.config.http.cache.on
+.. code-block:: yaml
 
-Each plugin configuration in the :file:`plugin.config` file resembles
-a UNIX or DOS shell command; each line in :file:`plugin.config`
-cannot exceed 1023 characters.
+   # This is a comment line.
+   plugins:
+     - path: my-plugin.so
+       params:
+         - www.junk.com
+         - www.trash.com
+         - www.garbage.com
+     - path: some-plugin.so
+       params:
+         - arg1
+         - arg2
+         - $proxy.config.http.cache.on
 
-The first plugin configuration is for a plugin named my-plugin.so.
+Each entry in the ``plugins`` sequence names a plugin shared library with
+``path`` and lists the arguments to pass to it in ``params``. An entry may
+also set ``enabled``, ``load_order`` and ``config``; see
+:file:`plugin.yaml` for the full format.
+
+The first entry is for a plugin named my-plugin.so.
 It contains three arguments that are to be passed to that plugin's
-initialization routine. The second configuration is for a plugin
+initialization routine. The second entry is for a plugin
 named some-plugin.so; it contains three arguments. The last argument,
 $proxy.config.http.cache.on, is actually a configuration variable.
 Traffic Server will look up the specified configuration variable
 and substitute its value.
 
 Plugins are loaded and initialized by Traffic Server in the order
-they appear in the :file:`plugin.config` file.
+they appear in the :file:`plugin.yaml` file, unless an entry sets
+``load_order``.
 
 .. _developer-tsapi-plugin-init:
 
@@ -166,7 +179,7 @@ notification.
 Files
 =====
 
-:file:`plugin.config`,
+:file:`plugin.yaml`,
 :file:`records.yaml`
 
 See Also

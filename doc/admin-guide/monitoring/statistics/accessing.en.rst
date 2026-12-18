@@ -65,9 +65,12 @@ Enabling Stats Over HTTP
 ------------------------
 
 To enable the :ref:`admin-plugins-stats-over-http` plugin, you must add the
-following to your :file:`plugin.config`::
+following entry to your :file:`plugin.yaml`:
 
-    stats_over_http.so
+.. code-block:: yaml
+
+   plugins:
+     - path: stats_over_http.so
 
 Once the plugin is enabled and |TS| has reloaded, you can test that it is
 working properly by issuing a simple HTTP request with ``curl``. Assuming your
@@ -82,11 +85,16 @@ configured |TS| to only listen on a specific interface, or to use a different
 port, you may need to adjust the URL in the command above.
 
 If you wish to have the stats made available at a non-default path, then that
-path should be given as the sole argument to the plugin, as so::
+path should be given as the sole argument to the plugin, as so:
 
-    stats_over_http.so 81c075bc0cca1435ea899ba4ad72766b
+.. code-block:: yaml
 
-The above :file:`plugin.config` entry will result in your |TS| statistics being
+   plugins:
+     - path: stats_over_http.so
+       params:
+         - 81c075bc0cca1435ea899ba4ad72766b
+
+The above :file:`plugin.yaml` entry will result in your |TS| statistics being
 located at ``/81c075bc0cca1435ea899ba4ad72766b`` on any host and port on which
 you have your |TS| instance listening.
 

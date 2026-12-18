@@ -32,9 +32,12 @@ These can be used to diagnose issues like excessive load or networking performan
 Installation
 ============
 
-To enable this plugin, build with experimental plugin support add to the :file:`plugin.config` file::
+To enable this plugin, build with experimental plugin support add to the :file:`plugin.yaml` file:
 
-    system_stats.so
+.. code-block:: yaml
+
+   plugins:
+     - path: system_stats.so
 
 Caveats
 =======

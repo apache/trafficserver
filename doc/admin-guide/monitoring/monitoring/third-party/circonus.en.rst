@@ -42,9 +42,14 @@ Enable Stats Over HTTP
 
 Follow the directions in the :ref:`admin-plugins-stats-over-http` chapter to
 configure the plugin. At a bare minimum, you will need to add the plugin to
-:file:`plugin.config`. For this guide, we will assume the following entry::
+:file:`plugin.yaml`. For this guide, we will assume the following entry:
 
-    stats_over_http.so _statistics
+.. code-block:: yaml
+
+   plugins:
+     - path: stats_over_http.so
+       params:
+         - _statistics
 
 This enables the plugin and makes |TS| statistics available at the path
 ``/_statistics``. For production environments, you are strongly encouraged to

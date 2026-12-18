@@ -51,10 +51,15 @@ the :ref:`Stats Over HTTP plugin <admin-plugins-stats-over-http>` and that the
 machine from which you run :program:`traffic_top` is able to access the HTTP(S)
 end point for the plugin.
 
-If, for example, you have the following entry in your :file:`plugin.config` to
-enable the plugin::
+If, for example, you have the following entry in your :file:`plugin.yaml` to
+enable the plugin:
 
-    stats_over_http.so statistics
+.. code-block:: yaml
+
+   plugins:
+     - path: stats_over_http.so
+       params:
+         - statistics
 
 And your |TS| node is accessible using the hostname ``ats.example.tld``
 (listening on port 80), then you would run :program:`traffic_top` as follows::

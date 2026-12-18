@@ -36,12 +36,15 @@ Plugin Configuration
 ====================
 
 The plugin is configured as a global plugin and requires a path to a YAML
-configuration file. Load the plugin by adding a line to the
-:file:`plugin.config`:
+configuration file. Load the plugin by adding an entry to
+:file:`plugin.yaml`:
 
-.. code-block:: text
+.. code-block:: yaml
 
-   connection_exempt_list.so /path/to/exempt_list.yaml
+   plugins:
+     - path: connection_exempt_list.so
+       params:
+         - /path/to/exempt_list.yaml
 
 Configuration File Format
 ==========================
@@ -77,11 +80,14 @@ Example Usage
         - 127.0.0.1
         - ::1
 
-2. Enable the plugin in :file:`plugin.config`:
+2. Enable the plugin in :file:`plugin.yaml`:
 
-   .. code-block:: text
+   .. code-block:: yaml
 
-      connection_exempt_list.so /opt/ats/etc/trafficserver/exempt_localhost.yaml
+      plugins:
+        - path: connection_exempt_list.so
+          params:
+            - /opt/ats/etc/trafficserver/exempt_localhost.yaml
 
 3. Configure per-client connection limits in :file:`records.yaml`:
 
@@ -100,4 +106,4 @@ See Also
 
 * :ts:cv:`proxy.config.net.per_client.max_connections_in`
 * :ts:cv:`proxy.config.http.per_client.connection.exempt_list`
-* :doc:`../files/plugin.config.en`
+* :doc:`../files/plugin.yaml.en`
