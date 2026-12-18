@@ -298,19 +298,6 @@ public:
     sent_cert = send_the_cert;
   }
 
-  void set_ca_cert_file(std::string_view file, std::string_view dir);
-
-  const char *
-  get_ca_cert_file()
-  {
-    return _ca_cert_file.get();
-  }
-  const char *
-  get_ca_cert_dir()
-  {
-    return _ca_cert_dir.get();
-  }
-
   // TLSEventSupport
   /// Reenable the VC after a pre-accept or SNI hook is called.
   void            reenable(int event = TS_EVENT_CONTINUE) override;
@@ -435,10 +422,6 @@ private:
   int sent_cert = 0;
 
   int64_t redoWriteSize = 0;
-
-  // Null-terminated string, or nullptr if there is no SNI server name.
-  std::unique_ptr<char[]> _ca_cert_file;
-  std::unique_ptr<char[]> _ca_cert_dir;
 
   ReadWriteEventIO async_ep{};
 

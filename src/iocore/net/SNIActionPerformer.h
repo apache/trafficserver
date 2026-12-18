@@ -38,7 +38,7 @@
 
 struct ClientTrust;
 
-class SSLNetVConnection;
+class NetVConnection;
 
 class ControlQUIC : public ActionItem
 {
@@ -202,11 +202,11 @@ private:
   std::vector<OpId> fnArrIndexes;
 
   /// tunnel_route destination callback array.
-  static std::array<std::function<std::string(std::string_view,    // destination view
-                                              size_t,              // The start position for any relevant tunnel_route variable.
-                                              const Context &,     // Context
-                                              SSLNetVConnection *, // Net vc to get the port.
-                                              bool &               // Whether the port is derived from information on the wire.
+  static std::array<std::function<std::string(std::string_view, // destination view
+                                              size_t,           // The start position for any relevant tunnel_route variable.
+                                              const Context &,  // Context
+                                              NetVConnection *, // Net vc to get the port.
+                                              bool &            // Whether the port is derived from information on the wire.
                                               )>,
                     OpId::MAX>
     fix_destination;

@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <memory>
 #include <new>
+#include <string>
 #include <vector>
 
 namespace
@@ -304,6 +305,28 @@ TEST_CASE("_clear() releases the raw extension list of a recycled connection", "
     size_t cleared_count = 0;
     CHECK(snis->_get_raw_extension_types(cleared_count) == nullptr);
     CHECK(cleared_count == 0);
+    snis = ::new (storage) RecycledTLSSNISupport;
+  }
+  std::destroy_at(snis);
+  ::operator delete(storage, std::align_val_t{alignof(RecycledTLSSNISupport)});
+}
+
+TEST_CASE("_clear() releases the verify_client_ca_certs override of a recycled connection", "[TLSSNISupport]")
+{
+  // Too long for the small string buffer, so each path is on the heap.
+  std::string const ca_file(256, 'f');
+  std::string const ca_dir(256, 'd');
+
+  // Recycled as in the test above. LeakSanitizer reports the paths if _clear() does not release them.
+  void *storage = ::operator new(sizeof(RecycledTLSSNISupport), std::align_val_t{alignof(RecycledTLSSNISupport)});
+  auto *snis    = ::new (storage) RecycledTLSSNISupport;
+  for (int i = 0; i < 4; ++i) {
+    snis->hints_from_sni.verify_client_ca_file.emplace(ca_file);
+    snis->hints_from_sni.verify_client_ca_dir.emplace(ca_dir);
+
+    snis->_clear();
+    CHECK_FALSE(snis->hints_from_sni.verify_client_ca_file.has_value());
+    CHECK_FALSE(snis->hints_from_sni.verify_client_ca_dir.has_value());
     snis = ::new (storage) RecycledTLSSNISupport;
   }
   std::destroy_at(snis);
