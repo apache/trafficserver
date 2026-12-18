@@ -37,7 +37,7 @@ import yaml
 
 from ..process import ManagedProcess, return_codes
 from ..utils import tcp_open
-from .ats_config import ATSConfigError, format_plugin_entry, merge_flat_records, write_yaml
+from .ats_config import ATSConfigError, format_plugin_entry, merge_flat_records, plugin_yaml_document, write_yaml
 from .context import CommandResult, ProceduralContext
 
 
@@ -113,7 +113,7 @@ class ATS:
         "hosting_config": "hosting.config",
         "ip_allow_lines": "ip_allow.yaml",
         "parent_config": "parent.config",
-        "plugin_config": "plugin.config",
+        "plugin_config": "plugin.yaml",
         "remap_config": "remap.config",
         "remap_yaml_lines": "remap.yaml",
         "splitdns_config": "splitdns.config",
@@ -332,6 +332,8 @@ class ATS:
 
     @property
     def plugin_config(self) -> ConfigFile:
+        """Global plugins as command lines, a plugin followed by its arguments, written to plugin.yaml."""
+
         return self._line_config("plugin_config")
 
     @property
@@ -570,6 +572,15 @@ class ATS:
 
         copies = self._config.setdefault("copy_to_config_dir", [])
         copies.extend({"source": str(path), "destination": Path(path).name} for path in paths)
+
+    def use_legacy_plugin_config(self) -> None:
+        """Write :attr:`plugin_config` to a legacy plugin.config and write no plugin.yaml.
+
+        With only plugin.config present, ATS reads that deprecated format, which
+        tests of its parsing and of its deprecation warning need.
+        """
+
+        self._config["legacy_plugin_config"] = True
 
     def copy_to_ssl(self, *paths: str | Path) -> None:
         """Copy certificate material into ATS's SSL directory on start.
@@ -1079,6 +1090,23 @@ class ATS:
                 raise ATSConfigError(f"TLS file does not exist: {source}")
             shutil.copy2(source, paths["ssl"] / source.name)
 
+    @staticmethod
+    def _supplies_plugin_yaml(config: Mapping[str, Any], config_dir: Path) -> bool:
+        """Whether the test provides its own plugin.yaml, which the default empty one must not replace.
+
+        A test may write plugin.yaml as an inline file, make it a directory by
+        writing a file beneath it, or place a symbolic link there before start.
+        Writing through such a link would create its missing target.
+
+        :param config: Staged configuration in the ``urtest.ats`` schema.
+        :param config_dir: The run root's configuration directory.
+        """
+
+        plugin_yaml = config_dir / "plugin.yaml"
+        if plugin_yaml.is_symlink() or plugin_yaml.exists():
+            return True
+        return any(Path(str(name)).parts[:1] == ("plugin.yaml",) for name in config.get("inline_config_files", {}))
+
     def _write_configs(self, config: Mapping[str, Any], paths: dict[str, Path]) -> None:
         """Write plugin, remap, and the other staged configuration files into the run root.
 
@@ -1087,8 +1115,12 @@ class ATS:
         """
 
         config_dir = paths["config"]
-        plugin_lines = [format_plugin_entry(self.replace_placeholders(entry)) for entry in config.get("plugin_config", [])]
-        (config_dir / "plugin.config").write_text("\n".join(plugin_lines) + ("\n" if plugin_lines else ""))
+        plugin_entries = [self.replace_placeholders(entry) for entry in config.get("plugin_config", [])]
+        if config.get("legacy_plugin_config"):
+            lines = [format_plugin_entry(entry) for entry in plugin_entries]
+            (config_dir / "plugin.config").write_text("\n".join(lines) + ("\n" if lines else ""))
+        elif plugin_entries or not self._supplies_plugin_yaml(config, config_dir):
+            write_yaml(config_dir / "plugin.yaml", plugin_yaml_document(plugin_entries))
         for plugin_value in config.get("copy_custom_plugin", []):
             source = self._context.runtime.resolve_artifact(self._test_directory, str(plugin_value))
             if not source.is_file():
