@@ -36,6 +36,7 @@ extern "C" {
 
 #include <chrono>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <thread>
 
@@ -60,6 +61,10 @@ public:
 
   sockaddr const *get_addr() const;
 
+  // Writes the server's certificate as PEM to a file the server removes when it is destroyed, and returns the file's
+  // absolute path. A client that trusts this file accepts the server's signature.
+  char const *create_cert_file();
+
   // Waits for the server to finish, then reports whether it took a client connection and began a TLS handshake on it,
   // so that a failed connect is the client's rejection rather than a server that never served.
   bool wait_for_handshake_attempt();
@@ -76,5 +81,6 @@ private:
   sockaddr_in   _addr{};
   bool          _accepted{false};
   std::thread   _thread;
+  std::string   _cert_file;
 };
 } // namespace inknet_test
