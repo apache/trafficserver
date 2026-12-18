@@ -153,3 +153,33 @@ TEST_CASE("Deleting an EThread closes its wakeup descriptors", "[iocore]")
     }
   }
 }
+
+#if !TS_USE_MALLOC_ALLOCATOR
+TEST_CASE("Deleting an EThread returns cached objects to their allocator", "[iocore][freelist]")
+{
+  struct InspectableAllocator : Allocator {
+    using Allocator::Allocator;
+
+    auto
+    used() const
+    {
+      return fl->used;
+    }
+  };
+
+  InspectableAllocator events{"test-thread-event-freelist", sizeof(void *)};
+  InspectableAllocator buffers{"test-thread-io-freelist", sizeof(void *)};
+  auto const           events_before  = events.used();
+  auto const           buffers_before = buffers.used();
+  {
+    EThread thread(DEDICATED, -1);
+    thread.eventAllocator.push(events, events.alloc_void());
+    thread.eventAllocator.push(events, events.alloc_void());
+    thread.ioAllocator.push(buffers, buffers.alloc_void());
+    CHECK(events.used() == events_before + 2);
+    CHECK(buffers.used() == buffers_before + 1);
+  }
+  CHECK(events.used() == events_before);
+  CHECK(buffers.used() == buffers_before);
+}
+#endif

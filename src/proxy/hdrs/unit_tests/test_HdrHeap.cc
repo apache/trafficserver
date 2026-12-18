@@ -161,21 +161,6 @@ struct PfreelistGuard {
 extern Allocator hdrHeapAllocator;
 extern Allocator strHeapAllocator;
 
-namespace
-{
-// Mirror the per-thread-freelist branch of the THREAD_FREE macro: push the block
-// onto the freelist and account the free with the same metered call the macro
-// uses (UPDATE_FREE_METRICS).
-void
-freelist_push(Allocator &a, ProxyAllocator &l, void *p)
-{
-  *reinterpret_cast<char **>(p) = reinterpret_cast<char *>(l.freelist);
-  l.freelist                    = p;
-  l.allocated++;
-  a.increment_for_free();
-}
-} // namespace
-
 // Regression test for the hdrHeap/hdrStrHeap allocator inuse underflow. These two
 // allocators are plain Allocator globals whose objects are allocated with no
 // constructor arguments, so THREAD_ALLOC resolves to the non-templated
@@ -218,7 +203,7 @@ TEST_CASE("allocator inuse stays balanced across freelist reuse", "[proxy][hdrhe
     // (inuse--) then reuses it (which must inuse++). Without the fix the reuse
     // does not re-increment and inuse marches negative.
     for (int i = 0; i < 1000; ++i) {
-      freelist_push(*c.allocator, l, p);
+      l.push(*c.allocator, p);
       low = std::min(low, inuse->load());
       p   = thread_alloc(*c.allocator, l);
       REQUIRE(p != nullptr);
