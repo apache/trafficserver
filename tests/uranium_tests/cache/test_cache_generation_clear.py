@@ -58,7 +58,7 @@ def request_object(gold_name: str, *, _ats: ATS, _curl: Curl, object_id: uuid.UU
     result = _curl.run_for(
         _ats,
         (
-            f"--verbose --output /dev/null --header 'x-debug: {XDEBUG_HEADER}' "
+            f"--verbose --no-progress-meter --output /dev/null --header 'x-debug: {XDEBUG_HEADER}' "
             f"'http://127.0.0.1:{_ats.http_port}/default/cache/10/{object_id}'"
         ),
     )
