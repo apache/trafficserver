@@ -27,8 +27,10 @@
 #include "mgmt/config/ConfigContextDiags.h"
 #include "swoc/swoc_file.h"
 
+#include "config/hosting.h"
+#include "records/LegacyConfigFiles.h"
+#include "swoc/TextView.h"
 #include "tscore/HostLookup.h"
-#include "tscore/Tokenizer.h"
 #include "tscore/Filenames.h"
 #include "tsutil/DbgCtl.h"
 
@@ -135,54 +137,24 @@ CacheHostMatcher::Match(std::string_view rdata, CacheHostResult *result) const
   }
 }
 
-//
-// char* CacheHostMatcher::NewEntry(bool domain_record,
-//          char* match_data, char* match_info, int line_num)
-//
-//   Creates a new host/domain record
-//
-
-void
-CacheHostMatcher::NewEntry(matcher_line *line_info)
+bool
+CacheHostMatcher::NewEntry(config::HostingRule const &rule, std::string &error)
 {
-  CacheHostRecord *cur_d;
-  int              errNo;
-  char            *match_data;
-
-  // Make sure space has been allocated
+  // Make sure space has been allocated and that we do not overrun the array.
   ink_assert(num_el >= 0);
-  ink_assert(array_len >= 0);
-
-  // Make sure we do not overrun the array;
   ink_assert(num_el < array_len);
 
-  match_data = line_info->line[1][line_info->dest_entry];
+  CacheHostRecord *cur_d = data_array + num_el;
 
-  // Make sure that the line_info is not bogus
-  ink_assert(line_info->dest_entry < MATCHER_MAX_TOKENS);
-  ink_assert(match_data != nullptr);
-
-  // Remove our consumed label from the parsed line
-  if (line_info->dest_entry < MATCHER_MAX_TOKENS) {
-    line_info->line[0][line_info->dest_entry] = nullptr;
+  if (cur_d->Init(rule.volumes, type, error) != 0) {
+    return false;
   }
-  line_info->num_el--;
-
-  // Fill in the parameter info
-  cur_d = data_array + num_el;
-  errNo = cur_d->Init(line_info, type);
-
-  if (errNo) {
-    // There was a problem so undo the effects this function
-    memset(static_cast<void *>(cur_d), 0, sizeof(CacheHostRecord));
-    return;
-  }
-  Dbg(dbg_ctl_cache_hosting, "hostname: %s, host record: %p", match_data, cur_d);
-  // Fill in the matching info
-  host_lookup->NewEntry(match_data, (line_info->type == MATCH_DOMAIN) ? true : false, cur_d);
+  Dbg(dbg_ctl_cache_hosting, "%s: %s, host record: %p", rule.match == config::HostingMatchType::DOMAIN_NAME ? "domain" : "hostname",
+      rule.name.c_str(), cur_d);
+  host_lookup->NewEntry(rule.name, rule.match == config::HostingMatchType::DOMAIN_NAME, cur_d);
 
   num_el++;
-  return;
+  return true;
 }
 
 /*************************************************************
@@ -191,16 +163,13 @@ CacheHostMatcher::NewEntry(matcher_line *line_info)
 
 CacheHostTable::CacheHostTable(Cache *c, CacheType typ, ConfigContext ctx)
 {
-  ats_scoped_str config_path;
-
   type         = typ;
   cache        = c;
   matcher_name = "[CacheHosting]";
 
-  config_path = RecConfigReadConfigPath("proxy.config.cache.hosting_filename");
-  ink_release_assert(config_path);
+  std::string const config_path = resolve_legacy_config_path(ts::filename::HOSTING);
 
-  m_numEntries = this->BuildTable(config_path, ctx);
+  m_numEntries = this->BuildTable(config_path.c_str(), ctx);
 }
 
 CacheHostTable::~CacheHostTable() {}
@@ -229,94 +198,62 @@ CacheHostTable::Match(std::string_view rdata, CacheHostResult *result) const
   hostMatch->Match(rdata, result);
 }
 
-int fstat_wrapper(int fd, struct stat *s);
-
-// int ControlMatcher::BuildTable() {
-//
-//    Reads the cache.config file and build the records array
-//      from it
-//
-int
-CacheHostTable::BuildTableFromString(const char *config_file_path, char *file_buf, ConfigContext ctx)
+void
+CacheHostTable::fail_load(ConfigContext ctx, const char *config_file_path, std::string_view reason)
 {
-  CfgLoadLog(ctx, DL_Note, "%s loading ...", ts::filename::HOSTING);
+  m_load_failed = true;
+  hostMatch.reset();
+  CfgLoadFail(ctx, "%s failed to load: %.*s", config_file_path, static_cast<int>(reason.size()), reason.data());
+}
 
-  // Table build locals
-  Tokenizer      bufTok("\n");
-  tok_iter_state i_state;
-  const char    *tmp         = nullptr;
-  matcher_line  *first       = nullptr;
-  matcher_line  *current     = nullptr;
-  matcher_line  *last        = nullptr;
-  int            line_num    = 0;
-  int            second_pass = 0;
-  int            numEntries  = 0;
-  const char    *errPtr      = nullptr;
+int
+CacheHostTable::BuildTable(const char *config_file_path, ConfigContext ctx)
+{
+  CfgLoadLog(ctx, DL_Note, "%s loading ...", config_file_path);
 
-  // type counts
-  int hostDomain = 0;
-
-  if (bufTok.Initialize(file_buf, SHARE_TOKS | ALLOW_EMPTY_TOKS) == 0) {
-    // We have an empty file
-    /* no hosting customers -- put all the volumes in the
-       generic table */
-    if (gen_host_rec.Init(type)) {
-      CfgLoadLog(ctx, DL_Warning, "Problems encountered while initializing the Generic Volume");
-    }
+  // Startup refuses an ambiguous pair of hosting files, but either one can appear after
+  // startup. Keep the active volume assignments rather than switch to the YAML file.
+  if (std::string const conflict = legacy_config_conflict(ts::filename::HOSTING); !conflict.empty()) {
+    fail_load(ctx, config_file_path, conflict);
     return 0;
   }
 
-  // First get the number of entries
-  tmp = bufTok.iterFirst(&i_state);
-  while (tmp != nullptr) {
-    line_num++;
+  std::error_code ec;
+  std::string     content{swoc::file::load(swoc::file::path{config_file_path}, ec)};
 
-    // skip all blank spaces at beginning of line
-    while (*tmp && isspace(*tmp)) {
-      tmp++;
+  if (ec) {
+    if (ec.value() != ENOENT) {
+      fail_load(ctx, config_file_path, strerror(ec.value()));
+      return 0;
     }
-
-    if (*tmp != '#' && *tmp != '\0') {
-      current = static_cast<matcher_line *>(ats_malloc(sizeof(matcher_line)));
-      errPtr  = parseConfigLine(const_cast<char *>(tmp), current, &config_tags);
-
-      if (errPtr != nullptr) {
-        CfgLoadLog(ctx, DL_Warning, "%s discarding %s entry at line %d : %s", matcher_name, config_file_path, line_num, errPtr);
-        ats_free(current);
-      } else {
-        // Line parsed ok.  Figure out what the destination
-        //  type is and link it into our list
-        numEntries++;
-        current->line_num = line_num;
-
-        switch (current->type) {
-        case MATCH_HOST:
-        case MATCH_DOMAIN:
-          hostDomain++;
-          break;
-        case MATCH_NONE:
-        default:
-          ink_assert(0);
-        }
-
-        if (first == nullptr) {
-          ink_assert(last == nullptr);
-          first = current;
-          last  = current;
-        } else {
-          last->next = current;
-          last       = current;
-        }
-      }
-    }
-    tmp = bufTok.iterNext(&i_state);
+    // Without a hosting file every volume serves every origin, as with an empty one.
+    CfgLoadLog(ctx, DL_Warning, "Cannot open the config file: %s - %s", config_file_path, strerror(ec.value()));
+    content.clear();
   }
 
-  // Make we have something to do before going on
-  if (numEntries == 0) {
-    /* no hosting customers -- put all the volumes in the
-       generic table */
+  // A lone hosting.config, or a .config file named by the filename record, is still
+  // read in the legacy line format; check_legacy_config_files() warned about it.
+  bool const            is_legacy = swoc::TextView{config_file_path}.ends_with(".config");
+  config::HostingParser parser;
+  auto const            parsed = is_legacy ? parser.parse_legacy_content(content) : parser.parse_content(content);
 
+  if (!parsed.ok()) {
+    std::string reason;
+
+    for (auto const &annotation : parsed.errata) {
+      if (!reason.empty()) {
+        reason += "; ";
+      }
+      reason += annotation.text();
+    }
+    fail_load(ctx, config_file_path, reason);
+    return 0;
+  }
+
+  config::HostingConfig const &config = parsed.value;
+
+  if (!config.has_default && config.rules.empty()) {
+    // No hosting customers: every volume of this cache type is generic.
     if (gen_host_rec.Init(type)) {
       CfgLoadLog(ctx, DL_Warning, "Problems encountered while initializing the Generic Volume");
     }
@@ -324,87 +261,36 @@ CacheHostTable::BuildTableFromString(const char *config_file_path, char *file_bu
     return 0;
   }
 
-  if (hostDomain > 0) {
+  std::string error;
+
+  if (!config.rules.empty()) {
     hostMatch = std::make_unique<CacheHostMatcher>(matcher_name, type);
-    hostMatch->AllocateSpace(hostDomain);
-  }
-  // Traverse the list and build the records table
-  int generic_rec_initd = 0;
-  current               = first;
-  while (current != nullptr) {
-    second_pass++;
-    if ((current->type == MATCH_DOMAIN) || (current->type == MATCH_HOST)) {
-      char *match_data = current->line[1][current->dest_entry];
-      ink_assert(match_data != nullptr);
-
-      if (!strcasecmp(match_data, "*")) {
-        // generic volume - initialize the generic hostrecord */
-        // Make sure that the line_info is not bogus
-        ink_assert(current->dest_entry < MATCHER_MAX_TOKENS);
-
-        // Remove our consumed label from the parsed line
-        if (current->dest_entry < MATCHER_MAX_TOKENS) {
-          current->line[0][current->dest_entry] = nullptr;
-        } else {
-          CfgLoadLog(ctx, DL_Warning, "Problems encountered while initializing the Generic Volume");
-        }
-
-        current->num_el--;
-        if (!gen_host_rec.Init(current, type)) {
-          generic_rec_initd = 1;
-        } else {
-          CfgLoadLog(ctx, DL_Warning, "Problems encountered while initializing the Generic Volume");
-        }
-
-      } else {
-        hostMatch->NewEntry(current);
+    hostMatch->AllocateSpace(static_cast<int>(config.rules.size()));
+    for (auto const &rule : config.rules) {
+      if (!hostMatch->NewEntry(rule, error)) {
+        fail_load(ctx, config_file_path, "rule for '" + rule.name + "' at line " + std::to_string(rule.line) + ": " + error);
+        return 0;
       }
-    } else {
-      CfgLoadLog(ctx, DL_Warning, "%s discarding %s entry with unknown type at line %d", matcher_name, config_file_path,
-                 current->line_num);
     }
-
-    // Deallocate the parsing structure
-    last    = current;
-    current = current->next;
-    ats_free(last);
   }
 
-  CfgLoadLog(ctx, DL_Note, "%s finished loading", ts::filename::HOSTING);
-
-  if (!generic_rec_initd) {
+  if (config.has_default) {
+    if (gen_host_rec.Init(config.default_volumes, type, error) != 0) {
+      fail_load(ctx, config_file_path, "default volumes: " + error);
+      return 0;
+    }
+  } else {
     const char *cache_type = (type == CacheType::HTTP) ? "http" : "mixt";
     CfgLoadLog(ctx, DL_Warning, "No Volumes specified for Generic Hostnames for %s documents: %s cache will be disabled",
                cache_type, cache_type);
   }
 
-  ink_assert(second_pass == numEntries);
+  CfgLoadLog(ctx, DL_Note, "%s finished loading", ts::filename::HOSTING);
 
   if (dbg_ctl_matcher.on()) {
     Print();
   }
-  return numEntries;
-}
-
-int
-CacheHostTable::BuildTable(const char *config_file_path, ConfigContext ctx)
-{
-  std::error_code ec;
-  std::string     content{swoc::file::load(swoc::file::path{config_file_path}, ec)};
-
-  if (ec) {
-    switch (ec.value()) {
-    case ENOENT:
-      CfgLoadLog(ctx, DL_Warning, "Cannot open the config file: %s - %s", config_file_path, strerror(ec.value()));
-      break;
-    default:
-      CfgLoadFail(ctx, "%s failed to load: %s", config_file_path, strerror(ec.value()));
-      gen_host_rec.Init(type);
-      return 0;
-    }
-  }
-
-  return BuildTableFromString(config_file_path, content.data(), ctx);
+  return static_cast<int>(config.rules.size());
 }
 
 int
@@ -447,110 +333,57 @@ CacheHostRecord::Init(CacheType typ)
 }
 
 int
-CacheHostRecord::Init(matcher_line *line_info, CacheType typ)
+CacheHostRecord::Init(std::vector<int> const &volumes, CacheType typ, std::string &error)
 {
-  int                    i, j;
   extern Queue<CacheVol> cp_list;
-  int                    is_vol_present = 0;
-  char                   config_file[PATH_NAME_MAX];
 
-  RecGetRecordString("proxy.config.cache.hosting_filename", config_file, PATH_NAME_MAX);
-  type = typ;
-  for (i = 0; i < MATCHER_MAX_TOKENS; i++) {
-    char *label = line_info->line[0][i];
-    if (!label) {
-      continue;
-    }
-    char *val;
+  std::vector<CacheVol *> selected;
+  int                     total_stripes = 0;
 
-    if (!strcasecmp(label, "volume")) {
-      /* parse the list of volumes */
-      val              = ats_strdup(line_info->line[1][i]);
-      char     *vol_no = val;
-      char     *s      = val;
-      int       volume_number;
-      CacheVol *cachep;
+  for (int const volume_number : volumes) {
+    CacheVol *match   = nullptr;
+    bool      present = false;
 
-      /* first find out the number of volumes */
-      while (*s) {
-        if (*s == ',') {
-          num_cachevols++;
-          s++;
-          if (!(*s)) {
-            const char *errptr = "A volume number expected";
-            Warning("%s discarding %s entry at line %d :%s", "[CacheHosting]", config_file, line_info->line_num, errptr);
-            ats_free(val);
-            return -1;
-          }
+    for (CacheVol *cachep = cp_list.head; cachep; cachep = cachep->link.next) {
+      if (cachep->vol_number == volume_number) {
+        present = true;
+        if (cachep->scheme == typ) {
+          match = cachep;
+          break;
         }
-        if ((*s < '0') || (*s > '9')) {
-          Warning("%s discarding %s entry at line %d : bad token [%c]", "[CacheHosting]", config_file, line_info->line_num, *s);
-          ats_free(val);
-          return -1;
-        }
-        s++;
       }
-      s = val;
-      num_cachevols++;
-      cp = static_cast<CacheVol **>(ats_malloc(num_cachevols * sizeof(CacheVol *)));
-      memset(cp, 0, num_cachevols * sizeof(CacheVol *));
-      num_cachevols = 0;
-      while (true) {
-        char c = *s;
-        if ((c == ',') || (c == '\0')) {
-          *s            = '\0';
-          volume_number = atoi(vol_no);
-
-          cachep = cp_list.head;
-          for (; cachep; cachep = cachep->link.next) {
-            if (cachep->vol_number == volume_number) {
-              is_vol_present = 1;
-              if (cachep->scheme == type) {
-                Dbg(dbg_ctl_cache_hosting, "Host Record: %p, Volume: %d, size: %ld", this, volume_number,
-                    (static_cast<long>(cachep->size * STORE_BLOCK_SIZE)));
-                cp[num_cachevols] = cachep;
-                num_cachevols++;
-                num_vols += cachep->num_vols;
-                break;
-              }
-            }
-          }
-          if (!is_vol_present) {
-            Warning("%s discarding %s entry at line %d : bad volume number [%d]", "[CacheHosting]", config_file,
-                    line_info->line_num, volume_number);
-            ats_free(val);
-            return -1;
-          }
-          if (c == '\0') {
-            break;
-          }
-          vol_no = s + 1;
-        }
-        s++;
-      }
-      ats_free(val);
-
-      break;
     }
+    if (!present) {
+      error = "volume " + std::to_string(volume_number) + " is not configured in " + ts::filename::STORAGE;
+      return -1;
+    }
+    if (match == nullptr) {
+      error = "volume " + std::to_string(volume_number) + " does not use the http scheme";
+      return -1;
+    }
+    Dbg(dbg_ctl_cache_hosting, "Host Record: %p, Volume: %d, size: %ld", this, volume_number,
+        static_cast<long>(match->size * STORE_BLOCK_SIZE));
+    selected.push_back(match);
+    total_stripes += match->num_vols;
+  }
 
-    Warning("%s discarding %s entry at line %d : bad token [%s]", "[CacheHosting]", config_file, line_info->line_num, label);
+  if (total_stripes == 0) {
+    error = "the listed volumes have no stripes";
     return -1;
   }
 
-  if (i == MATCHER_MAX_TOKENS) {
-    Warning("%s discarding %s entry at line %d : No volumes specified", "[CacheHosting]", config_file, line_info->line_num);
-    return -1;
-  }
+  type          = typ;
+  num_cachevols = static_cast<int>(selected.size());
+  num_vols      = total_stripes;
+  cp            = static_cast<CacheVol **>(ats_malloc(num_cachevols * sizeof(CacheVol *)));
+  stripes       = static_cast<StripeSM **>(ats_malloc(num_vols * sizeof(StripeSM *)));
 
-  if (!num_vols) {
-    return -1;
-  }
-  stripes     = static_cast<StripeSM **>(ats_malloc(num_vols * sizeof(StripeSM *)));
   int counter = 0;
-  for (i = 0; i < num_cachevols; i++) {
-    CacheVol *cachep = cp[i];
-    for (j = 0; j < cp[i]->num_vols; j++) {
-      stripes[counter++] = cachep->stripes[j];
+
+  for (int i = 0; i < num_cachevols; i++) {
+    cp[i] = selected[i];
+    for (int j = 0; j < selected[i]->num_vols; j++) {
+      stripes[counter++] = selected[i]->stripes[j];
     }
   }
   ink_assert(counter == num_vols);
@@ -577,8 +410,8 @@ destroyCacheHostRecord(CacheHostRecord *rec)
   delete rec;
 }
 
-// Build a CacheHostRecord for @volume= directive with comma-separated volumes
-// This reuses CacheHostRecord::Init() by constructing a minimal matcher_line
+// Build a CacheHostRecord for a comma separated volume list, as the remap @volume= directive and
+// proxy.config.cache.default_volumes give it.
 CacheHostRecord *
 createCacheHostRecord(const char *volume_str, char *errbuf, size_t errbufsize)
 {
@@ -587,33 +420,28 @@ createCacheHostRecord(const char *volume_str, char *errbuf, size_t errbufsize)
     return nullptr;
   }
 
-  CacheHostRecord *host_rec = new CacheHostRecord();
+  auto const volumes = config::parse_volume_list(volume_str);
 
-  // Build a minimal matcher_line structure with just the volume= directive
-  char         volume_key[] = "volume";
-  matcher_line ml;
-  memset(&ml, 0, sizeof(ml));
+  if (!volumes.ok()) {
+    std::string_view const reason =
+      volumes.errata.empty() ? std::string_view{"invalid volume list"} : volumes.errata.front().text();
 
-  ml.line[0][0] = volume_key;
-  ml.line[1][0] = const_cast<char *>(volume_str);
-  ml.num_el     = 1;
-  ml.dest_entry = -1;
-  ml.line_num   = 0;
-  ml.type       = MATCH_NONE;
-  ml.next       = nullptr;
+    snprintf(errbuf, errbufsize, "%.*s", static_cast<int>(reason.size()), reason.data());
+    return nullptr;
+  }
 
-  int result = host_rec->Init(&ml, CacheType::HTTP);
+  auto        host_rec = std::make_unique<CacheHostRecord>();
+  std::string error;
 
-  if (result != 0) {
-    delete host_rec;
-    snprintf(errbuf, errbufsize, "Failed to initialize volume record (check volume.config)");
+  if (host_rec->Init(volumes.value, CacheType::HTTP, error) != 0) {
+    snprintf(errbuf, errbufsize, "%s", error.c_str());
     return nullptr;
   }
 
   Dbg(dbg_ctl_cache_hosting, "Created remap volume record with %d volumes, %d stripes", host_rec->num_cachevols,
       host_rec->num_vols);
 
-  return host_rec;
+  return host_rec.release();
 }
 
 bool

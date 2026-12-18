@@ -219,13 +219,13 @@ not need to be the same size.
 
 To partition the cache according to hostname and domain:
 
-#. Enter a line in the :file:`hosting.config` file to
+#. Add a rule under ``hosting.rules`` in :file:`hosting.yaml` to
    allocate the volume(s) used for each origin server and/or domain.
-#. Assign a generic volume to use for content that does not belong to
-   any of the origin servers or domains listed in the file. If all
+#. List generic volumes under ``hosting.default`` to use for content that
+   does not belong to any of the origin servers or domains listed in the file. If all
    volumes for a particular origin server become corrupt, then Traffic
    Server will also use the generic volume to store content for that
-   origin server as per :file:`hosting.config`.
+   origin server as per :file:`hosting.yaml`.
 #. Run the command :option:`traffic_ctl config reload` to apply the configuration
    changes.
 

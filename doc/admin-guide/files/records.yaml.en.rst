@@ -3589,7 +3589,7 @@ Cache Control
    The volume selection priority order is:
 
    1. ``@volume=`` directive in :file:`remap.config` (highest priority)
-   2. Hostname matching in :file:`hosting.config`
+   2. Hostname matching in :file:`hosting.yaml`
    3. ``proxy.config.cache.default_volumes`` (if non-empty)
    4. All available cache volumes (lowest priority)
 
@@ -3598,7 +3598,7 @@ Cache Control
    matches.
 
    This is useful for scenarios where you want to restrict default caching to
-   specific volumes without configuring hostname patterns in :file:`hosting.config`.
+   specific volumes without configuring hostname patterns in :file:`hosting.yaml`.
    For example, you might want to reserve certain volumes for specific remap rules
    while having a different set of default volumes for all other traffic.
 

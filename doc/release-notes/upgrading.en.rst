@@ -38,6 +38,47 @@ caches by hostname, which includes browsers and curl, are unaffected. Sessions
 issued by a previous release may not resume after the upgrade and complete a
 full handshake instead. See :ref:`admin-mtls` for details.
 
+Configuration Files Moved to YAML
+---------------------------------
+
+The configuration files below have been replaced by YAML files. The old
+formats are deprecated: |TS| still reads an old file when it is the only one
+present, logging a warning with the :program:`traffic_ctl` command that
+converts it, but a future release will not. Because an upgrade can install the
+stock YAML file next to an old file, |TS| refuses to start when both are
+present, since it cannot tell which one holds the intended configuration. The
+message names each pair and its convert command. Run that command if the old
+file is the one to keep, check the result, and remove the old file. A reload
+that finds both files fails and keeps the active configuration.
+
+``ssl_multicert.config`` has been replaced by :file:`ssl_multicert.yaml`, which
+has a top-level ``ssl_multicert`` key holding a sequence of certificate entries.
+:ts:cv:`proxy.config.ssl.server.multicert.filename` now defaults to
+``ssl_multicert.yaml``. A value naming a ``.config`` file is read in the old
+format; after converting that file, set the record to the converted file.
+Convert an existing file with:
+
+.. code-block:: bash
+
+    traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml
+
+``hosting.config`` has been replaced by :file:`hosting.yaml`, which has a
+top-level ``hosting`` key holding the ``default`` volumes and a list of
+``rules`` that each match a ``hostname`` or a ``domain``. A ``hostname=*`` line
+becomes ``hosting.default``. ``proxy.config.cache.hosting_filename`` now
+defaults to ``hosting.yaml``. A value naming a ``.config`` file is read in the
+old format. Convert an existing file with:
+
+.. code-block:: bash
+
+    traffic_ctl config convert hosting hosting.config hosting.yaml
+
+Where earlier releases discarded an invalid ``hosting.config`` line with a
+warning and loaded the rest, an invalid hosting file in either format,
+including one naming a volume that :file:`storage.yaml` does not configure, now
+stops startup, and on :option:`traffic_ctl config reload` the previous
+assignments stay in effect.
+
 API Changes
 -----------
 
@@ -904,18 +945,6 @@ The following :file:`records.yaml` changes have been made:
   :ts:cv:`proxy.config.ssl.client.cert.filename` per remap rule or from a plugin will see
   outbound sessions pool per certificate, and so more outbound handshakes.  Set ``ip,host``
   explicitly to select what ``both`` selected before.
-
-The ``ssl_multicert.config`` file has been replaced with
-:file:`ssl_multicert.yaml`. The new file uses YAML format with a top-level
-``ssl_multicert`` key containing a sequence of certificate entries. Use
-``traffic_ctl config convert ssl_multicert`` to convert existing
-configuration files:
-
-.. code-block:: bash
-
-    traffic_ctl config convert ssl_multicert ssl_multicert.config ssl_multicert.yaml
-
-See :file:`ssl_multicert.yaml` for the new format documentation.
 
 The following changes have been made to the :file:`sni.yaml` file:
 

@@ -496,7 +496,7 @@ Cache Volume Selection
 
 The ``@volume`` directive allows you to override the default cache volume selection
 for specific remap rules, bypassing the hostname-based volume selection configured in
-:file:`hosting.config`. This provides fine-grained control over which cache volumes
+:file:`hosting.yaml`. This provides fine-grained control over which cache volumes
 are used for different URL patterns.
 
 Format
@@ -528,7 +528,7 @@ Examples
     # Single high-performance volume for critical services
     map https://checkout.example.com/ https://checkout-origin.example.com/ @volume=1
 
-    # Everything else gets the default volume allocations (hosting.config rules)
+    # Everything else gets the default volume allocations (hosting.yaml rules)
     map https://www.example.com/ https://origin.example.com/
 
 .. note::

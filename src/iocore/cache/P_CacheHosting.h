@@ -25,7 +25,6 @@
 #include "iocore/cache/CacheDefs.h"
 #include "mgmt/config/ConfigContext.h"
 #include "records/RecCore.h"
-#include "tscore/MatcherUtils.h"
 #include "tscore/HostLookup.h"
 #include "tsutil/Bravo.h"
 #include "tscore/Filenames.h"
@@ -42,9 +41,24 @@ struct CacheVol;
 struct CacheHostResult;
 struct Cache;
 
+namespace config
+{
+struct HostingRule;
+}
+
 struct CacheHostRecord {
+  /** Select every volume of cache type @a typ, as for origins when no hosting rules are configured. */
   int Init(CacheType typ);
-  int Init(matcher_line *line_info, CacheType typ);
+
+  /**
+   * Select the listed storage.yaml volumes.
+   *
+   * @param[in] volumes Volume ids, each of which must be configured with cache type @a typ.
+   * @param[in] typ The cache type the record serves.
+   * @param[out] error Why the volumes cannot be used, when this fails.
+   * @return 0 on success, -1 on failure, in which case the record is unchanged.
+   */
+  int Init(std::vector<int> const &volumes, CacheType typ, std::string &error);
 
   void UpdateMatch(CacheHostResult *r);
   void Print() const;
@@ -83,7 +97,14 @@ public:
   ~CacheHostMatcher();
 
   void AllocateSpace(int num_entries);
-  void NewEntry(matcher_line *line_info);
+  /**
+   * Add a host or domain rule.
+   *
+   * @param[in] rule The parsed hosting.yaml rule.
+   * @param[out] error Why the rule's volumes cannot be used, when this fails.
+   * @return Whether the rule was added.
+   */
+  bool NewEntry(config::HostingRule const &rule, std::string &error);
 
   void Match(std::string_view rdata, CacheHostResult *result) const;
   void Print() const;
@@ -229,8 +250,21 @@ public:
   CacheHostTable(Cache *c, CacheType typ, ConfigContext ctx = {});
   ~CacheHostTable();
 
+  /**
+   * Build the table from a hosting.yaml file.
+   *
+   * @param[in] config_file_path The hosting.yaml path.
+   * @param[in] ctx The reload context that load results are reported to.
+   * @return The number of host and domain rules.
+   */
   int BuildTable(const char *config_file_path, ConfigContext ctx = {});
-  int BuildTableFromString(const char *config_file_path, char *str, ConfigContext ctx = {});
+
+  /** Whether the hosting file could not be read or was invalid, so this table must not replace a working one. */
+  bool
+  load_failed() const
+  {
+    return m_load_failed;
+  }
 
   void Match(std::string_view rdata, CacheHostResult *result) const;
   void Print() const;
@@ -275,12 +309,14 @@ public:
 private:
   static int config_callback(const char *, RecDataT, RecData, void *);
 
-  CacheType                         type         = CacheType::HTTP;
-  Cache                            *cache        = nullptr;
-  int                               m_numEntries = 0;
+  void fail_load(ConfigContext ctx, const char *config_file_path, std::string_view reason);
+
+  CacheType                         type          = CacheType::HTTP;
+  Cache                            *cache         = nullptr;
+  int                               m_numEntries  = 0;
+  bool                              m_load_failed = false;
   CacheHostRecord                   gen_host_rec;
   std::unique_ptr<CacheHostMatcher> hostMatch    = nullptr;
-  const matcher_tags                config_tags  = {"hostname", "domain", nullptr, nullptr, nullptr, nullptr, false};
   const char                       *matcher_name = "unknown"; // Used for Debug/Warning/Error messages
 };
 

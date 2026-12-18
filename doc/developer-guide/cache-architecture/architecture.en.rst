@@ -70,7 +70,7 @@ persistent store.
 
 This storage is organized into a set of administrative units which are called :term:`cache volumes
 <cache volume>`. These are defined in :file:`storage.yaml`. Cache volumes can be assigned
-different properties in :file:`hosting.config`.
+different properties in :file:`hosting.yaml`.
 
 Cache volumes can be defined by a percentage of the total storage or as an absolute amount of
 storage. By default, each cache volume is spread across all of the cache spans for robustness. The
@@ -93,7 +93,7 @@ cached object is stored entirely in a single stripe, and therefore in a single
 cache span. Objects are never split across cache spans or volumes. Objects are
 assigned to a stripe (and in turn to a cache volume) automatically based on a
 hash of the URI used to retrieve the object from the :term:`origin server`. It
-is possible to configure this to a limited extent in :file:`hosting.config`,
+is possible to configure this to a limited extent in :file:`hosting.yaml`,
 which supports content from specific hosts or domain to be stored on specific
 cache volumes. It's also possible to control which cache spans (and hence,
 which cache stripes) are contained in a specific cache volume.
