@@ -541,7 +541,7 @@ class TestSectionConflicts:
         with section.branch(BranchKeyword.ELSE):
             pass
 
-        assert len(section._conflicts()) == 1
+        assert len(section.conflicts()) == 1
 
     def test_a_conflict_in_each_arm_is_reported_per_arm(self) -> None:
         section = CacheKeySection()
@@ -550,7 +550,7 @@ class TestSectionConflicts:
             with section.branch(keyword):
                 section.add(parse_statement("cache.url.query.remove", ['"b"']))
 
-        assert len(section._conflicts()) == 2
+        assert len(section.conflicts()) == 2
 
     def test_a_shared_statement_after_the_chain_is_the_later(self) -> None:
         section = CacheKeySection()
@@ -558,7 +558,7 @@ class TestSectionConflicts:
             section.add(parse_statement("cache.url.query.keep", ['"a"']))
         section.add(parse_statement("cache.url.query.remove", ['"b"']))
 
-        [error] = section._conflicts()
+        [error] = section.conflicts()
         assert error.statement.name == "cache.url.query.remove"
 
     def test_render_refuses_a_conflict(self) -> None:
