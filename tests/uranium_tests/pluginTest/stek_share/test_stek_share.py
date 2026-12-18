@@ -20,6 +20,7 @@ import ctypes
 import errno
 import os
 from pathlib import Path
+import platform
 import re
 import shlex
 import signal
@@ -34,6 +35,9 @@ from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceF
 from tools.uranium.services.service_utils import wait_for_file_lines
 
 TEST_DIRECTORY = Path(__file__).parent
+
+# tgkill syscall numbers by machine, for glibc before 2.30, which has no tgkill wrapper.
+SYS_TGKILL = {"x86_64": 234, "aarch64": 131}
 
 STEK_SHARE_CIPHER_SUITE = (
     "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
@@ -364,7 +368,11 @@ def send_sigterm_to_event_thread(pid: int) -> None:
     event_threads = [tid for name, tid in threads if name.startswith("[ET_NET")]
     assert event_threads, f"no event thread found among {threads}"
     libc = ctypes.CDLL(None, use_errno=True)
-    if libc.tgkill(pid, event_threads[0], signal.SIGTERM) != 0:
+    if hasattr(libc, "tgkill"):
+        result = libc.tgkill(pid, event_threads[0], signal.SIGTERM)
+    else:
+        result = libc.syscall(SYS_TGKILL[platform.machine()], pid, event_threads[0], signal.SIGTERM)
+    if result != 0:
         raise OSError(ctypes.get_errno(), "tgkill failed")
 
 
@@ -406,6 +414,8 @@ def test_stek_share_shutdown_during_init(ats_factory: ATSFactory, services: Serv
 
     if not sys.platform.startswith("linux"):
         pytest.skip("Driving startup needs Linux /proc, tgkill and FIFOs")
+    if not hasattr(ctypes.CDLL(None), "tgkill") and platform.machine() not in SYS_TGKILL:
+        pytest.skip(f"No tgkill wrapper in libc and no known tgkill syscall number for {platform.machine()}")
     _origin = configure_origin(services)
     _cluster_ports = [services.allocate_port() for _index in range(5)]
     fifo_path = ats_factory.run_directory / "stek_share_conf.fifo"
