@@ -109,21 +109,35 @@ HostConfiguration::add_compressible_content_type(swoc::TextView content_type)
 HostConfiguration *
 Configuration::find(const char *host, int host_length)
 {
-  HostConfiguration *host_configuration = host_configurations_[0];
-
-  if (host && host_length > 0 && host_configurations_.size() > 1) {
-    swoc::TextView host_view(host, host_length);
-
-    // Start from index 1 to skip the default configuration at index 0
-    for (size_t i = 1; i < host_configurations_.size(); ++i) {
-      if (host_configurations_[i]->host() == host_view) {
-        host_configuration = host_configurations_[i];
-        break;
-      }
-    }
+  if (host == nullptr || host_length <= 0) {
+    return host_configurations_[0];
   }
 
-  return host_configuration;
+  swoc::TextView host_view(host, host_length);
+  // A section name with a port applies to that port only, so try the full value first.
+  swoc::TextView name{host_view};
+
+  if (auto colon = name.rfind(':'); colon != swoc::TextView::npos && name.find(']', colon) == swoc::TextView::npos) {
+    name.remove_suffix(name.size() - colon);
+  }
+
+  // Start from index 1 to skip the default configuration at index 0
+  auto match = [this](swoc::TextView candidate) -> HostConfiguration * {
+    for (size_t i = 1; i < host_configurations_.size(); ++i) {
+      if (strcasecmp(host_configurations_[i]->host(), candidate) == 0) {
+        return host_configurations_[i];
+      }
+    }
+    return nullptr;
+  };
+
+  HostConfiguration *host_configuration = match(host_view);
+
+  if (host_configuration == nullptr && name.size() != host_view.size()) {
+    host_configuration = match(name);
+  }
+
+  return host_configuration != nullptr ? host_configuration : host_configurations_[0];
 }
 
 bool
