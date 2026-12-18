@@ -32,6 +32,7 @@
 #include "tsutil/Convert.h"
 
 #include "P_SSLUtils.h"
+#include "TLSECH.h"
 
 #include <mutex>
 #include <shared_mutex>
@@ -300,6 +301,23 @@ SSLCertLookup::SSLCertLookup()
 }
 
 SSLCertLookup::~SSLCertLookup() {}
+
+bool
+SSLCertLookup::install_ech_keys(SSL_CTX *ctx) const
+{
+  if (ech_keys == nullptr || ech_keys->install(ctx)) {
+    return true;
+  }
+  Error("failed to install the ECH keys on the default context");
+  return false;
+}
+
+void
+SSLCertLookup::setDefaultContext(shared_SSL_CTX ctx) const
+{
+  std::lock_guard<ts::bravo::shared_mutex> lock(default_ctx_mutex);
+  ssl_default = std::move(ctx);
+}
 
 SSLCertContext *
 SSLCertLookup::find(const std::string &address, [[maybe_unused]] SSLCertContextType ctxType) const

@@ -5319,6 +5319,38 @@ SSL Termination
    * For an entry that lists both an RSA and an ECDSA certificate, the keys are derived from the
      certificate loaded last, so servers must list the certificates in the same order.
 
+.. ts:cv:: CONFIG proxy.config.ssl.server.ech.filename STRING NULL
+
+   A space separated list of Encrypted Client Hello (ECH) key files in the RFC 9934 PEM format, each
+   holding one X25519 private key and the ECHConfigList it decrypts. The locations are relative to the
+   :ts:cv:`proxy.config.ssl.server.cert.path` directory. When set, |TS| decrypts ECH on inbound TLS
+   and QUIC connections, and the SNI and every other ClientHello field |TS| acts on are those of the
+   encrypted inner ClientHello. See :ref:`admin-encrypted-client-hello`.
+
+   The first file holds the current key. Its ECHConfigs are sent to clients whose ECH could not be
+   decrypted, so that they can retry with them. The other files hold previous keys, which |TS| still
+   decrypts with but does not advertise; keep them until DNS caches can no longer hold the ECHConfigs
+   they belong to.
+
+   |TS| refuses the whole list if a file cannot be read, has no X25519 private key, contains an
+   ECHConfig that does not belong to that key, or uses a ``config_id`` that another key already uses.
+   On a reload the previous configuration then stays in effect, even with
+   :ts:cv:`proxy.config.ssl.server.multicert.partial_reload` set. At startup,
+   :ts:cv:`proxy.config.ssl.server.multicert.exit_on_load_fail` applies. With it set to 0, |TS| starts
+   without ECH keys. A client that holds the published ECHConfigs then gets no retry configs, and may
+   retry with ECH disabled if the certificate it receives covers the public name. That retry sends the
+   real server name in clear.
+
+   Changing this setting reloads the keys. Like certificate files, the key files are not watched:
+   after replacing the contents of a file under the same name, touch :file:`ssl_multicert.yaml` and run
+   :option:`traffic_ctl config reload`. HTTP/3 listeners of builds that use OpenSSL's own QUIC stack
+   are the exception: they keep the keys they started with until |TS| restarts, and a reload that
+   changes the keys logs a warning saying so.
+
+   Only available in builds linked against a TLS library with ECH support (BoringSSL or OpenSSL 4.0
+   and later). If this is set on a build without that support, the SSL configuration fails
+   to load.
+
 .. ts:cv:: CONFIG proxy.config.ssl.servername.filename STRING sni.yaml
    :deprecated:
 

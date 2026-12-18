@@ -25,6 +25,7 @@
 #include "P_QUICNetVConnection.h"
 #include "P_QUICPacketHandler.h"
 #include "P_UnixNet.h"
+#include "TLSECH.h"
 #include "api/APIHook.h"
 #include "iocore/eventsystem/EThread.h"
 #include "iocore/net/QUICMultiCertConfigLoader.h"
@@ -676,6 +677,11 @@ QUICNetVConnection::_schedule_closing_event()
   if (this->_ssl != nullptr && SSL_get_conn_close_info(this->_ssl, &info, sizeof(info)) == 1) {
     QUICConDebug("QUIC close info: error_code=%" PRIu64 " frame_type=%" PRIu64 " flags=0x%x reason=\"%.*s\"", info.error_code,
                  info.frame_type, info.flags, static_cast<int>(info.reason_len), info.reason == nullptr ? "" : info.reason);
+    if ((info.flags & (SSL_CONN_CLOSE_FLAG_LOCAL | SSL_CONN_CLOSE_FLAG_TRANSPORT)) == SSL_CONN_CLOSE_FLAG_TRANSPORT &&
+        !this->_peer_close_counted) {
+      this->_peer_close_counted = true;
+      TLSECH::on_quic_peer_close(info.error_code);
+    }
     if (info.error_code == OSSL_QUIC_LOCAL_ERR_IDLE_TIMEOUT) {
       QUICConDebug("QUIC Idle timeout detected");
       this->thread->schedule_imm(this, VC_EVENT_INACTIVITY_TIMEOUT);

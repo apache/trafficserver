@@ -34,6 +34,7 @@
 #include "SSLSessionTicket.h"
 #include "SSLDynlock.h" // IWYU pragma: keep - for ssl_dyn_*
 #include "TLSCertCompression.h"
+#include "TLSECH.h"
 
 #include "iocore/net/SSLMultiCertConfigLoader.h"
 #include "config/ssl_multicert.h"
@@ -705,6 +706,24 @@ ssl_client_hello_callback(const SSL_CLIENT_HELLO *client_hello)
   // When a delayed ClientHello hook reenables, the TLS library calls back again for the remaining
   // hooks, and the SNI actions and any certificate context selection have already run.
   if (es == nullptr || !es->resuming_client_hello_hooks()) {
+    // Before anything selects a per-name context, while the context the connection started from,
+    // which holds any ECH keys, is still in place. Only before the first ClientHello hook, as quiche
+    // also calls back while a hook is paused, which resuming_client_hello_hooks() does not cover. A
+    // renegotiation ClientHello comes after the ClientHello hooks have finished and is checked on its own.
+    auto const *basic_support    = TLSBasicSupport::getInstance(s);
+    bool const  is_ech_check_due = es == nullptr || !es->calledHooks(TS_EVENT_SSL_CLIENT_HELLO) ||
+                                  (basic_support != nullptr && basic_support->is_tls_handshake_complete());
+    if (is_ech_check_due && !TLSECH::on_client_hello(s, ch)) {
+#if HAVE_SSL_CTX_SET_CLIENT_HELLO_CB
+      *al = SSL_AD_ILLEGAL_PARAMETER;
+#elif HAVE_SSL_CTX_SET_SELECT_CERTIFICATE_CB
+      // BoringSSL would otherwise send handshake_failure for a rejected ClientHello. Once this is
+      // called it sends no other alert; a negative return only means the alert is still queued or the
+      // connection is already closing, so there is nothing to do about it.
+      static_cast<void>(SSL_send_fatal_alert(s, SSL_AD_ILLEGAL_PARAMETER));
+#endif
+      return CLIENT_HELLO_ERROR;
+    }
 #if TS_USE_RPK
     // A renegotiation may name another host, so its trust is chosen afresh, as the verify_client
     // action resets the client CA, rather than kept from the handshake before. Whether a credential
@@ -2761,8 +2780,18 @@ SSLMultiCertConfigLoader::update_ssl_ctx(const std::string &secret_name)
             }
           }
           if (cc && cc->userconfig.get() == policy_iter->get()) {
+            bool const is_default = strcmp((*policy_iter)->addr, "*") == 0;
+
+            // This lookup is live and nothing checks it again after an update, so a replacement that cannot
+            // take the ECH keys is not committed anywhere, and the previous context keeps serving with them.
+            if (is_default && !lookup->install_ech_keys(ctx.get())) {
+              Error("keeping the previous default context for secret %s, as the ECH keys cannot be installed on its replacement",
+                    secret_name.c_str());
+              retval = false;
+              continue;
+            }
             cc->setCtx(ctx, std::nullopt);
-            if (strcmp((*policy_iter)->addr, "*") == 0) {
+            if (is_default) {
               lookup->setDefaultContext(ctx);
             }
           }
@@ -2824,6 +2853,13 @@ SSLMultiCertConfigLoader::_store_single_ssl_ctx(SSLCertLookup *lookup, const sha
       Dbg(dbg_ctl_ssl_load, "Addr is '*'; setting %p to default", ctx.get());
       if (lookup->insert(sslMultCertSettings->addr, SSLCertContext(ctx, ctx_type, sslMultCertSettings, cert_index)) >= 0) {
         inserted = true;
+        // The keys go on before the context is published, so no connection starts from it without them. A
+        // context that cannot take them is published anyway, because a lookup needs a default context.
+        // load() reports the failure, so a reload keeps the previous lookup and at startup
+        // exit_on_load_fail decides.
+        if (!lookup->install_ech_keys(ctx.get())) {
+          lookup->ech_install_failed = true;
+        }
         lookup->setDefaultContext(ctx);
       }
     } else {
@@ -2894,6 +2930,12 @@ SSLMultiCertConfigLoader::load(SSLCertLookup *lookup, bool firstLoad)
 
   swoc::Errata errata(ERRATA_NOTE);
 
+  // Loaded first, so that every default context the entries below create gets the keys.
+  lookup->ech_keys = TLSECH::Keys::load(params->echKeyPaths, errata);
+  if (!params->echKeyPaths.empty() && lookup->ech_keys == nullptr) {
+    lookup->ech_load_failed = true;
+  }
+
   static constexpr int MAX_LOAD_THREADS = 256;
 
   int num_threads = params->configLoadConcurrency;
@@ -2939,7 +2981,40 @@ SSLMultiCertConfigLoader::load(SSLCertLookup *lookup, bool firstLoad)
     }
   }
 
+  if (lookup->ech_install_failed) {
+    lookup->ech_load_failed = true;
+    errata.note(ERRATA_ERROR, "({}) failed to install the ECH keys on the default context", this->_debug_tag());
+  }
+  if (lookup->ech_keys) {
+    this->_check_ech_public_names(lookup, errata);
+  }
+
   return errata;
+}
+
+void
+SSLMultiCertConfigLoader::_check_ech_public_names(SSLCertLookup const *lookup, swoc::Errata &errata) const
+{
+  // A client whose ECH is rejected authenticates the server for the public name (RFC 9849 section 6.1.7).
+  // Only a warning: a plugin can still supply the certificate during the handshake.
+  X509 *default_cert = nullptr;
+  if (auto default_ctx = lookup->defaultContext(); default_ctx) {
+    default_cert = SSL_CTX_get0_certificate(default_ctx.get());
+  }
+
+  for (auto const &name : lookup->ech_keys->public_names()) {
+    // EC asks for the EC certificates too, which BoringSSL keeps apart from the others.
+    if (lookup->find(name, SSLCertContextType::EC) != nullptr) {
+      continue;
+    }
+    if (default_cert != nullptr && X509_check_host(default_cert, name.data(), name.size(), 0, nullptr) == 1) {
+      continue;
+    }
+    Warning("(%s) no certificate covers the ECH public name %s; clients whose ECH is rejected cannot recover", this->_debug_tag(),
+            name.c_str());
+    errata.note(ERRATA_WARN, "({}) no certificate covers the ECH public name {}; clients whose ECH is rejected cannot recover",
+                this->_debug_tag(), name);
+  }
 }
 
 void

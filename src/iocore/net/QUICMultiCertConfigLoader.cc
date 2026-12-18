@@ -25,15 +25,30 @@
 #include "P_QUICNetVConnection.h"
 #include "P_SSLConfig.h"
 #include "P_SSLUtils.h"
+#include "TLSECH.h"
 #include "iocore/net/QUICMultiCertConfigLoader.h"
 #include "iocore/net/TLSSNISupport.h"
 #include "iocore/net/quic/QUICConfig.h"
 #include "mgmt/config/ConfigContextDiags.h"
 
+#include <mutex>
 #include <string>
 #include <string_view>
 
 int QUICCertConfig::_config_id = 0;
+#if TS_HAS_OPENSSL_QUIC
+std::mutex  QUICCertConfig::_listener_ech_mutex;
+bool        QUICCertConfig::_listener_started = false;
+std::string QUICCertConfig::_listener_ech_fingerprint;
+
+void
+QUICCertConfig::set_listener_ech_keys(TLSECH::Keys const *keys)
+{
+  std::lock_guard<std::mutex> lock(_listener_ech_mutex);
+  _listener_started         = true;
+  _listener_ech_fingerprint = keys != nullptr ? keys->fingerprint() : std::string{};
+}
+#endif
 
 //
 // QUICCertConfig
@@ -60,6 +75,16 @@ QUICCertConfig::reconfigure(ConfigContext ctx)
   }
 
   if (retStatus || _config_id == 0) {
+#if TS_HAS_OPENSSL_QUIC
+    {
+      std::lock_guard<std::mutex> lock(_listener_ech_mutex);
+      std::string const           fingerprint = lookup->ech_keys ? lookup->ech_keys->fingerprint() : std::string{};
+      if (_listener_started && fingerprint != _listener_ech_fingerprint) {
+        Warning("(quic) the ECH keys changed, but OpenSSL QUIC listeners keep the keys they started with until traffic_server "
+                "restarts");
+      }
+    }
+#endif
     _config_id = configProcessor.set(_config_id, lookup);
   } else {
     delete lookup;
@@ -243,13 +268,21 @@ servername_from_client_hello(SSL *ssl)
 }
 
 int
-quic_client_hello_callback(SSL *ssl, int *, void *)
+quic_client_hello_callback(SSL *ssl, int *al, void *)
 {
   // OpenSSL can process the ClientHello before SSL_accept_connection() hands the connection to ATS.
   // Retry once the QUIC NetVC exists so that it can run the ClientHello hooks.
   auto *vc = dynamic_cast<QUICNetVConnection *>(TLSEventSupport::getInstance(ssl));
   if (vc == nullptr) {
     return SSL_CLIENT_HELLO_RETRY;
+  }
+  // Only before the first ClientHello hook, as this callback runs again while a hook is paused and when
+  // it resumes. Before select_quic_sni_context() replaces the context that holds any ECH keys.
+  if (!vc->calledHooks(TS_EVENT_SSL_CLIENT_HELLO)) {
+    if (TLSSNISupport::ClientHello ch{ssl}; !TLSECH::on_client_hello(ssl, ch)) {
+      *al = SSL_AD_ILLEGAL_PARAMETER;
+      return SSL_CLIENT_HELLO_ERROR;
+    }
   }
   if (int const result = vc->run_client_hello_hooks(ssl); result != SSL_CLIENT_HELLO_SUCCESS) {
     return result;
