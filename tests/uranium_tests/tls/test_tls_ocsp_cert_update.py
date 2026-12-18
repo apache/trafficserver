@@ -13,8 +13,9 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""A certificate replaced through TSSslServerCertUpdate gets its own OCSP stapling, not the replaced certificate's, and a
-name only some of the line's certificates have is not served the others after an update."""
+"""TSSslServerCertUpdate replaces the line's certificate of the new certificate's key type, the new certificate gets its own
+OCSP stapling, not the replaced certificate's, and a name only some of the line's certificates have is not served the others
+after an update."""
 
 import os
 import re
@@ -42,6 +43,8 @@ CLIENT_OPTIONS = {
 KEY_ALGORITHM_CHANGED = (
     r"has a \S+ key, but the line's certificate for the name has a \S+ key, and an update has to keep the key algorithm"
 )
+# The error for an update with a certificate of a key type the line has none of.
+NO_CERTIFICATE_OF_KEY_TYPE = r"the entry for \S+ has no certificate of the update's key type"
 
 
 def openssl(*arguments: str | Path) -> str:
@@ -158,7 +161,13 @@ def ocsp_response(certificate: Path, response: Path) -> Path:
     return response
 
 
-def start_ats(ats_factory: ATSFactory, certificates: list[Path], responses: list[Path], secret_loader: bool = False) -> ATS:
+def start_ats(
+    ats_factory: ATSFactory,
+    certificates: list[Path],
+    responses: list[Path],
+    secret_loader: bool = False,
+    chains: list[Path] | None = None,
+) -> ATS:
     """Start Traffic Server with one line holding @a certificates and their prefetched @a responses, and cert_update.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
@@ -166,12 +175,15 @@ def start_ats(ats_factory: ATSFactory, certificates: list[Path], responses: list
     :param responses: DER OCSP response for each certificate, in the same order.
     :param secret_loader: Also load the line's certificates and keys as secrets through ssl_secret_load_test, which reloads a
         secret when its file in the SSL directory changes.
+    :param chains: ssl_ca_name file for each certificate, in the same order, or None for none.
     """
 
     ats = ats_factory.create("ts", enable_tls=True)
     if not ats.plugin_exists("cert_update.so"):
         pytest.skip("cert_update.so was not built")
-    ats.copy_to_ssl(OCSP_CA, *certificates, *(certificate.with_suffix(".key") for certificate in certificates), *responses)
+    ats.copy_to_ssl(
+        OCSP_CA, *certificates, *(certificate.with_suffix(".key") for certificate in certificates), *responses, *(chains or [])
+    )
     ats.ssl_multicert_config.add_lines(
         [
             "ssl_multicert:",
@@ -179,6 +191,7 @@ def start_ats(ats_factory: ATSFactory, certificates: list[Path], responses: list
             f"    ssl_cert_name: {','.join(certificate.name for certificate in certificates)}",
             f"    ssl_key_name: {','.join(certificate.with_suffix('.key').name for certificate in certificates)}",
             f"    ssl_ocsp_name: {','.join(response.name for response in responses)}",
+            *([f"    ssl_ca_name: {','.join(chain.name for chain in chains)}"] if chains else []),
         ]
     )
     ats.records.update(
@@ -289,17 +302,12 @@ def test_tls_ocsp_cert_update(ats_factory: ATSFactory, version: str) -> None:
 
 @pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
 def test_tls_ocsp_cert_update_keeps_other_certificate(ats_factory: ATSFactory, version: str) -> None:
-    """On an RSA+EC line, replacing the RSA certificate keeps the EC certificate's stapling.
-
-    Only OpenSSL builds serve both certificates of a line from one context; elsewhere each certificate has its own
-    context and the update replaces only one of them, so there is no other certificate to keep.
+    """On an RSA+EC line, replacing the RSA certificate keeps the EC certificate and its stapling.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param version: s_client protocol option, without the leading dash.
     """
 
-    if "BoringSSL" in ats_factory.tls_library():
-        pytest.skip("each certificate of the line has its own context")
     directory = ats_factory.run_directory
     ec = issue(directory, "line-ec", ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), 0x6E1)
     replacement = replacement_file(issue(directory, "new-rsa", ("rsa:2048",), 0x6B2))
@@ -312,6 +320,154 @@ def test_tls_ocsp_cert_update_keeps_other_certificate(ats_factory: ATSFactory, v
     certificate, serial = stapled_serial(ats, version, "ecdsa")
     assert certificate.strip() in ec.read_text(), f"the ECDSA-only client did not get the EC certificate: {certificate}"
     assert serial == serial_of(ec), f"the EC certificate's response was not stapled after the RSA one was replaced: {serial}"
+
+
+@pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
+def test_tls_cert_update_replaces_ec_certificate(ats_factory: ATSFactory, version: str) -> None:
+    """On an RSA+EC line, replacing the EC certificate gives ECDSA clients the new one and keeps the RSA certificate.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param version: s_client protocol option, without the leading dash.
+    """
+
+    directory = ats_factory.run_directory
+    ec = issue(directory, "line-ec", ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), 0x6E1)
+    replacement = replacement_file(issue(directory, "new-ec", ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), 0x6E2))
+    ats = start_ats(ats_factory, [ORIGINAL, ec], [SSL_DIRECTORY / "ocsp_response.der", ocsp_response(ec, directory / "ec.der")])
+
+    update_certificate(ats, replacement)
+    certificate, serial = stapled_serial(ats, version, "ecdsa")
+    assert certificate.strip() in replacement.read_text(), f"the ECDSA-only client did not get the new certificate: {certificate}"
+    assert serial is None, f"a response for serial {serial} was stapled with the new certificate"
+    certificate, serial = stapled_serial(ats, version, "rsa")
+    assert certificate.strip() in ORIGINAL.read_text(), f"the RSA-only client did not get the RSA certificate: {certificate}"
+    assert serial == serial_of(ORIGINAL), f"the RSA certificate's response was not stapled after the EC one was replaced: {serial}"
+
+
+@pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
+def test_tls_cert_update_ec_only_line(ats_factory: ATSFactory, version: str) -> None:
+    """A line whose only certificate is EC can have it replaced.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param version: s_client protocol option, without the leading dash.
+    """
+
+    directory = ats_factory.run_directory
+    ec = issue(directory, "line-ec", ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), 0x6E1)
+    replacement = replacement_file(issue(directory, "new-ec", ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), 0x6E2))
+    ats = start_ats(ats_factory, [ec], [ocsp_response(ec, directory / "ec.der")])
+
+    update_certificate(ats, replacement)
+    certificate, serial = stapled_serial(ats, version, "ecdsa")
+    assert certificate.strip() in replacement.read_text(), f"the update did not take effect: {certificate}"
+    assert serial is None, f"a response for serial {serial} was stapled with the new certificate"
+
+
+def test_tls_cert_update_refuses_key_type_the_line_lacks(ats_factory: ATSFactory) -> None:
+    """Where each certificate of a line has a context of its own, an EC certificate does not replace the certificate of an
+    RSA-only line, which keeps being served.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    """
+
+    if "BoringSSL" not in ats_factory.tls_library():
+        pytest.skip("OpenSSL builds serve all of a line's certificates from one context and add the certificate beside the RSA one")
+    directory = ats_factory.run_directory
+    replacement = replacement_file(issue(directory, "new-ec", ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), 0x6E2))
+    ats = start_ats(ats_factory, [ORIGINAL], [SSL_DIRECTORY / "ocsp_response.der"])
+
+    update_certificate_refused(ats, replacement, NO_CERTIFICATE_OF_KEY_TYPE)
+    certificate, serial = stapled_serial(ats, "tls1_3", "rsa")
+    assert certificate.strip() in ORIGINAL.read_text(), f"the RSA-only client did not get the original certificate: {certificate}"
+    assert serial == serial_of(ORIGINAL), f"the original certificate's response was not stapled: {serial}"
+
+
+def certificate_body(certificate: Path) -> str:
+    """Return the first PEM certificate in @a certificate, through its END line.
+
+    :param certificate: PEM file.
+    """
+
+    text = certificate.read_text()
+    end = "-----END CERTIFICATE-----"
+    return text[text.index("-----BEGIN CERTIFICATE-----") : text.index(end) + len(end)]
+
+
+@pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
+def test_tls_cert_update_keeps_replaced_certificate_chain(ats_factory: ATSFactory, version: str) -> None:
+    """On an RSA+EC line, the new RSA certificate is sent with the RSA certificate's ssl_ca_name chain, not the EC one's.
+
+    Each chain file is an unrelated CA certificate that only marks which chain a client receives. The EC certificate comes
+    last on the line.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param version: s_client protocol option, without the leading dash.
+    """
+
+    directory = ats_factory.run_directory
+    rsa_chain = SSL_DIRECTORY / "aaa-ca.pem"
+    ec_chain = SSL_DIRECTORY / "bbb-ca.pem"
+    ec = issue(directory, "line-ec", ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), 0x6E1)
+    replacement = replacement_file(issue(directory, "new-rsa", ("rsa:2048",), 0x6B2))
+    ats = start_ats(
+        ats_factory,
+        [ORIGINAL, ec],
+        [SSL_DIRECTORY / "ocsp_response.der", ocsp_response(ec, directory / "ec.der")],
+        chains=[rsa_chain, ec_chain],
+    )
+
+    update_certificate(ats, replacement)
+    assert_sent_with_chain(ats, version, "server.example.com", replacement, rsa_chain, ec_chain)
+
+
+@pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
+def test_tls_cert_update_keeps_chain_for_name_of_one_certificate(ats_factory: ATSFactory, version: str) -> None:
+    """For a name only the RSA certificate of an RSA+EC line has, the new RSA certificate keeps the RSA certificate's chain.
+
+    Such a name gets a context of its own. The EC certificate comes last on the line.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param version: s_client protocol option, without the leading dash.
+    """
+
+    directory = ats_factory.run_directory
+    rsa_chain = SSL_DIRECTORY / "aaa-ca.pem"
+    ec_chain = SSL_DIRECTORY / "bbb-ca.pem"
+    rsa = issue(directory, "line-rsa", ("rsa:2048",), 0x6B1, ("server.example.com", "only-rsa.example.com"))
+    ec = issue(directory, "line-ec", ("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), 0x6E1)
+    replacement = replacement_file(issue(directory, "new-rsa", ("rsa:2048",), 0x6B2, ("only-rsa.example.com",)))
+    ats = start_ats(
+        ats_factory,
+        [rsa, ec],
+        [ocsp_response(rsa, directory / "rsa.der"), ocsp_response(ec, directory / "ec.der")],
+        chains=[rsa_chain, ec_chain],
+    )
+
+    update_certificate(ats, replacement)
+    assert_sent_with_chain(ats, version, "only-rsa.example.com", replacement, rsa_chain, ec_chain)
+
+
+def assert_sent_with_chain(ats: ATS, version: str, host: str, certificate: Path, chain: Path, other_chain: Path) -> None:
+    """Connect as an RSA-only client asking for @a host, and check it gets @a certificate with @a chain, not @a other_chain.
+
+    :param ats: The running Traffic Server.
+    :param version: s_client protocol option, without the leading dash.
+    :param host: Server name the client sends.
+    :param certificate: File whose first certificate the client should receive.
+    :param chain: ssl_ca_name file whose certificate should come with it.
+    :param other_chain: ssl_ca_name file whose certificate should not.
+    """
+
+    result = ats.run_shell(
+        f"openssl s_client -connect 127.0.0.1:{ats.https_port} -{version} {CLIENT_OPTIONS['rsa'][version]} "
+        f"-servername {host} -showcerts </dev/null"
+    )
+    assert result.returncode == 0, result.output
+    assert certificate_body(certificate) in result.output, f"the RSA-only client did not get the new certificate: {result.output}"
+    assert certificate_body(chain) in result.output, f"the new certificate was not sent with {chain.name}: {result.output}"
+    assert certificate_body(other_chain) not in result.output, (
+        f"the new certificate was sent with {other_chain.name}: {result.output}"
+    )
 
 
 def received_certificate(ats: ATS, version: str, host: str) -> str:
@@ -576,6 +732,61 @@ def test_tls_cert_update_refuses_ml_dsa_algorithm_change_of_one_certificate_name
     assert certificate.strip() not in replacement.read_text(), "the refused certificate was served"
 
 
+def rotate_certificate(ats: ATS, certificate: Path, rotated: Path) -> None:
+    """Replace a certificate of the line and its key with @a rotated and its key, and wait until both are reloaded.
+
+    Needs Traffic Server started with the secret loader.
+
+    :param ats: The running Traffic Server.
+    :param certificate: The line's certificate to replace, by the name it has in the SSL directory.
+    :param rotated: PEM certificate to replace it with, with its key beside it in a .key file.
+    """
+
+    # The plugin reloads the secrets that changed in one scan before it updates any of them, so the new certificate and the new
+    # key are loaded together as long as one scan sees both files, which replacing them back to back makes very likely. A secret
+    # is reloaded when its modification time, in whole seconds, is later than when it was loaded, and each file is replaced in
+    # one step so that it is reloaded once.
+    for staged_source, target in (
+        (rotated, ats.ssl_directory / certificate.name),
+        (rotated.with_suffix(".key"), ats.ssl_directory / certificate.with_suffix(".key").name),
+    ):
+        staged = target.with_name(f"staged-{target.name}")
+        staged.write_text(staged_source.read_text())
+        modified = target.stat().st_mtime + 60
+        os.utime(staged, (modified, modified))
+        os.replace(staged, target)
+    for secret in (certificate.name, certificate.with_suffix(".key").name):
+        wait_for_file_lines(ats.traffic_out, rf"updated cert for secret .*/{re.escape(secret)}$", 1)
+
+
+@pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
+def test_tls_cert_update_follows_a_rotation_to_another_key_type(ats_factory: ATSFactory, version: str) -> None:
+    """After a secret rotation replaces the certificate of an RSA-only line with an EC one, an EC certificate can replace the
+    certificate the line serves.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param version: s_client protocol option, without the leading dash.
+    """
+
+    directory = ats_factory.run_directory
+    rsa = issue(directory, "line-rsa", ("rsa:2048",), 0x6B1)
+    rotated = issue(directory, "rotated-ec", EC_P256, 0x6E3)
+    replacement = replacement_file(issue(directory, "new-ec", EC_P256, 0x6E2))
+    ats = start_ats(ats_factory, [rsa], [ocsp_response(rsa, directory / "rsa.der")], secret_loader=True)
+
+    ocsp_response(rotated, ats.ssl_directory / "rsa.der")
+    rotate_certificate(ats, rsa, rotated)
+    certificate, _ = stapled_serial(ats, version, "ecdsa")
+    assert certificate.strip() in rotated.read_text(), (
+        f"after the rotation, the line did not serve the rotated certificate: {certificate}"
+    )
+
+    update_certificate(ats, replacement)
+    certificate, serial = stapled_serial(ats, version, "ecdsa")
+    assert certificate.strip() in replacement.read_text(), f"the update did not take effect: {certificate}"
+    assert serial is None, f"a response for serial {serial} was stapled with the new certificate"
+
+
 @pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
 def test_tls_cert_update_refuses_after_rotation_changed_the_algorithm(ats_factory: ATSFactory, version: str) -> None:
     """A name that a secret rotation dropped keeps the certificate it was served, and an update of it is refused if its
@@ -606,21 +817,7 @@ def test_tls_cert_update_refuses_after_rotation_changed_the_algorithm(ats_factor
 
     # The rotation rebuilds the line's contexts with its prefetched responses, which must match the rotated certificate.
     ocsp_response(rotated, ats.ssl_directory / "rsa.der")
-    # The plugin reloads the secrets that changed in one scan before it updates any of them, so the new certificate and the new
-    # key are loaded together as long as one scan sees both files, which replacing them back to back makes very likely. A secret
-    # is reloaded when its modification time, in whole seconds, is later than when it was loaded, and each file is replaced in
-    # one step so that it is reloaded once.
-    for staged_source, target in (
-        (rotated, ats.ssl_directory / rsa.name),
-        (rotated.with_suffix(".key"), ats.ssl_directory / rsa.with_suffix(".key").name),
-    ):
-        staged = target.with_name(f"staged-{target.name}")
-        staged.write_text(staged_source.read_text())
-        modified = target.stat().st_mtime + 60
-        os.utime(staged, (modified, modified))
-        os.replace(staged, target)
-    for secret in (rsa.name, rsa.with_suffix(".key").name):
-        wait_for_file_lines(ats.traffic_out, rf"updated cert for secret .*/{re.escape(secret)}$", 1)
+    rotate_certificate(ats, rsa, rotated)
 
     certificate = received_certificate(ats, version, "only-rsa.example.com")
     assert certificate.strip() in rsa.read_text(), (
