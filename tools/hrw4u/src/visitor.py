@@ -274,7 +274,7 @@ class HRW4UVisitor(hrw4uVisitor, BaseHRWVisitor):
 
     def _resolve_read(self, name: str) -> tuple[str, bool]:
         """Resolve a condition or {...} read as its hook's section, naming the section the user wrote if it's denied."""
-        # The lowering sets its own headers as it goes, so a read would see a value that depends on statement order.
+        # The compiler's rules set their own headers as they go, so a read would see a value that depends on statement order.
         if self._program_has_cachekey and cachekey.names_reserved_header(name):
             raise SymbolResolutionError(name, cachekey.RESERVED_HEADER_ERROR)
 
