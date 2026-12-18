@@ -26,9 +26,19 @@ from typing import Callable
 import hrw4u.ast_nodes as ast
 import hrw4u.sema_nodes as ir
 import hrw4u.types as types
+from hrw4u import cachekey
+from hrw4u.cachekey import BranchKeyword
 from hrw4u.common import RegexPatterns, SystemDefaults, parse_mods, split_interpolation_mods
 from hrw4u.debugging import Dbg
-from hrw4u.errors import ErrorCollector, Hrw4uSyntaxError, SourceMap, SymbolResolutionError, Warning, hrw4u_error_at
+from hrw4u.errors import (
+    ErrorCollector,
+    Hrw4uSyntaxError,
+    SectionAccessError,
+    SourceMap,
+    SymbolResolutionError,
+    Warning,
+    hrw4u_error_at,
+)
 from hrw4u.procedures import ProcEntry, ProcRegistry
 from hrw4u.sandbox import SandboxConfig, SandboxDenialError
 from hrw4u.states import CondState, SectionType, VALUE_MODIFIERS
@@ -132,6 +142,12 @@ class Sema:
         self._section: SectionType | None = None
         self.procs = ProcRegistry(source_map=self.source_map)
         self._proc_stack: list[str] = []
+        self._cachekey: cachekey.CacheKeySection | None = None
+        # Each CACHEKEY arm's condition, keyed by the identity of its branch in self._cachekey.chain.
+        self._cachekey_conds: dict[int, ir.Cond] = {}
+        self._program_has_cachekey = False
+        # The CACHEKEY section comes later in the source, so a break in REMAP would skip it.
+        self._cachekey_ahead = False
 
     def _report(self, span: ast.Span, exc: Exception, *, note: str | None = None) -> None:
         error = hrw4u_error_at(span, exc, self.source_map.line_at(span))
@@ -173,8 +189,10 @@ class Sema:
             return False
 
     def analyze(self, tree: ast.HRW4UAST) -> ir.Program:
-        items: list[ir.ResolvedSection | ir.VarsBlock | ir.CommentStmt] = []
+        items: list[ir.ResolvedSection | ir.CacheKeyBlock | ir.VarsBlock | ir.CommentStmt] = []
         seen_sections = False
+        self._program_has_cachekey = any(isinstance(node, ast.Section) and node.type == SectionType.CACHEKEY for node in tree.body)
+        self._cachekey_ahead = self._program_has_cachekey
 
         for node in tree.body:
             match node:
@@ -198,12 +216,14 @@ class Sema:
                         self.procs.register(node)
                 case ast.Section():
                     seen_sections = True
+                    if node.type == SectionType.CACHEKEY:
+                        self._cachekey_ahead = False
                     if section := self._section_of(node):
                         items.append(section)
 
         return ir.Program(items=tuple(items))
 
-    def _section_of(self, node: ast.Section) -> ir.ResolvedSection | None:
+    def _section_of(self, node: ast.Section) -> ir.ResolvedSection | ir.CacheKeyBlock | None:
         with self.trap(node.span):
             if warning := self._sandbox.check_section(node.type):
                 self._warn(node.span, warning)
@@ -215,6 +235,8 @@ class Sema:
 
             hook = self._section.hook_name
             self._dbg(f"`{node.type}' -> `{hook}'")
+            if self._section is SectionType.CACHEKEY:
+                return self._cachekey_block(node)
             return ir.ResolvedSection(section=self._section, body=self._body(node.body), span=node.span)
         return None
 
@@ -228,6 +250,7 @@ class Sema:
         return tuple(out)
 
     def _body_item(self, node: ast.BodyNode, out: list[ir.Stmt]) -> None:
+        self._check_outside_cachekey(node)
         match node:
             case ast.Comment():
                 if self.preserve_comments:
@@ -367,8 +390,9 @@ class Sema:
         if not name:
             raise SymbolResolutionError("identifier", "Missing or empty identifier text")
 
+        self._check_not_key_name(name)
         try:
-            found = self.symbol_resolver.lookup_condition(name, self._section)
+            found = self._lookup_read(name)
         except SandboxDenialError:
             raise
         except SymbolResolutionError:
@@ -377,7 +401,7 @@ class Sema:
                 error = SymbolResolutionError(
                     "identifier", f"Undefined variable: '{name}'. Variables must be declared in a VARS section."
                 )
-                if suggestions := self.symbol_resolver.get_variable_suggestions(name, self._section):
+                if suggestions := self.symbol_resolver.get_variable_suggestions(name, self._read_section):
                     error.add_symbol_suggestion(suggestions)
                 raise error from None
             raise
@@ -387,6 +411,35 @@ class Sema:
         if found.symbol is not None:
             return ir.VarRef(symbol=found.symbol), False
         return ir.BuiltinRef(key=found.key, entry=found.entry, arg=found.arg), found.existence
+
+    @property
+    def _read_section(self) -> SectionType | None:
+        if self._section is None:
+            return None
+        return self._section.emits_as
+
+    def _lookup_read(self, name: str):
+        """Look up a condition or {...} read as its hook's section, naming the section the user wrote if it's denied."""
+        # The lowering sets its own headers as it goes, so a read would see a value that depends on statement order.
+        if self._program_has_cachekey and cachekey.names_reserved_header(name):
+            raise SymbolResolutionError(name, cachekey.RESERVED_HEADER_ERROR)
+
+        try:
+            return self.symbol_resolver.lookup_condition(name, self._read_section)
+        except SectionAccessError as error:
+            if self._read_section is self._section:
+                raise
+            written, read = self._section.value, self._read_section.value
+            raise SectionAccessError(
+                name, f"{name} is not available in the {written} section: {written} reads what {read} reads"
+            ) from error
+
+    @staticmethod
+    def _check_not_key_name(name: str) -> None:
+        if cachekey.is_key_name(name):
+            raise SymbolResolutionError(
+                name, "cache.url.* and cache.key.* can't be read in a condition or a string: they only set the cache key"
+            )
 
     def _assignment(self, node: ast.Assignment) -> ir.Stmt | None:
         with self.trap(node.span):
@@ -502,6 +555,9 @@ class Sema:
         # replace(), not a rebuild: a rebuilt node silently drops any field it does not name,
         # such as `else_span` or `modifier_span`, and the inlined copy then diagnoses differently.
         match node:
+            case ast.Assignment() if cachekey.is_key_name(node.name):
+                # Kept a ParamRef: a CACHEKEY value must be a string, and the error names the parameter.
+                return replace(node, value=sub_string(node.value))
             case ast.Assignment():
                 return replace(node, value=sub_value(node.value))
             case ast.FunctionCall() if self.procs.get(node.name) is not None:
@@ -620,7 +676,8 @@ class Sema:
         if var := m.group("var"):
             name, mods = split_interpolation_mods(var)
             self._check_value_mods(mods, span)
-            found = self.symbol_resolver.lookup_condition(name, self._section)
+            self._check_not_key_name(name)
+            found = self._lookup_read(name)
             self._drain_resolver_warnings(span)
             if found.symbol is not None:
                 return self._with_mods(ir.VarRef(symbol=found.symbol), mods)
@@ -639,6 +696,124 @@ class Sema:
         if mods:
             return ir.ModifiedRef(ref=ref, mods=tuple(mods))
         return ref
+
+    def _cachekey_block(self, node: ast.Section) -> ir.CacheKeyBlock | None:
+        if self._cachekey is not None:
+            raise SymbolResolutionError("CACHEKEY", "CACHEKEY may only appear once")
+
+        self._cachekey = keys = cachekey.CacheKeySection()
+        self._cachekey_items(node.body)
+        for error in keys.conflicts():
+            self._report(error.statement.source or node.span, error)
+        conds = tuple(self._cachekey_conds.get(id(branch)) for branch in keys.chain)
+        return ir.CacheKeyBlock(keys=keys, conds=conds, span=node.span)
+
+    def _cachekey_items(self, nodes: tuple[ast.BodyNode, ...]) -> None:
+        for node in nodes:
+            with self.trap(node.span):
+                match node:
+                    case ast.Comment():
+                        pass
+                    case ast.IfBlock():
+                        self._cachekey_chain(node)
+                    # Procedure names must be qualified, so '::' alone tells a procedure from a cache.* call,
+                    # and an unloaded one is reported as an unknown procedure, not as an operator CACHEKEY rejects.
+                    case ast.FunctionCall() if '::' in node.name:
+                        self._cachekey_procedure(node)
+                    case _:
+                        self._cachekey_statement(node)
+
+    def _cachekey_chain(self, node: ast.IfBlock) -> None:
+        arms = [
+            (BranchKeyword.IF, node.condition, node.body, node.span),
+            *((BranchKeyword.ELIF, arm.condition, arm.body, arm.span) for arm in node.elif_branches),
+        ]
+        if node.has_else:
+            arms.append((BranchKeyword.ELSE, None, node.else_body, node.else_span or node.span))
+
+        for keyword, condition, body, span in arms:
+            if keyword is not BranchKeyword.IF:
+                self._sandbox_check(span, lambda: self._sandbox.check_language(keyword.value))
+            # Opened before its condition resolves, so the chain counts as the section's chain even if its condition fails.
+            with self._cachekey.branch(keyword) as branch:
+                if condition is not None:
+                    self._cachekey_conds[id(branch)] = self._condition(condition)
+                self._cachekey_items(body)
+
+    def _cachekey_procedure(self, call: ast.FunctionCall) -> None:
+        """A procedure's body, as if its items were written at the call."""
+        if self.procs.get(call.name) is None:
+            raise self.source_map.error_at(call.span, f"unknown procedure '{call.name}': not loaded via 'use'")
+        with self._inlining(call) as inlined:
+            if inlined is None:
+                return
+            self._cachekey_items(inlined)
+
+    def _cachekey_statement(self, node: ast.BodyNode) -> None:
+        """Add one cache.* key statement to the open arm, or to the parts outside the chain. Raises for anything else."""
+        match node:
+            case ast.Break():
+                raise SymbolResolutionError(
+                    "break", "operator 'break' not allowed in CACHEKEY: it would end the rule set before cachekey.so runs"
+                )
+            case ast.FunctionCall() if cachekey.is_key_name(node.name):
+                args = [self._cachekey_arg(arg, node.span) for arg in node.args]
+                self._cachekey.add(cachekey.parse_statement(node.name, args, node.span))
+            case ast.FunctionCall():
+                raise SymbolResolutionError(node.name, f"operator '{node.name}' not allowed in CACHEKEY")
+            case ast.Assignment() if node.operator == "=" and cachekey.is_key_name(node.name):
+                self._cachekey.add(cachekey.parse_assignment(node.name, self._cachekey_arg(node.value, node.span), node.span))
+            case ast.Assignment() if node.operator == "+=" and node.name == cachekey.KEY_NAME:
+                self._check_not_bare_param(node.value)
+                if not isinstance(node.value, ast.LiteralStringValue):
+                    raise SymbolResolutionError(node.name, "cache.key += takes a quoted string")
+                self._cachekey.add_computed(ir.value_text(self._template(node.value, node.span)))
+            case ast.Assignment():
+                op = node.name
+                if node.operator == "+=":
+                    op = f"{node.name} +="
+                raise SymbolResolutionError(node.name, f"operator '{op}' not allowed in CACHEKEY")
+
+    def _cachekey_arg(self, value: ast.ValueExpr, span: ast.Span) -> str:
+        """Source text of a value in a cache.* call or assignment, for cachekey.parse_* to validate."""
+        self._check_not_bare_param(value)
+        return self._source_text(value, span)
+
+    @staticmethod
+    def _check_not_bare_param(value: ast.ValueExpr) -> None:
+        """Raise for a bare $param in CACHEKEY: its binding has no quotes, so it can't be a string."""
+        if isinstance(value, ast.ParamRef):
+            raise SymbolResolutionError(
+                f"${value.raw}", f"procedure parameter '${value.raw}' must be quoted here: write \"${value.raw}\""
+            )
+
+    def _check_outside_cachekey(self, node: ast.BodyNode) -> None:
+        """Raise if a statement outside CACHEKEY breaks a CACHEKEY rule.
+
+        cache.* key operators belong in CACHEKEY. With a CACHEKEY section, a break in a REMAP above
+        it would skip it, a hand-written run-plugin cachekey.so would split the key between two instances
+        (ATS keeps the first cache key but the last parent selection URL), and a write to an
+        @Hrw4u- header would forge a key part.
+        """
+        match node:
+            case ast.Break():
+                if self._section is SectionType.REMAP and self._cachekey_ahead:
+                    raise SymbolResolutionError("CACHEKEY", "break in REMAP would skip CACHEKEY")
+                return
+            case ast.FunctionCall() | ast.Assignment():
+                if cachekey.is_key_name(node.name):
+                    raise SymbolResolutionError(node.name, "cache.* key operators are only allowed in CACHEKEY")
+
+        if not self._program_has_cachekey:
+            return
+
+        match node:
+            case ast.FunctionCall(name="run-plugin", args=(path, *_)) if cachekey.is_plugin_path(
+                self._source_text(path, node.span)
+            ):
+                raise SymbolResolutionError("CACHEKEY", "run-plugin cachekey.so conflicts with CACHEKEY")
+            case ast.Assignment() if cachekey.names_reserved_header(node.name):
+                raise SymbolResolutionError(node.name, cachekey.RESERVED_HEADER_ERROR)
 
     def _declare_vars(self, node: ast.VarSection) -> ir.VarsBlock:
         noun, label, scope = _VAR_SECTIONS[node.scope]

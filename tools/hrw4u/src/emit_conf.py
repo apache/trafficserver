@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import hrw4u.sema_nodes as ir
 from hrw4u.common import HeaderOperations, SystemDefaults
 from hrw4u.states import CondState
@@ -35,7 +37,7 @@ class ConfEmitter:
 
     def emit(self, program: ir.Program) -> list[str]:
         self._out = []
-        blocks = [i for i in program.items if isinstance(i, (ir.ResolvedSection, ir.VarsBlock))]
+        blocks = [i for i in program.items if isinstance(i, (ir.ResolvedSection, ir.CacheKeyBlock, ir.VarsBlock))]
         last_block = None
         if blocks:
             last_block = blocks[-1]
@@ -47,6 +49,8 @@ class ConfEmitter:
             before = len(self._out)
             if isinstance(item, ir.VarsBlock):
                 self._out.extend(c.text for c in item.comments)
+            elif isinstance(item, ir.CacheKeyBlock):
+                self._out.extend(self._render_cachekey(item))
             else:
                 self._emit_section(item)
             if len(self._out) > before and item is not last_block:
@@ -94,6 +98,20 @@ class ConfEmitter:
         if not hooked and pending:
             self._out.append(header)
             self._out.extend(pending)
+
+    def _render_cachekey(self, block: ir.CacheKeyBlock) -> list[str]:
+        chain = [replace(branch, cond_lines=self._cond_lines(cond)) for branch, cond in zip(block.keys.chain, block.conds)]
+        return replace(block.keys, chain=chain).render()
+
+    def _cond_lines(self, cond: ir.Cond | None) -> list[str]:
+        """A condition chain at indent 0, off the main output."""
+        saved, self._out = self._out, []
+        try:
+            if cond is not None:
+                self._emit_cond_chain(cond, 0)
+            return self._out
+        finally:
+            self._out = saved
 
     def _emit_inlined(self, inlined: ir.Inlined, header: str, in_run: bool) -> bool:
         """Frame a procedure body at section level; returns whether a statement run is still open."""
