@@ -88,7 +88,9 @@ if(TS_USE_QUIC OR TS_USE_QMUX)
 endif()
 
 if(TS_USE_QUIC)
-  target_sources(inknet PRIVATE QUICClosedConCollector.cc QUICMultiCertConfigLoader.cc QUICNextProtocolAccept.cc)
+  target_sources(
+    inknet PRIVATE QUICClosedConCollector.cc QUICMultiCertConfigLoader.cc QUICNextProtocolAccept.cc QUICPeerWakeTable.cc
+  )
 
   if(TS_HAS_OPENSSL_QUIC)
     target_sources(inknet PRIVATE OpenSSLQUICNetProcessor.cc OpenSSLQUICNetVConnection.cc OpenSSLQUICPacketHandler.cc)
@@ -186,7 +188,7 @@ if(BUILD_TESTING)
     target_sources(test_net PRIVATE unit_tests/test_QUICConnectionId.cc)
   endif()
   if(TS_USE_QUIC)
-    target_sources(test_net PRIVATE unit_tests/test_QUICTokenKeyConfig.cc)
+    target_sources(test_net PRIVATE unit_tests/test_QUICTokenKeyConfig.cc unit_tests/test_QUICPeerWakeTable.cc)
   endif()
   if(TS_USE_QUIC OR TS_USE_QMUX)
     target_sources(test_net PRIVATE unit_tests/test_QUICStream.cc)

@@ -38,19 +38,31 @@
 
 #include <cerrno>
 #include <algorithm>
+#include <cinttypes>
+#include <cstring>
 #include <string>
 #include <vector>
 
 namespace
 {
 constexpr ink_hrtime OPENSSL_QUIC_EVENT_INTERVAL = HRTIME_MSECONDS(2);
+// How long a listener waits for a service that neither the poll nor its timer runs: to go on draining its socket after
+// MAX_TICKS_PER_SERVICE, or to wake the connections whose datagrams a connection's pass read. An event scheduled for
+// now by a handler runs before the thread goes on to its timers and its poll, so a listener and its connections could
+// keep scheduling each other and neither would get a turn; a delayed one waits for the next turn of the event loop.
+constexpr ink_hrtime OPENSSL_QUIC_FOLLOWUP_DELAY = HRTIME_MSECONDS(1);
+// The most OpenSSL ticks one listener service makes for the datagrams it drains. A tick reads at most one datagram
+// because peer_capture_bio_recvmmsg() takes one per read, and services every connection of the listener, so this bounds
+// the time one service holds the thread; it is the number of datagrams OpenSSL asks for in one read.
+constexpr int MAX_TICKS_PER_SERVICE = 32;
 
 DbgCtl dbg_ctl_openssl_quic{"openssl_quic"};
 
 struct PeerCaptureBioState {
-  BIO       *inner{nullptr};
-  IpEndpoint last_peer;
-  bool       have_last_peer{false};
+  BIO                 *inner{nullptr};
+  IpEndpoint           last_peer;
+  bool                 have_last_peer{false};
+  QUICPacketHandlerIn *listener{nullptr}; ///< The listener whose socket this reads, told of every datagram read.
 };
 
 thread_local PeerCaptureBioState *active_peer_capture = nullptr;
@@ -120,10 +132,14 @@ void
 update_last_peer(PeerCaptureBioState &state, BIO_MSG const &msg)
 {
   IpEndpoint peer;
-  if (msg.peer != nullptr && bio_addr_to_ip_endpoint(peer, msg.peer)) {
+  bool const known = msg.peer != nullptr && bio_addr_to_ip_endpoint(peer, msg.peer);
+  if (known) {
     state.last_peer      = peer;
     state.have_last_peer = true;
     active_peer_capture  = &state;
+  }
+  if (state.listener != nullptr) {
+    state.listener->datagram_read(known ? &peer : nullptr);
   }
 }
 
@@ -305,7 +321,7 @@ peer_capture_bio_method()
 }
 
 BIO *
-new_peer_capture_bio(int fd)
+new_peer_capture_bio(int fd, QUICPacketHandlerIn *listener)
 {
   BIO *inner = BIO_new_dgram(fd, BIO_NOCLOSE);
   if (inner == nullptr) {
@@ -318,8 +334,9 @@ new_peer_capture_bio(int fd)
     return nullptr;
   }
 
-  auto *state  = new PeerCaptureBioState;
-  state->inner = inner;
+  auto *state     = new PeerCaptureBioState;
+  state->inner    = inner;
+  state->listener = listener;
   BIO_set_data(bio, state);
   BIO_set_init(bio, 1);
 
@@ -401,6 +418,8 @@ QUICPacketHandler::~QUICPacketHandler()
 void
 QUICPacketHandler::close_connection(QUICNetVConnection *conn)
 {
+  this->_peers.remove(conn);
+
   int isin = ink_atomic_swap(&conn->in_closed_queue, 1);
   if (!isin) {
     this->_closed_con_collector->closedQueue.push(conn);
@@ -421,9 +440,16 @@ QUICPacketHandlerIn::QUICPacketHandlerIn(NetProcessor::AcceptOptions const &opt)
 
 QUICPacketHandlerIn::~QUICPacketHandlerIn()
 {
+  if (this->_polled) {
+    this->ep.stop();
+  }
   if (this->_event != nullptr) {
     this->_event->cancel();
     this->_event = nullptr;
+  }
+  if (this->_followup != nullptr) {
+    this->_followup->cancel();
+    this->_followup = nullptr;
   }
   if (this->_listener != nullptr) {
     SSL_free(this->_listener);
@@ -447,7 +473,7 @@ QUICPacketHandlerIn::clone() const
 }
 
 int
-QUICPacketHandlerIn::acceptEvent(int /* event ATS_UNUSED */, void * /* data ATS_UNUSED */)
+QUICPacketHandlerIn::acceptEvent(int /* event ATS_UNUSED */, void *data)
 {
   this->setThreadAffinity(this_ethread());
 
@@ -460,7 +486,16 @@ QUICPacketHandlerIn::acceptEvent(int /* event ATS_UNUSED */, void * /* data ATS_
     return EVENT_DONE;
   }
 
-  this->_event = nullptr;
+  // Besides the timer, the poll and _followup run this listener, and each keeps its own event: forgetting the timer's
+  // event here when another one runs would start a second timer next to it.
+  if (data == this->_event) {
+    this->_event = nullptr;
+  }
+  if (data == this->_followup) {
+    this->_followup = nullptr;
+  }
+
+  this->_start_polling();
   this->_service_listener();
   this->_schedule_event();
 
@@ -644,7 +679,7 @@ QUICPacketHandlerIn::_start_listener(int net_thread)
     return Listen::failed;
   }
 
-  BIO *bio = new_peer_capture_bio(this->server.sock.get_fd());
+  BIO *bio = new_peer_capture_bio(this->server.sock.get_fd(), this);
   if (bio == nullptr) {
     Error("failed to create OpenSSL QUIC peer capture BIO on %s", where.c_str());
     return Listen::failed;
@@ -674,7 +709,18 @@ QUICPacketHandlerIn::_start_listener(int net_thread)
 void
 QUICPacketHandlerIn::_service_listener()
 {
-  SSL_handle_events(this->_listener);
+  this->_in_service = true;
+
+  // The poll reports a socket only when datagrams arrive, so a service that leaves some in the socket would not run
+  // again for them until more arrive or the timer fires. A tick reads one datagram, so tick until a tick reads none.
+  // A tick can also read none while more are waiting, when a read fails for a reason other than an empty socket; the
+  // 2 ms timer is then the only thing that runs the listener again for them.
+  bool drained = false;
+  for (int tick = 0; tick < MAX_TICKS_PER_SERVICE && !drained; ++tick) {
+    uint64_t const read_before = this->_datagrams_read;
+    SSL_handle_events(this->_listener);
+    drained = this->_datagrams_read == read_before;
+  }
 
   while (SSL *ssl = SSL_accept_connection(this->_listener, SSL_ACCEPT_CONNECTION_NO_BLOCK)) {
     SSL_set_blocking_mode(ssl, 0);
@@ -689,7 +735,8 @@ QUICPacketHandlerIn::_service_listener()
     }
 
     IpEndpoint remote_addr;
-    if (!get_quic_peer_addr(ssl, remote_addr)) {
+    bool const peer_known = get_quic_peer_addr(ssl, remote_addr);
+    if (!peer_known) {
       remote_addr.setToAnyAddr(this->server.accept_addr.sa.sa_family);
     }
 
@@ -706,7 +753,64 @@ QUICPacketHandlerIn::_service_listener()
     // init() binds the NetVC to the SSL object, after which OpenSSL can run the ClientHello hooks on it, so
     // set the NetVC up first.
     vc->init(ssl, this);
+    // Without its peer, a connection is not woken by its datagrams and runs from its own timer.
+    if (peer_known) {
+      this->_peers.add(remote_addr, vc);
+    }
     this_ethread()->schedule_imm(vc, EVENT_NONE, nullptr);
+  }
+
+  this->_in_service = false;
+
+  // Datagrams read in the ticks above, by the accept loop, or by connection passes since the last service.
+  this->_peers.take_woken(this->_woken);
+  for (QUICPeerWakeTable::Member member : this->_woken) {
+    static_cast<QUICNetVConnection *>(member)->wake_for_datagrams();
+  }
+
+  // Stopped at the cap with datagrams left.
+  if (!drained) {
+    this->_schedule_followup();
+  }
+}
+
+void
+QUICPacketHandlerIn::datagram_read(IpEndpoint const *peer)
+{
+  ++this->_datagrams_read;
+  if (peer != nullptr) {
+    this->_peers.record(*peer);
+  }
+  // A connection's pass read it, so no service of this listener is running to wake its connection.
+  if (!this->_in_service) {
+    this->_schedule_followup();
+  }
+}
+
+void
+QUICPacketHandlerIn::_start_polling()
+{
+  if (this->_poll_started) {
+    return;
+  }
+  this->_poll_started = true;
+
+  if (this->ep.start(get_PollDescriptor(this_ethread()), this, EVENTIO_READ) < 0) {
+    int const           err = errno;
+    ip_port_text_buffer addr;
+    Warning("OpenSSL QUIC listener on %s is not polled, so it runs every %" PRId64 " ms only: %s",
+            ats_ip_nptop(&this->server.accept_addr, addr, sizeof(addr)), ink_hrtime_to_msec(OPENSSL_QUIC_EVENT_INTERVAL),
+            strerror(err));
+    return;
+  }
+  this->_polled = true;
+}
+
+void
+QUICPacketHandlerIn::_schedule_followup()
+{
+  if (this->_followup == nullptr) {
+    this->_followup = this_ethread()->schedule_in(this, OPENSSL_QUIC_FOLLOWUP_DELAY);
   }
 }
 
