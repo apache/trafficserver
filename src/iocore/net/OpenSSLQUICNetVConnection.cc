@@ -120,8 +120,6 @@ QUICNetVConnection::init(SSL *ssl, QUICPacketHandler *packet_handler)
 
   QUICConfig::scoped_config params;
   SSL_set_feature_request_uint(ssl, SSL_VALUE_QUIC_IDLE_TIMEOUT, params->no_activity_timeout_in());
-  SSL_set_feature_request_uint(ssl, SSL_VALUE_QUIC_STREAM_BIDI_LOCAL_AVAIL, params->initial_max_streams_bidi_in());
-  SSL_set_feature_request_uint(ssl, SSL_VALUE_QUIC_STREAM_UNI_LOCAL_AVAIL, params->initial_max_streams_uni_in());
 
   this->_max_stream_send_buffer     = params->max_stream_send_buffer();
   this->_max_connection_send_buffer = params->max_connection_send_buffer();

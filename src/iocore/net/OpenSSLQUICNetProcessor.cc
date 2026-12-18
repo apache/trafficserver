@@ -29,6 +29,7 @@
 #include "iocore/net/quic/QUICConfig.h"
 #include "iocore/net/quic/QUICGlobals.h"
 #include "iocore/net/QUICMultiCertConfigLoader.h"
+#include "records/RecCore.h"
 
 #include <cerrno>
 
@@ -55,6 +56,16 @@ QUICNetProcessor::start(int, size_t /* stacksize ATS_UNUSED */)
   QUIC::init();
   QUICConfig::startup();
   QUICCertConfig::startup();
+
+  for (auto *record : {"proxy.config.quic.initial_max_streams_bidi_in", "proxy.config.quic.initial_max_streams_uni_in"}) {
+    RecSourceT source = REC_SOURCE_NULL;
+
+    if (RecGetRecordSource(record, &source) != REC_ERR_OKAY) {
+      Warning("OpenSSL QUIC could not determine the configuration source for %s", record);
+    } else if (source == REC_SOURCE_EXPLICIT || source == REC_SOURCE_ENV) {
+      Warning("OpenSSL QUIC ignores %s on listeners and accepted connections; OpenSSL supplies the initial stream limit", record);
+    }
+  }
 
   return 0;
 }
