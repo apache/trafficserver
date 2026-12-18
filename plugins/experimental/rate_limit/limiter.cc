@@ -32,11 +32,10 @@ static const char *suffixes[] = {
   "resumed",
 };
 
-// This function will run on the dedicated thread, until the global bucket manager is dead
+// Runs on the manager's own thread from its first add() until its destructor clears _running.
 void
 BucketManager::refill_thread()
 {
-  // coverity[missing_lock]
   while (_running) {
     auto startTime = std::chrono::steady_clock::now();
 
