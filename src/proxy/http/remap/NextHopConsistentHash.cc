@@ -411,7 +411,7 @@ NextHopConsistentHash::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, t
       // found a parent
       if (pRec) {
         bool is_self = machine->is_self(pRec->hostname.c_str());
-        host_stat    = (hst) ? hst->status : TSHostStatus::TS_HOST_STATUS_UP;
+        host_stat    = effective_host_status(hst);
 
         // if the config ignore_self_detect is set to true and the host is down due to SELF_DETECT reason
         // ignore the down status and mark it as available
@@ -422,7 +422,7 @@ NextHopConsistentHash::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, t
         }
 
         if (firstcall) {
-          result.first_choice_status = (hst) ? hst->status : TSHostStatus::TS_HOST_STATUS_UP;
+          result.first_choice_status = effective_host_status(hst);
           // if peering and the selected host is myself, change rings and search for an upstream parent.
           if (ring_mode == NHRingMode::PEERING_RING && (pRec->self || is_self)) {
             if (groups == 1) {
@@ -489,7 +489,7 @@ NextHopConsistentHash::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, t
         // if the selected host is down, search again.
         if (!pRec->available || host_stat == TS_HOST_STATUS_DOWN) {
           NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] hostname: %s, available: %s, host_stat: %s", sm_id, pRec->hostname.c_str(),
-                 pRec->available ? "true" : "false", HostStatusNames[host_stat]);
+                 pRec->available ? "true" : "false", host_status_name(host_stat));
           pRec = nullptr;
           continue;
         }

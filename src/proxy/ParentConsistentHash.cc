@@ -242,7 +242,7 @@ ParentConsistentHash::selectParent(bool first_call, ParentResult *result, Reques
     seen_parent[last_lookup][pRec->idx] = true;
     seen_count[last_lookup]++;
   }
-  host_stat = (hst) ? hst->status : TSHostStatus::TS_HOST_STATUS_UP;
+  host_stat = effective_host_status(hst);
   if (firstCall) {
     result->first_choice_status = host_stat;
   }
@@ -350,7 +350,7 @@ ParentConsistentHash::selectParent(bool first_call, ParentResult *result, Reques
         seen_parent[last_lookup][pRec->idx] = true;
         seen_count[last_lookup]++;
       }
-      host_stat = (hst) ? hst->status : TSHostStatus::TS_HOST_STATUS_UP;
+      host_stat = effective_host_status(hst);
       // if the config ignore_self_detect is set to true and the host is down due to SELF_DETECT reason
       // ignore the down status and mark it as available
       if ((pRec && result->rec->ignore_self_detect) && (hst && hst->status == TS_HOST_STATUS_DOWN)) {
