@@ -157,17 +157,17 @@ QUICNetProcessor::connect_re(Continuation *cont, sockaddr const *remote_addr, Ne
   EThread *t = cont->mutex->thread_holding;
   ink_assert(t);
 
-  QUICNetVConnection *vc = static_cast<QUICNetVConnection *>(this->allocate_vc(t));
-
-  vc->options = opt;
-
   int     fd;
   Action *status;
   bool    result = udpNet.CreateUDPSocket(&fd, remote_addr, &status, opt);
   if (!result) {
-    vc->free_thread(t);
-    return status;
+    cont->handleEvent(NET_EVENT_OPEN_FAILED, reinterpret_cast<void *>(-static_cast<intptr_t>(errno ? errno : EIO)));
+    return ACTION_IO_ERROR;
   }
+
+  QUICNetVConnection *vc = static_cast<QUICNetVConnection *>(this->allocate_vc(t));
+
+  vc->options = opt;
 
   // Setup UDPConnection
   UnixUDPConnection *con = new UnixUDPConnection(fd);

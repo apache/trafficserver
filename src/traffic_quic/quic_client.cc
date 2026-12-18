@@ -102,10 +102,10 @@ QUICClient::start(int, void *)
 
     Action *action = quic_NetProcessor.connect_re(this, info->ai_addr, opt);
     if (action == ACTION_RESULT_DONE) {
-      break;
+      return EVENT_CONT;
     }
   }
-  return EVENT_CONT;
+  return EVENT_DONE;
 }
 
 // Similar to HttpSM::state_http_server_open(int event, void *data)
@@ -135,7 +135,7 @@ QUICClient::state_http_server_open(int event, void *data)
     break;
   }
   case NET_EVENT_OPEN_FAILED: {
-    ink_assert(false);
+    Dbg(dbg_ctl_quic_client, "open failed");
     break;
   }
   case NET_EVENT_ACCEPT: {
