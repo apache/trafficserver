@@ -663,6 +663,11 @@ ProxyProtocol::set_additional_data(std::string_view data)
 {
   uint16_t len = data.length();
   Dbg(dbg_ctl_proxyprotocol_v2, "Parsing %d byte additional data", len);
+
+  // Every entry views additional_data, which the assignment below is free to reallocate, and the emplace() further
+  // down keeps whatever entry is already filed under a type the new data repeats. Drop the old entries here so no
+  // view outlives the bytes it describes.
+  tlv.clear();
   additional_data.assign(data);
 
   const char *p   = additional_data.data();
