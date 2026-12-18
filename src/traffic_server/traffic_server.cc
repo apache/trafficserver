@@ -78,6 +78,7 @@ extern "C" int plock(int);
 #endif
 
 #include "Crash.h"
+#include "Sandbox.h"
 #include "tscore/signals.h"
 #include "../iocore/net/P_Net.h"
 #if TS_USE_QUIC == 1
@@ -2162,6 +2163,12 @@ main(int /* argc ATS_UNUSED */, const char **argv)
     RestrictCapabilities();
   }
 #endif
+
+  // Restrict filesystem access, if configured. This must happen before any
+  // thread is started so that all threads inherit the restriction.
+  if (!command_flag) {
+    sandbox_init(http_accept_port_descriptor);
+  }
 
   // Ensure only one copy of traffic server is running, unless it's a command
   // that doesn't require a lock.
