@@ -133,8 +133,6 @@ init_reverse_proxy()
     [](ConfigContext ctx) { reloadUrlRewrite(ctx); }, // reload handler
     config::ConfigSource::FileOnly);                  // file-based only
 
-  Note("%s loading (checking first) ...", ts::filename::REMAP_YAML);
-  Note("%s loading ...", ts::filename::REMAP);
   bool status  = initial_table->load();
   bool is_yaml = initial_table->is_remap_yaml();
 

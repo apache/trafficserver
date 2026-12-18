@@ -25,6 +25,7 @@
 #include "tscore/ink_ascii_tolower.h"
 
 #include "proxy/http/remap/UrlRewrite.h"
+#include "records/LegacyConfigFiles.h"
 #include "proxy/http/remap/RemapYamlConfig.h"
 #include "iocore/eventsystem/ConfigProcessor.h"
 #include "mgmt/config/ConfigContextDiags.h"
@@ -84,23 +85,33 @@ UrlRewrite::get_acl_behavior_policy(ACLBehaviorPolicy &policy)
 bool
 UrlRewrite::load(ConfigContext ctx)
 {
-  ats_scoped_str config_file_path;
+  // Startup refuses an ambiguous pair of remap files, but either one can appear after startup.
+  // Fail the load so a reload keeps the active rules rather than switching to remap.yaml.
+  if (std::string const conflict = legacy_config_conflict(ts::filename::REMAP_YAML); !conflict.empty()) {
+    CfgLoadLog(ctx, DL_Error, "Not loading remap rules: %s", conflict.c_str());
+    return false;
+  }
 
-  // Try remap.yaml first
-  config_file_path  = RecConfigReadConfigPath("proxy.config.url_remap_yaml.filename", ts::filename::REMAP_YAML);
-  this->_remap_yaml = true;
+  // The resolver applies the same choice that check_legacy_config_files() made at startup, so a
+  // reload reads the file that startup approved.
+  std::string const    config_file_path = resolve_legacy_config_path(ts::filename::REMAP_YAML);
+  ats_scoped_str const yaml_path{RecConfigReadConfigPath("proxy.config.url_remap_yaml.filename", ts::filename::REMAP_YAML)};
 
-  if (!config_file_path || !swoc::file::exists(swoc::file::path(config_file_path))) {
-    CfgLoadLog(ctx, DL_Note, "%s failed to load, fall back to %s", ts::filename::REMAP_YAML, ts::filename::REMAP);
-    // Fall back to remap.config if remap.yaml not found
-    this->_remap_yaml = false;
-    config_file_path  = RecConfigReadConfigPath("proxy.config.url_remap.filename", ts::filename::REMAP);
-    if (!config_file_path) {
-      CfgLoadLog(ctx, DL_Warning, "%s Unable to locate %s. No remappings in effect", modulePrefix, ts::filename::REMAP);
-      return false;
+  this->_remap_yaml = yaml_path && config_file_path == yaml_path.get() && !config_file_path.ends_with(".config");
+
+  // Startup refuses the pair, but a running proxy keeps serving. Say which file the reload read, so
+  // the operator removes remap.config before the next restart stops on it.
+  if (this->_remap_yaml) {
+    ats_scoped_str const legacy_path{RecConfigReadConfigPath("proxy.config.url_remap.filename", ts::filename::REMAP)};
+
+    if (legacy_path && access(legacy_path.get(), F_OK) == 0) {
+      Warning("%s and %s both exist. Loading %s; traffic_server will not start until %s is removed.", legacy_path.get(),
+              config_file_path.c_str(), config_file_path.c_str(), legacy_path.get());
     }
   }
-  return load_table(std::string(config_file_path.get()), nullptr, ctx);
+
+  Note("%s loading ...", config_file_path.c_str());
+  return load_table(config_file_path, nullptr, ctx);
 }
 
 bool
@@ -819,14 +830,10 @@ UrlRewrite::BuildTable(const char *path, YAML::Node const *remap_node, ConfigCon
   forward_mappings_with_recv_port.hash_lookup.reset(new URLTable);
 
   bool parse_success;
-  if (is_remap_yaml()) {
-    if (remap_node) {
-      parse_success = remap_parse_yaml(remap_node, this, ctx);
-    } else {
-      parse_success = remap_parse_yaml(path, this, ctx);
-    }
+  if (remap_node) {
+    parse_success = remap_parse_yaml(remap_node, this, ctx);
   } else {
-    parse_success = remap_parse_config(path, this, ctx);
+    parse_success = remap_parse_yaml(path, this, ctx);
   }
 
   if (!parse_success) {
@@ -1087,18 +1094,15 @@ UrlRewrite::_destroyList(RegexMappingList &mappings)
  * Convert a YAML rule type string to a mapping_type enum.
  */
 mapping_type
-get_mapping_type(const char *type_str, BUILD_TABLE_INFO *bti)
+get_mapping_type(const char *type_str)
 {
   // Check to see whether is a reverse or forward mapping
   if (!strcasecmp("reverse_map", type_str)) {
     Dbg(dbg_ctl_url_rewrite, "[BuildTable] - mapping_type::REVERSE_MAP");
     return mapping_type::REVERSE_MAP;
   } else if (!strcasecmp("map", type_str)) {
-    Dbg(dbg_ctl_url_rewrite, "[BuildTable] - %s",
-        ((bti->remap_optflg & REMAP_OPTFLG_MAP_WITH_REFERER) == 0) ? "mapping_type::FORWARD_MAP" :
-                                                                     "mapping_type::FORWARD_MAP_REFERER");
-    return ((bti->remap_optflg & REMAP_OPTFLG_MAP_WITH_REFERER) == 0) ? mapping_type::FORWARD_MAP :
-                                                                        mapping_type::FORWARD_MAP_REFERER;
+    Dbg(dbg_ctl_url_rewrite, "[BuildTable] - mapping_type::FORWARD_MAP");
+    return mapping_type::FORWARD_MAP;
   } else if (!strcasecmp("redirect", type_str)) {
     Dbg(dbg_ctl_url_rewrite, "[BuildTable] - mapping_type::PERMANENT_REDIRECT");
     return mapping_type::PERMANENT_REDIRECT;

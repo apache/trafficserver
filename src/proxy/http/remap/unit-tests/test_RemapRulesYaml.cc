@@ -28,6 +28,8 @@
  */
 
 #include "proxy/hdrs/HdrHeap.h"
+#include "proxy/hdrs/MethodMatch.h"
+#include "proxy/http/remap/RemapConfig.h"
 #include "proxy/http/remap/RemapYamlConfig.h"
 #include "proxy/http/remap/UrlMapping.h"
 #include "proxy/http/remap/UrlRewrite.h"
@@ -42,6 +44,7 @@
 #include <memory>
 
 #include <catch2/catch_test_macros.hpp> /* catch unit-test framework */
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/reporters/catch_reporter_event_listener.hpp>
 #include <catch2/reporters/catch_reporter_registrars.hpp>
 #include <catch2/interfaces/catch_interfaces_config.hpp>
@@ -260,6 +263,282 @@ SCENARIO("Parsing UrlRewrite", "[proxy][remap]")
       REQUIRE(urlrw->forwardMappingWithRecvPortLookup(&url.url, 80, host, strlen(host), urlmap) == true);
       // The rule must not match if a port number is unavailable (the request is made on Unix Domain Socket)
       REQUIRE(urlrw->forwardMappingWithRecvPortLookup(&url.url, 0, host, strlen(host), urlmap) == false);
+    }
+  }
+  GIVEN("YAML remap rules with unique, tag, and volume metadata")
+  {
+    std::unique_ptr<UrlRewrite> urlrw = std::make_unique<UrlRewrite>();
+    urlrw->set_remap_yaml(true);
+
+    std::string config = R"RMCFG(
+      remap:
+        - type: map
+          unique: true
+          tag: edge-tag
+          volume:
+            - 3
+            - 4
+          from:
+            url: http://meta.example.com
+          to:
+            url: http://127.0.0.1:8080
+  )RMCFG";
+
+    auto           cpath = write_test_remap(config, "yaml-metadata");
+    ts::PostScript file_cleanup([&]() -> void { std::filesystem::remove(cpath.c_str()); });
+    int            rc = urlrw->BuildTable(cpath.c_str());
+    EasyURL        url("http://meta.example.com");
+    const char    *host = "meta.example.com";
+
+    THEN("the metadata is applied to the loaded rule")
+    {
+      REQUIRE(rc == TS_SUCCESS);
+      REQUIRE(urlrw->rule_count() == 1);
+
+      UrlMappingContainer urlmap;
+      REQUIRE(urlrw->forwardMappingLookup(&url.url, 80, host, strlen(host), urlmap));
+      REQUIRE(urlmap.getMapping() != nullptr);
+      CHECK(urlmap.getMapping()->unique);
+      REQUIRE(urlmap.getMapping()->tag != nullptr);
+      CHECK(std::string{urlmap.getMapping()->tag} == "edge-tag");
+      CHECK(urlmap.getMapping()->getVolume() == "3,4");
+    }
+  }
+}
+
+namespace
+{
+
+/// Write @a config to @a filename in the temporary directory. The file name picks the format.
+swoc::file::path
+write_test_file(std::string const &config, std::string const &filename)
+{
+  auto          path = swoc::file::temp_directory_path() / swoc::file::path(filename);
+  std::ofstream f(path.c_str(), std::ios::trunc);
+
+  f.write(config.data(), config.size());
+  return path;
+}
+
+/// Look up @a host over plain HTTP and return the mapping it hits, or @c nullptr.
+url_mapping *
+lookup_http(UrlRewrite &urlrw, std::string_view host, UrlMappingContainer &urlmap)
+{
+  EasyURL url("http://" + std::string{host});
+
+  if (!urlrw.forwardMappingLookup(&url.url, 80, host.data(), host.size(), urlmap)) {
+    return nullptr;
+  }
+  return urlmap.getMapping();
+}
+
+constexpr bool METHOD_LISTED     = true;  ///< The filter restricts the method.
+constexpr bool METHOD_NOT_LISTED = false; ///< The filter does not name the method.
+
+} // namespace
+
+SCENARIO("Loading remap rules keeps their remap.config semantics", "[proxy][remap]")
+{
+  // An include registers the included file for reloads; there is no file manager in this test.
+  load_remap_file_cb = [](const char *, const char *) {};
+
+  GIVEN("A named filter defined before an include")
+  {
+    auto           fragment = write_test_file(R"RMCFG(
+      remap:
+        - type: map
+          from:
+            url: http://included.example.com
+          to:
+            url: http://origin.example.com
+    )RMCFG",
+                                              "remap-include-fragment.yaml");
+    auto           config   = write_test_file(std::string{R"RMCFG(
+      remap:
+        - define_filter:
+            deny_put:
+              action: set_deny
+              method: PUT
+        - include: )RMCFG"} + fragment.string() +
+                                                R"RMCFG(
+        - activate_filter: deny_put
+        - type: map
+          from:
+            url: http://main.example.com
+          to:
+            url: http://origin.example.com
+    )RMCFG",
+                                              "remap-include-main.yaml");
+    ts::PostScript cleanup([&]() -> void {
+      std::filesystem::remove(fragment.c_str());
+      std::filesystem::remove(config.c_str());
+    });
+
+    UrlRewrite urlrw;
+    urlrw.set_remap_yaml(true);
+
+    THEN("the filter survives the include and applies to the later rule")
+    {
+      REQUIRE(urlrw.BuildTable(config.c_str()) == TS_SUCCESS);
+      REQUIRE(urlrw.rule_count() == 2);
+
+      UrlMappingContainer urlmap;
+      auto const         *mapping = lookup_http(urlrw, "main.example.com", urlmap);
+      REQUIRE(mapping != nullptr);
+      REQUIRE(mapping->filter != nullptr);
+      CHECK(mapping->filter->allow_flag == 0);
+    }
+  }
+
+  GIVEN("A named filter extended by a second definition")
+  {
+    auto           config = write_test_file(R"RMCFG(
+      remap:
+        - define_filter:
+            guard:
+              action: set_deny
+              method: DELETE
+        - define_filter:
+            guard:
+              method: PUT
+        - activate_filter: guard
+        - type: map
+          from:
+            url: http://guarded.example.com
+          to:
+            url: http://origin.example.com
+    )RMCFG",
+                                            "remap-filter-extend.yaml");
+    ts::PostScript cleanup([&]() -> void { std::filesystem::remove(config.c_str()); });
+
+    UrlRewrite urlrw;
+    urlrw.set_remap_yaml(true);
+    REQUIRE(urlrw.BuildTable(config.c_str()) == TS_SUCCESS);
+
+    UrlMappingContainer urlmap;
+    auto const         *mapping = lookup_http(urlrw, "guarded.example.com", urlmap);
+    REQUIRE(mapping != nullptr);
+    REQUIRE(mapping->filter != nullptr);
+    auto const *filter = mapping->filter;
+
+    struct MethodCase {
+      char const *description; ///< What the case exercises.
+      char const *method;      ///< A method the filter might name.
+      bool        is_listed;   ///< Whether the merged filter restricts @c method.
+    };
+
+    auto const test = GENERATE(values<MethodCase>({
+      {"first definition",   "DELETE", METHOD_LISTED    },
+      {"second definition",  "PUT",    METHOD_LISTED    },
+      {"in neither of them", "GET",    METHOD_NOT_LISTED},
+    }));
+    CAPTURE(test.description, test.method);
+
+    THEN("both definitions' methods and the first one's action apply")
+    {
+      CHECK(filter->allow_flag == 0);
+      int const idx = acl_config_method_index(test.method);
+      REQUIRE(idx >= 0);
+      CHECK(filter->standard_method_lookup[idx] == test.is_listed);
+    }
+  }
+
+  GIVEN("A rule with a single cache volume")
+  {
+    auto           config = write_test_file(R"RMCFG(
+      remap:
+        - type: map
+          volume: 4
+          from:
+            url: http://volume.example.com
+          to:
+            url: http://origin.example.com
+    )RMCFG",
+                                            "remap-scalar-volume.yaml");
+    ts::PostScript cleanup([&]() -> void { std::filesystem::remove(config.c_str()); });
+
+    UrlRewrite urlrw;
+    urlrw.set_remap_yaml(true);
+
+    THEN("the volume is applied")
+    {
+      REQUIRE(urlrw.BuildTable(config.c_str()) == TS_SUCCESS);
+      UrlMappingContainer urlmap;
+      auto const         *mapping = lookup_http(urlrw, "volume.example.com", urlmap);
+      REQUIRE(mapping != nullptr);
+      CHECK(mapping->getVolume() == "4");
+    }
+  }
+
+  GIVEN("A map_with_referer rule with several referer patterns")
+  {
+    auto           config = write_test_file(R"RMCFG(
+      remap:
+        - type: map_with_referer
+          from:
+            url: http://referer.example.com
+          to:
+            url: http://origin.example.com
+          redirect:
+            url: http://deny.example.com
+            regex:
+              - "~evil[.]example"
+              - ".*"
+    )RMCFG",
+                                            "remap-referer-order.yaml");
+    ts::PostScript cleanup([&]() -> void { std::filesystem::remove(config.c_str()); });
+
+    UrlRewrite urlrw;
+    urlrw.set_remap_yaml(true);
+
+    THEN("the patterns are matched in the order written")
+    {
+      REQUIRE(urlrw.BuildTable(config.c_str()) == TS_SUCCESS);
+      UrlMappingContainer urlmap;
+      auto const         *mapping = lookup_http(urlrw, "referer.example.com", urlmap);
+      REQUIRE(mapping != nullptr);
+      REQUIRE(mapping->referer_list != nullptr);
+      CHECK(mapping->referer_list->negative);
+      REQUIRE(mapping->referer_list->next != nullptr);
+      CHECK(std::string_view{mapping->referer_list->next->referer} == ".*");
+    }
+  }
+
+  GIVEN("A remap.config rule repeating @src_ip_category with mixed-case option names")
+  {
+    auto           config = write_test_file(R"RMCFG(
+map http://category.example.com http://origin.example.com @Action=allow @Src_IP_Category=ACME_INTERNAL @src_ip_category=ACME_PARTNER
+)RMCFG",
+                                            "remap-category.config");
+    ts::PostScript cleanup([&]() -> void { std::filesystem::remove(config.c_str()); });
+
+    UrlRewrite urlrw;
+
+    THEN("the rule loads with both categories")
+    {
+      REQUIRE(urlrw.BuildTable(config.c_str()) == TS_SUCCESS);
+      UrlMappingContainer urlmap;
+      auto const         *mapping = lookup_http(urlrw, "category.example.com", urlmap);
+      REQUIRE(mapping != nullptr);
+      REQUIRE(mapping->filter != nullptr);
+      CHECK(mapping->filter->allow_flag == 1);
+      CHECK(mapping->filter->src_ip_category_cnt == 2);
+    }
+  }
+
+  GIVEN("A remap.config rule with a misspelled ACL option")
+  {
+    auto           config = write_test_file(R"RMCFG(
+map http://typo.example.com http://origin.example.com @action=allow @src-ip=10.0.0.0/8
+)RMCFG",
+                                            "remap-typo.config");
+    ts::PostScript cleanup([&]() -> void { std::filesystem::remove(config.c_str()); });
+
+    UrlRewrite urlrw;
+
+    THEN("the load fails instead of dropping the address")
+    {
+      CHECK(urlrw.BuildTable(config.c_str()) != TS_SUCCESS);
     }
   }
 }
