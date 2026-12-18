@@ -426,6 +426,13 @@ getCmcdNor(const TSMBuffer buffer, const TSMLoc hdrloc)
           continue;
         }
 
+        // TSStringPercentDecode treats a zero length as a NUL-terminated
+        // string, and header values are not terminated.
+        if (fv.empty()) {
+          PrefetchDebug("Empty nor field, skipping");
+          continue;
+        }
+
         PrefetchDebug("Extracted nor field: '%.*s'", (int)fv.length(), fv.data());
 
         // Undo any percent encoding
