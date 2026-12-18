@@ -40,7 +40,6 @@ CXXFLAGS=${CXXFLAGS:-"-O3 -g"}
 BORINGSSL_PATH="${BASE}/boringssl"
 GO_VERSION=${GO_VERSION:-"1.26.2"}
 BORINGSSL_COMMIT=${BORINGSSL_COMMIT:-"c3ffc3300a9450cf8e396c7880be7c6cadc16a4a"}
-QUICHE_TAG=${QUICHE_TAG:-"0.28.0"}
 CURL_TAG=${CURL_TAG:-"curl-8_20_0"}
 NGHTTP3_TAG=${NGHTTP3_TAG:-"v1.15.0"}
 NGTCP2_TAG=${NGTCP2_TAG:-"v1.22.1"}
@@ -195,6 +194,12 @@ cd ..
 
 # Build quiche
 # Steps borrowed from: https://github.com/apache/trafficserver-ci/blob/main/docker/rockylinux8/Dockerfile
+# Unless QUICHE_TAG is set, build the newest numbered quiche release.
+QUICHE_TAG=${QUICHE_TAG:-$(git ls-remote --tags --refs https://github.com/cloudflare/quiche.git | sed 's|.*refs/tags/||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)}
+if [ -z "${QUICHE_TAG}" ]; then
+  echo "Could not determine the latest quiche release. Set QUICHE_TAG explicitly."
+  exit 1
+fi
 echo "Building quiche"
 QUICHE_BASE="${BASE:-/opt}/quiche"
 [ ! -d quiche ] && git clone  https://github.com/cloudflare/quiche.git
