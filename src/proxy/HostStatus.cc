@@ -40,7 +40,7 @@ const std::string STATUS_KEY{"status"};
 
 struct HostCmdInfo {
   TSHostStatus             type{TSHostStatus::TS_HOST_STATUS_INIT};
-  unsigned int             reasonType{0};
+  unsigned int             reasonType{Reason::MANUAL};
   std::vector<std::string> hosts;
   int                      time{0};
 };
@@ -51,6 +51,48 @@ DbgCtl dbg_ctl_host_statuses{"host_statuses"};
 
 swoc::Rv<YAML::Node> server_get_status(std::string_view const id, YAML::Node const &params);
 swoc::Rv<YAML::Node> server_set_status(std::string_view const id, YAML::Node const &params);
+
+std::string
+Reason::getReasonName(const unsigned int reason)
+{
+  if (reason == 0) {
+    return std::string{NONE_REASON};
+  }
+
+  unsigned int const unknown = reason & ~ALL;
+
+  std::string reason_name;
+  auto        append = [&reason_name](std::string_view const name) {
+    if (!reason_name.empty()) {
+      reason_name += ",";
+    }
+    reason_name += name;
+  };
+
+  if ((reason & ALL) == ALL) {
+    append(ALL_REASON);
+  } else {
+    if (reason & ACTIVE) {
+      append(ACTIVE_REASON);
+    }
+    if (reason & LOCAL) {
+      append(LOCAL_REASON);
+    }
+    if (reason & MANUAL) {
+      append(MANUAL_REASON);
+    }
+    if (reason & SELF_DETECT) {
+      append(SELF_DETECT_REASON);
+    }
+  }
+
+  if (unknown != 0) {
+    std::string detail;
+    append(swoc::bwprint(detail, "unknown({:#x})", unknown));
+  }
+
+  return reason_name;
+}
 
 HostStatRec::HostStatRec()
   : status(TS_HOST_STATUS_UP),
@@ -201,9 +243,20 @@ HostStatus::setHostStatus(const std::string_view name, TSHostStatus status, cons
 {
   std::string stat_name;
 
+  // A request naming no tracked reason has nothing to set or clear, and applying its status anyway would mark a
+  // host down with no reason that any later UP request could clear.
+  if ((reason & Reason::ALL) == 0) {
+    Warning("Host %.*s status request names no known reason (mask 0x%x); it was ignored.", int(name.size()), name.data(), reason);
+    return;
+  }
+
   // update / insert status.
   // using the hash table pointer to store the TSHostStatus value.
   HostStatRec *host_stat = nullptr;
+  // Copied under the lock; the record may change once it is dropped.
+  TSHostStatus effective_status{TSHostStatus::TS_HOST_STATUS_INIT};
+  unsigned int prior_reasons{0};
+  unsigned int remaining_reasons{0};
   {
     std::scoped_lock lock(host_status_rwlock);
 
@@ -214,6 +267,7 @@ HostStatus::setHostStatus(const std::string_view name, TSHostStatus status, cons
       bzero(static_cast<void *>(host_stat), sizeof(HostStatRec));
       hosts_statuses.emplace(name, host_stat);
     }
+    prior_reasons = host_stat->reasons;
     if (reason & Reason::ACTIVE) {
       Dbg(dbg_ctl_host_statuses, "for host %.*s set status: %s, Reason:ACTIVE", int(name.size()), name.data(),
           HostStatusNames[status]);
@@ -281,14 +335,26 @@ HostStatus::setHostStatus(const std::string_view name, TSHostStatus status, cons
       host_stat->status = status;
       Dbg(dbg_ctl_host_statuses, "reasons: %d, status: %s", host_stat->reasons, HostStatusNames[host_stat->status]);
     }
+    effective_status  = host_stat->status;
+    remaining_reasons = host_stat->reasons;
   }
 
-  // log it.
+  // Requested reasons are logged apart from the host's full set because down_time applies only to the
+  // requested ones, and an UP request clears only those, so the host recovers only when none remain.
+  // An UP request reports the reasons it actually cleared: naming one the host was not down for would
+  // suggest it had been.
+  auto reason_name = Reason::getReasonName(status == TSHostStatus::TS_HOST_STATUS_UP ? prior_reasons & ~remaining_reasons : reason);
+  auto remaining_name = Reason::getReasonName(remaining_reasons);
+
   if (status == TSHostStatus::TS_HOST_STATUS_DOWN) {
-    Note("Host %.*s has been marked down, down_time: %d - %s.", int(name.size()), name.data(), down_time,
-         down_time == 0 ? "indefinitely." : "seconds.");
+    std::string const down_time_text = down_time == 0 ? "indefinitely" : std::to_string(down_time) + " seconds";
+    Note("Host %.*s has been marked down, down_time: %s, reasons: %s, all reasons: %s.", int(name.size()), name.data(),
+         down_time_text.c_str(), reason_name.c_str(), remaining_name.c_str());
+  } else if (effective_status == TSHostStatus::TS_HOST_STATUS_UP) {
+    Note("Host %.*s has been marked up, cleared reasons: %s.", int(name.size()), name.data(), reason_name.c_str());
   } else {
-    Note("Host %.*s has been marked up.", int(name.size()), name.data());
+    Note("Host %.*s is still down, cleared reasons: %s, remaining reasons: %s.", int(name.size()), name.data(), reason_name.c_str(),
+         remaining_name.c_str());
   }
 }
 
