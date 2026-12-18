@@ -30,8 +30,8 @@ limitations under the License.
  * re-assigned the current @c Action, if any, is canceled before the pointer is
  * lost to avoid ghost actions triggering after the main continuation is gone.
  *
- * The class is aware of the special value @c ACTION_RESULT_DONE. If that is assigned
- * the pending action will not be canceled or cleared.
+ * The class ignores @c ACTION_RESULT_DONE and @c ACTION_IO_ERROR. Assigning
+ * either sentinel leaves the pending action unchanged.
  */
 class PendingAction
 {
@@ -96,7 +96,7 @@ PendingAction::operator=(Action *action)
   // Apparently @c HttpSM depends on not canceling the previous action if a new
   // one completes immediately. Canceling the contained action in that case
   // cause the @c HttpSM to permanently stall.
-  if (ACTION_RESULT_DONE != action) {
+  if (ACTION_RESULT_DONE != action && ACTION_IO_ERROR != action) {
     Action *expected; // Need for exchange, and to load @a pending_action only once.
     // Avoid race conditions - for each assigned action, ensure exactly one thread
     // cancels it. Assigning @a expected in the @c while expression avoids potential
