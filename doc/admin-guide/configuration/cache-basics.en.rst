@@ -209,11 +209,12 @@ headers that appear in both client requests and server responses. The following
 ``Cache-Control`` headers affect whether objects are served from cache:
 
 -  The ``no-cache`` header, sent by clients, tells Traffic Server that it should
-   not serve any objects directly from the cache. When present in a client
-   request, Traffic Server will always obtain the object from the origin server.
-   By default, Traffic Server ignores this header. You can configure Traffic
-   Server to honor client ``no-cache`` headers. Refer to `Configuring Traffic
-   Server to Honor Client no-cache Headers`_ for more information.
+   not serve a cached object without first revalidating it with the origin
+   server, even if the cached copy is fresh (see `Revalidating HTTP
+   Objects`_). By default, Traffic Server ignores this header. You can
+   configure Traffic Server to honor client ``no-cache`` headers. Refer to
+   `Configuring Traffic Server to Honor Client no-cache Headers`_ for more
+   information.
 
 -  The ``max-age`` header, sent by servers, is compared to the object
    age. If the age is less than ``max-age``, then the object is fresh
@@ -324,8 +325,9 @@ Traffic Server revalidates the object. A *revalidation* is a query to
 the origin server to check if the object is unchanged. The result of a
 revalidation is one of the following:
 
--  If the object is still fresh, then Traffic Server resets its
-   freshness limit and serves the object.
+-  If the object is still fresh, which the origin server affirms with a
+   ``304 Not Modified`` response, then Traffic Server resets its freshness
+   limit and serves the object.
 
 -  If a new copy of the object is available, then Traffic Server caches
    the new object (thereby replacing the stale copy) and simultaneously
@@ -483,8 +485,12 @@ Configuring Traffic Server to Honor Client no-cache Headers
 By default, Traffic Server ignores client ``Cache-Control: no-cache``
 directives. Even if a requested object contains a ``no-cache`` directive,
 Traffic Server serves the object from its cache. You can configure Traffic
-Server to honor this header and forward the request to the origin server even
-if it has a fresh copy in cache.
+Server to honor this header and revalidate its cached copy with the origin
+server even if that copy is fresh. Traffic Server serves the cached copy if the
+origin server responds with ``304 Not Modified``. If
+:ts:cv:`proxy.config.http.cache.ims_on_client_no_cache` is disabled, Traffic
+Server instead requests the full object from the origin server and replaces
+the cached copy.
 
 Likewise, by default Traffic Server also ignores client ``Cache-Control:
 no-store`` directives. Traffic Server caches response from the server regardless
