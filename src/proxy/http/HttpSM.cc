@@ -6190,6 +6190,12 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
     }
   }
 
+  if (t_state.is_upgrade_request) {
+    // HTTP/1.1 protocol upgrades (e.g., WebSocket) cannot use HTTP/2 or a shared origin session.
+    SMDbg(dbg_ctl_http_ss, "Setting server session to private for upgrade request");
+    will_be_private_ss = true;
+  }
+
   bool try_reuse = false;
   if ((raw == false) && TS_SERVER_SESSION_SHARING_MATCH_NONE != t_state.txn_conf->server_session_sharing_match &&
       (t_state.txn_conf->keep_alive_post_out == 1 || t_state.hdr_info.request_content_length <= 0) && !is_private() &&
@@ -6232,7 +6238,8 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
       // so there's no point in further checking on the match or pool values. But why check anything? The
       // client has already exchanged a request with this specific origin server and has sent another one
       // shouldn't we just automatically keep the association?
-      if (ats_ip_addr_port_eq(existing_ss->get_remote_addr(), &t_state.current.server->dst_addr.sa)) {
+      if (ats_ip_addr_port_eq(existing_ss->get_remote_addr(), &t_state.current.server->dst_addr.sa) &&
+          !(t_state.is_upgrade_request && existing_ss->is_multiplexing())) {
         _ua.get_txn()->attach_server_session(nullptr);
         existing_ss->set_active();
         this->create_server_txn(existing_ss);
