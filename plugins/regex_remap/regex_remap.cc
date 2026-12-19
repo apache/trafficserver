@@ -399,7 +399,11 @@ RemapRegex::initialize(const std::string &reg, const std::string &sub, const std
       }
       bool const enabled = opt_val != "0";
       if (opt_name == "caseless") {
-        _caseless = enabled;
+        if (enabled) {
+          _options |= RE_CASE_INSENSITIVE;
+        } else {
+          _options &= ~RE_CASE_INSENSITIVE;
+        }
       } else {
         _lowercase_substitutions = enabled;
       }
@@ -486,7 +490,7 @@ RemapRegex::compile(std::string &error, int &erroffset)
   error     = "unknown error";
   erroffset = -1;
 
-  bool const restat = _rex.compile(_rex_string, error, erroffset, _caseless ? static_cast<uint32_t>(RE_CASE_INSENSITIVE) : 0);
+  bool const restat = _rex.compile(_rex_string, error, erroffset, _options);
   if (!restat) {
     TSError("[%s] Error compiling : %s", PLUGIN_NAME, _rex_string);
     return -1;
