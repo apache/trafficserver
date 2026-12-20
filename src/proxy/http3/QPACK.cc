@@ -316,12 +316,13 @@ QPACK::encode(uint64_t stream_id, HTTPHdr &header_set, MIOBuffer *header_block, 
       return ret;
     }
   }
-  // Decoders only acknowledge field sections with a non-zero Required Insert Count (RFC 9204 Section 4.4.1).
+  // Decoders only acknowledge field sections with a non-zero Required Insert Count (RFC 9204 Section 4.4.1), so a section
+  // without one is never released by an acknowledgment and must not keep any reference.
   if (required_insert_count > 0) {
     section_ref.required_insert_count = required_insert_count;
     this->_references[stream_id].push_back(std::move(section_ref));
   } else {
-    ink_assert(section_ref.indices.empty());
+    release_refs();
   }
 
   // Make an IOBufferBlock for Header Data Prefix
