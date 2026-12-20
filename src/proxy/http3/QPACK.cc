@@ -274,8 +274,8 @@ QPACK::encode(uint64_t stream_id, HTTPHdr &header_set, MIOBuffer *header_block, 
   uint16_t         field_insert_count    = 0;
   uint16_t         required_insert_count = 0;
   SectionReference section_ref;
-  IOBufferBlock   *compressed_headers    = new_IOBufferBlock();
-  IOBufferBlock   *current_block         = compressed_headers;
+  IOBufferBlock   *compressed_headers = new_IOBufferBlock();
+  IOBufferBlock   *current_block      = compressed_headers;
   compressed_headers->alloc(BUFFER_SIZE_INDEX_2K);
 
   auto release_refs = [&]() {

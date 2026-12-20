@@ -343,8 +343,8 @@ private:
   int _encode_prefix(uint16_t required_insert_count, uint16_t base, IOBufferBlock *prefix);
   // @a required_insert_count is set to one more than the absolute index of the dynamic table entry the field references, or to
   // zero if it references none. Any dynamic table index passed to ref_entry() is appended to @a referenced_indices.
-  int _encode_header(const MIMEField &field, uint16_t base_index, IOBufferBlock *compressed_header,
-                     uint16_t &required_insert_count, std::vector<uint32_t> &referenced_indices);
+  int _encode_header(const MIMEField &field, uint16_t base_index, IOBufferBlock *compressed_header, uint16_t &required_insert_count,
+                     std::vector<uint32_t> &referenced_indices);
   int _encode_indexed_header_field(uint16_t index, uint16_t base_index, bool dynamic_table, IOBufferBlock *compressed_header);
   int _encode_indexed_header_field_with_postbase_index(uint16_t index, uint16_t base_index, bool never_index,
                                                        IOBufferBlock *compressed_header);

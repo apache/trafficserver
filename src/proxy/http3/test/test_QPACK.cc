@@ -1965,11 +1965,18 @@ TEST_CASE("Encoder releases all dynamic table references on Section Acknowledgme
   QPACKTestAccess::set_dynamic_table_capacity(*encoder, 128);
 
   // Each entry takes 32 + 9 + 15 = 56 bytes, so two entries (112 bytes) fill the 128-byte table.
-  REQUIRE(encode_fields(*encoder, 1, {{"x-entry-a", "0123456789abcde"}, {"x-entry-b", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 1,
+                        {
+                          {"x-entry-a", "0123456789abcde"},
+                          {"x-entry-b", "0123456789abcde"}
+  }) == 0);
   REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 2);
 
   // While stream 1 is unacknowledged, both entries remain referenced and cannot be evicted.
-  REQUIRE(encode_fields(*encoder, 2, {{"x-entry-c", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 2,
+                        {
+                          {"x-entry-c", "0123456789abcde"}
+  }) == 0);
   CHECK(QPACKTestAccess::entries_inserted(*encoder) == 2);
 
   // Section Acknowledgment for stream 1 (0x80 | 1) releases both references.
@@ -1978,7 +1985,11 @@ TEST_CASE("Encoder releases all dynamic table references on Section Acknowledgme
   CHECK(QPACKTestAccess::largest_known_received_index(*encoder) == 2);
 
   // Now the table can evict the unreferenced entries and insert two new ones.
-  REQUIRE(encode_fields(*encoder, 3, {{"x-entry-c", "0123456789abcde"}, {"x-entry-d", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 3,
+                        {
+                          {"x-entry-c", "0123456789abcde"},
+                          {"x-entry-d", "0123456789abcde"}
+  }) == 0);
   CHECK(QPACKTestAccess::entries_inserted(*encoder) == 4);
 }
 
@@ -1989,13 +2000,22 @@ TEST_CASE("Encoder tracks multiple field sections per stream in FIFO order", "[q
   QPACKTestAccess::set_dynamic_table_capacity(*encoder, 128);
 
   // A static-only section has Required Insert Count 0 and must not consume a future Section Acknowledgment.
-  REQUIRE(encode_fields(*encoder, 4, {{":status", "100"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 4,
+                        {
+                          {":status", "100"}
+  }) == 0);
   REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 0);
 
   // Two dynamic sections on the same stream (e.g., 1xx followed by final response), each taking 56 bytes.
-  REQUIRE(encode_fields(*encoder, 4, {{"x-entry-a", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 4,
+                        {
+                          {"x-entry-a", "0123456789abcde"}
+  }) == 0);
   REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 1);
-  REQUIRE(encode_fields(*encoder, 4, {{"x-entry-b", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 4,
+                        {
+                          {"x-entry-b", "0123456789abcde"}
+  }) == 0);
   REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 2);
 
   // First Section Acknowledgment for stream 4 releases only the oldest section (entry 0).
@@ -2004,7 +2024,11 @@ TEST_CASE("Encoder tracks multiple field sections per stream in FIFO order", "[q
   CHECK(QPACKTestAccess::largest_known_received_index(*encoder) == 1);
 
   // Entry 0 can be evicted, but entry 1 is still referenced, so only one new 56-byte entry fits.
-  REQUIRE(encode_fields(*encoder, 5, {{"x-entry-c", "0123456789abcde"}, {"x-entry-d", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 5,
+                        {
+                          {"x-entry-c", "0123456789abcde"},
+                          {"x-entry-d", "0123456789abcde"}
+  }) == 0);
   CHECK(QPACKTestAccess::entries_inserted(*encoder) == 3);
 
   // Second Section Acknowledgment for stream 4 releases the second section (entry 1).
@@ -2014,7 +2038,11 @@ TEST_CASE("Encoder tracks multiple field sections per stream in FIFO order", "[q
   // Acknowledge stream 5 as well, then two fresh entries fit by evicting both entry 1 and entry 2.
   const uint8_t ack_stream_5[] = {0x85};
   QPACKTestAccess::read_decoder_stream(*encoder, ack_stream_5, sizeof(ack_stream_5));
-  REQUIRE(encode_fields(*encoder, 6, {{"x-entry-e", "0123456789abcde"}, {"x-entry-f", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 6,
+                        {
+                          {"x-entry-e", "0123456789abcde"},
+                          {"x-entry-f", "0123456789abcde"}
+  }) == 0);
   CHECK(QPACKTestAccess::entries_inserted(*encoder) == 5);
 }
 
@@ -2024,8 +2052,14 @@ TEST_CASE("Stream Cancellation releases all sections for a stream without advanc
   auto                  encoder = std::make_unique<QPACK>(driver.get_connection(), UINT32_MAX, 128, 1, MAX_FIELD_SIZE);
   QPACKTestAccess::set_dynamic_table_capacity(*encoder, 128);
 
-  REQUIRE(encode_fields(*encoder, 8, {{"x-entry-a", "0123456789abcde"}}) == 0);
-  REQUIRE(encode_fields(*encoder, 8, {{"x-entry-b", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 8,
+                        {
+                          {"x-entry-a", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(encode_fields(*encoder, 8,
+                        {
+                          {"x-entry-b", "0123456789abcde"}
+  }) == 0);
   REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 2);
 
   // Stream Cancellation for stream 8 (0x40 | 8) releases both sections and leaves largest known received index at 0.
@@ -2033,7 +2067,11 @@ TEST_CASE("Stream Cancellation releases all sections for a stream without advanc
   QPACKTestAccess::read_decoder_stream(*encoder, cancel_stream_8, sizeof(cancel_stream_8));
   CHECK(QPACKTestAccess::largest_known_received_index(*encoder) == 0);
 
-  REQUIRE(encode_fields(*encoder, 9, {{"x-entry-c", "0123456789abcde"}, {"x-entry-d", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 9,
+                        {
+                          {"x-entry-c", "0123456789abcde"},
+                          {"x-entry-d", "0123456789abcde"}
+  }) == 0);
   CHECK(QPACKTestAccess::entries_inserted(*encoder) == 4);
 }
 
@@ -2044,22 +2082,37 @@ TEST_CASE("Encoder keeps a shared entry pinned until every referencing stream re
   QPACKTestAccess::set_dynamic_table_capacity(*encoder, 128);
 
   // Stream 1 inserts entry 0 and entry 1 (112 bytes total), taking one reference on each.
-  REQUIRE(encode_fields(*encoder, 1, {{"x-entry-a", "0123456789abcde"}, {"x-entry-b", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 1,
+                        {
+                          {"x-entry-a", "0123456789abcde"},
+                          {"x-entry-b", "0123456789abcde"}
+  }) == 0);
   REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 2);
 
   // Stream 2 references entry 0 twice (exact match + repeated field), bringing entry 0's ref_count to 3.
-  REQUIRE(encode_fields(*encoder, 2, {{"x-entry-a", "0123456789abcde"}, {"x-entry-a", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 2,
+                        {
+                          {"x-entry-a", "0123456789abcde"},
+                          {"x-entry-a", "0123456789abcde"}
+  }) == 0);
   REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 2);
 
   // Acknowledging only stream 1 leaves entry 0 still referenced by stream 2, so entry 0 cannot be evicted yet.
   const uint8_t ack_stream_1[] = {0x81};
   QPACKTestAccess::read_decoder_stream(*encoder, ack_stream_1, sizeof(ack_stream_1));
-  REQUIRE(encode_fields(*encoder, 3, {{"x-entry-c", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 3,
+                        {
+                          {"x-entry-c", "0123456789abcde"}
+  }) == 0);
   CHECK(QPACKTestAccess::entries_inserted(*encoder) == 2);
 
   // Acknowledging stream 2 releases both of its references to entry 0; now entry 0 and entry 1 can both be evicted.
   const uint8_t ack_stream_2[] = {0x82};
   QPACKTestAccess::read_decoder_stream(*encoder, ack_stream_2, sizeof(ack_stream_2));
-  REQUIRE(encode_fields(*encoder, 4, {{"x-entry-c", "0123456789abcde"}, {"x-entry-d", "0123456789abcde"}}) == 0);
+  REQUIRE(encode_fields(*encoder, 4,
+                        {
+                          {"x-entry-c", "0123456789abcde"},
+                          {"x-entry-d", "0123456789abcde"}
+  }) == 0);
   CHECK(QPACKTestAccess::entries_inserted(*encoder) == 4);
 }
