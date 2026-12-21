@@ -607,9 +607,15 @@ def test_tls_cert_update_refuses_after_rotation_changed_the_algorithm(ats_factor
     # The rotation rebuilds the line's contexts with its prefetched responses, which must match the rotated certificate.
     ocsp_response(rotated, ats.ssl_directory / "rsa.der")
     # The plugin reloads the secrets that changed in one scan before it updates any of them, so the new certificate and the new
-    # key are loaded together as long as one scan sees both files, which replacing them back to back makes very likely. A secret
-    # is reloaded when its modification time, in whole seconds, is later than when it was loaded, and each file is replaced in
-    # one step so that it is reloaded once.
+    # key are loaded together as long as one scan sees both files, which replacing them back to back makes likely. A secret is
+    # reloaded when its modification time, in whole seconds, is later than when it was loaded, and each file is replaced in one
+    # step so that it is reloaded once. On a slow build a scan can still fall between the two replacements and see only the new
+    # certificate. Traffic Server then refuses the EC certificate with the line's RSA key and logs why; the next scan sees the
+    # key too and loads both.
+    ats.allow_errors(rf"failed to load certificate: .*/{re.escape(rsa.name)} ")
+    ats.allow_errors(
+        r"SSL::\d+:error:.*(Expecting: TRUSTED CERTIFICATE|KEY_TYPE_MISMATCH|key type mismatch|key values mismatch|no certificate assigned)"
+    )
     for staged_source, target in (
         (rotated, ats.ssl_directory / rsa.name),
         (rotated.with_suffix(".key"), ats.ssl_directory / rsa.with_suffix(".key").name),
