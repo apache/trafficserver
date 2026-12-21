@@ -1040,7 +1040,7 @@ LSP_FUNCTION_DOCUMENTATION: Final[dict[str, FunctionDoc]] = {
     "cache.key.headers.add": FunctionDoc(
         name="Cache Key Headers",
         category="Cache Key Statement",
-        description="Adds the named request headers to the cache key. @ headers work, so a value set earlier in REMAP can be keyed on.",
+        description="Adds the named request headers to the cache key. Internal headers work, so a value set earlier in REMAP can be keyed on.",
         syntax="cache.key.headers.add(\"H1\", \"H2\")",
         maps_to="cachekey.so --include-headers=H1,H2",
         usage_context="CACHEKEY only. Allowed in its if/elif/else chain.",
@@ -1077,7 +1077,7 @@ LSP_FUNCTION_DOCUMENTATION: Final[dict[str, FunctionDoc]] = {
             ParameterDoc(
                 "names",
                 "string",
-                "One or more header names, each its own argument, case-insensitive. @ headers work too. "
+                "One or more header names, each its own argument, case-insensitive. Internal headers work too. "
                 "@Hrw4u- names are reserved for the compiler and rejected. Static: no {...} values.",
             )
         ],

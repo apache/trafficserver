@@ -771,9 +771,9 @@ adds nothing to the key. A cookie sent as ``sid=`` gets its own key, apart from
 requests without ``sid``.
 
 ``exists()`` keys on whether each name is there, not on its value, and takes
-``@`` headers too. An empty header, or a cookie sent as ``sid=``, counts as
-absent. ``cache.key.cookies.exists("sid", "SID")`` fails to compile: the two
-cookies can't be told apart in the key.
+internal (``@``) headers too. An empty header, or a cookie sent as ``sid=``,
+counts as absent. ``cache.key.cookies.exists("sid", "SID")`` fails to compile:
+the two cookies can't be told apart in the key.
 
 ``cache.key +=`` takes any string. The compiler sets the value into an
 ``@Hrw4u-Key-`` header named after a hash of the value, and adds that header
@@ -858,8 +858,8 @@ left them. URL conditions are the exception: ``inbound.url.*`` reads the URL
 the client sent, while the key starts from the URL those rules left. After a
 `REMAP` above rewrites ``/legacy/*`` to ``/v2/*``, a `CACHEKEY` branch on
 ``/v2/`` never matches; test ``/legacy/``. To key on a computed value that
-other rules also need, set it into an ``@`` header in a `REMAP` above and add
-that header with ``cache.key.headers.add()``.
+other rules also need, set it into an internal header in a `REMAP` above and
+add that header with ``cache.key.headers.add()``.
 
 Rules from outside the hrw4u file that run earlier on ``REMAP_PSEUDO_HOOK``,
 such as a ``header_rewrite.so`` instance listed before this one on the remap

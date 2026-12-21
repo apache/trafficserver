@@ -44,7 +44,7 @@ KEY_NAME: Final[str] = "cache.key"
 URL_PREFIX: Final[str] = "cache.url."
 HEADERS_ADD_NAME: Final[str] = "cache.key.headers.add"
 PLUGIN: Final[str] = "cachekey.so"
-# The compiler's own @ headers start with this, so the rules it writes can't clash with the user's.
+# The compiler's own internal headers start with this, so the rules it writes can't clash with the user's.
 RESERVED_HEADER_PREFIX: Final[str] = "@Hrw4u-"
 RESERVED_HEADER_ERROR: Final[str] = f"{RESERVED_HEADER_PREFIX} headers are reserved for the compiler"
 # Consistent-hash parent selection hashes the parent selection URL if a plugin set one,
@@ -80,7 +80,7 @@ class NameRule:
     """The names a header or cookie statement takes. Both are tokens: any other name can never match."""
 
     noun: str  # "header" or "cookie", for the error
-    # @ headers, which REMAP sets and a client can't send.
+    # Internal headers, which REMAP sets and a client can't send.
     allows_internal: bool = False
 
     def accepts(self, name: str) -> bool:
@@ -89,7 +89,7 @@ class NameRule:
         return _TOKEN.fullmatch(name) is not None
 
     def reserves(self, name: str) -> bool:
-        """True for one of the compiler's own @ headers, which a statement can't key on or test."""
+        """True for one of the compiler's own internal headers, which a statement can't key on or test."""
         return self.allows_internal and name.lower().startswith(RESERVED_HEADER_PREFIX.lower())
 
 
@@ -158,8 +158,8 @@ class Presence:
     names: NameRule
     # Header names ignore case, so two spellings test one header. Cookie names don't.
     case_insensitive: bool = False
-    # Set for names that can be @ headers. An @ can't sit inside a header name, and
-    # its own prefix keeps @X's header apart from the one for a client header X.
+    # Set for names that can be internal headers. An @ can't sit inside a header name,
+    # and its own prefix keeps @X's header apart from the one for a client header X.
     internal_prefix: str | None = None
 
     def header(self, name: str) -> str:
@@ -360,7 +360,7 @@ KEY_HASH_LENGTH: Final[int] = 8
 
 
 def key_header(value: str) -> str:
-    """The @ header for a cache.key += value, a quoted HRW string."""
+    """The internal header for a cache.key += value, a quoted HRW string."""
     return KEY_HEADER_PREFIX + hashlib.sha256(value[1:-1].encode()).hexdigest()[:KEY_HASH_LENGTH]
 
 
@@ -370,7 +370,7 @@ INDENT: Final[str] = " " * SystemDefaults.INDENT_SPACES
 
 @dataclass(frozen=True, slots=True)
 class KeyPart:
-    """A `cache.key += "..."` value, carried to cachekey.so in an @ header."""
+    """A `cache.key += "..."` value, carried to cachekey.so in an internal header."""
 
     header: str
     value: str  # quoted HRW string, interpolations already resolved
@@ -402,7 +402,7 @@ class KeyParts:
 
 @dataclass(frozen=True, slots=True)
 class PresenceCheck:
-    """One name a cache.key.*.exists statement tests, set into its @ header before the chain runs."""
+    """One name a cache.key.*.exists statement tests, set into its internal header before the chain runs."""
 
     statement: CacheKeyStatement
     name: str
@@ -503,7 +503,7 @@ class CacheKeySection:
         self._target.statements.append(replace(statement, order=self._statement_count))
 
     def _key_on_header(self, header: str, source: ParserRuleContext | None = None) -> None:
-        """Key on one of the compiler's @ headers, which a rule set before cachekey.so runs."""
+        """Key on one of the compiler's internal headers, which a rule set before cachekey.so runs."""
         self._key_on(CacheKeyStatement(HEADERS_ADD_NAME, (header,), source))
 
     def _new_key_part(self, value: str) -> KeyPart:
@@ -523,7 +523,7 @@ class CacheKeySection:
             check = PresenceCheck(statement, name)
             first = self.presence.setdefault(check.header.lower(), check)
             # The prefixes differ, so a clash is two spellings of one name in one statement kind.
-            # Both would set one @ header, since header names ignore case.
+            # Both would set one internal header, since header names ignore case.
             if first.name != name and not check.presence.case_insensitive:
                 raise SymbolResolutionError(
                     statement.name,
