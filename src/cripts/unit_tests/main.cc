@@ -43,7 +43,7 @@ main(int argc, char *argv[])
   // global allocators on malloc, so ASan sees a freed object.
   cmd_disable_pfreelist = true;
   ink_freelist_init_ops(0, cmd_disable_pfreelist);
-  // THREAD_ALLOC() and TSContCreate() still need a current thread.
+  // Give the cripts Context and continuation allocations a current thread, as on a net thread.
   Thread *main_thread = new EThread();
   main_thread->set_specific();
   DiagsPtr::set(new Diags("test_cripts", "" /* tags */, "" /* actions */, new BaseLogFile("stderr")));
