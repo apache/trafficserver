@@ -131,7 +131,7 @@ namespace
 } // namespace
 
 bool
-parseConfig(std::span<const char *const> args, Config &config, std::string &error)
+parseConfig(const std::vector<const char *> &args, Config &config, std::string &error)
 {
   Seen seen;
   for (std::string_view const arg : args) {

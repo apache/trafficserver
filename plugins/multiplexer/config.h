@@ -23,7 +23,6 @@
 
 #pragma once
 
-#include <span>
 #include <string>
 #include <vector>
 
@@ -50,7 +49,7 @@ struct Config {
     origin is empty or contains '=' or whitespace. Refusing the rule keeps a mistyped setting from being taken as a host name, which
    would leave the rule copying every request.
  */
-bool parseConfig(std::span<const char *const> args, Config &config, std::string &error);
+bool parseConfig(const std::vector<const char *> &args, Config &config, std::string &error);
 
 /** Decide whether one request is multiplexed.
 

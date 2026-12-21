@@ -26,8 +26,8 @@
 
 #include <cinttypes>
 #include <cstdio>
-#include <span>
 #include <string>
+#include <vector>
 
 #include "tscore/Random.h"
 
@@ -83,9 +83,9 @@ TSRemapNewInstance(int argc, char **argv, void **i, char *errbuf, int errbuf_siz
 {
   assert(i != nullptr);
 
-  multiplexer_ns::Config             config;
-  std::string                        error;
-  std::span<const char *const> const args{argv + std::min(argc, 2), argv + argc};
+  multiplexer_ns::Config          config;
+  std::string                     error;
+  std::vector<const char *> const args(argv + std::min(argc, 2), argv + argc);
   if (!multiplexer_ns::parseConfig(args, config, error)) {
     snprintf(errbuf, errbuf_size, "[" PLUGIN_TAG "] %s", error.c_str());
     return TS_ERROR;
