@@ -24,7 +24,6 @@
 #pragma once
 
 #include <cstring>
-#include <deque>
 #include <map>
 #include <memory>
 #include <unordered_map>
@@ -270,18 +269,20 @@ private:
     DecodeReport *_prev = nullptr;
   };
 
+  /// Dynamic table references held by a single encoded field section.
   struct SectionReference {
-    uint16_t              required_insert_count = 0;
-    std::vector<uint32_t> indices;
+    uint16_t              required_insert_count = 0; ///< Required Insert Count of the encoded field section.
+    std::vector<uint32_t> indices; ///< Absolute dynamic table indices, one per ref_entry() call (duplicates intended).
   };
 
   std::unordered_map<QUICStreamId, QUICStreamVCAdapter::IOInfo> _streams;
   XpackDynamicTable                                             _dynamic_table;
-  std::map<uint64_t, std::deque<SectionReference>>              _references;
-  uint32_t                                                      _max_field_section_size = 0;
-  uint32_t                                                      _header_field_max_size  = 0;
-  uint16_t                                                      _max_table_size         = 0;
-  uint16_t                                                      _max_blocking_streams   = 0;
+  std::map<uint64_t, std::vector<SectionReference>>
+           _references; ///< Per-stream unacknowledged field sections in encode order (oldest first for Section Acknowledgment).
+  uint32_t _max_field_section_size = 0;
+  uint32_t _header_field_max_size  = 0;
+  uint16_t _max_table_size         = 0;
+  uint16_t _max_blocking_streams   = 0;
 
   Continuation *_event_handler = nullptr;
   // Whether a header block with @a required_insert_count references dynamic table entries not yet inserted.

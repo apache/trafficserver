@@ -2116,3 +2116,60 @@ TEST_CASE("Encoder keeps a shared entry pinned until every referencing stream re
   }) == 0);
   CHECK(QPACKTestAccess::entries_inserted(*encoder) == 4);
 }
+
+TEST_CASE("Decoder stream processes multiple instructions in a single read", "[qpack-encoder-refs]")
+{
+  QUICApplicationDriver driver;
+  auto                  encoder = std::make_unique<QPACK>(driver.get_connection(), UINT32_MAX, 128, 1, MAX_FIELD_SIZE);
+  QPACKTestAccess::set_dynamic_table_capacity(*encoder, 128);
+
+  // Fill the 128-byte table across two streams, then acknowledge both in one buffer.
+  REQUIRE(encode_fields(*encoder, 1,
+                        {
+                          {"x-entry-a", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(encode_fields(*encoder, 2,
+                        {
+                          {"x-entry-b", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 2);
+
+  const uint8_t ack_streams_1_and_2[] = {0x81, 0x82};
+  QPACKTestAccess::read_decoder_stream(*encoder, ack_streams_1_and_2, sizeof(ack_streams_1_and_2));
+  CHECK(QPACKTestAccess::largest_known_received_index(*encoder) == 2);
+
+  // Both entries are now unreferenced and can be evicted by two new entries on streams 3 and 4.
+  // Stream 4 also references entry 2 (x-entry-c) so entry 2 has ref_count == 2 (streams 3 and 4).
+  REQUIRE(encode_fields(*encoder, 3,
+                        {
+                          {"x-entry-c", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(encode_fields(*encoder, 4,
+                        {
+                          {"x-entry-c", "0123456789abcde"},
+                          {"x-entry-d", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 4);
+
+  // Stream Cancellation followed by a late Section Acknowledgment for stream 3 in one buffer must release
+  // stream 3's reference only once, leaving entry 2 pinned by stream 4.
+  const uint8_t cancel_then_ack_stream_3[] = {0x43, 0x83};
+  QPACKTestAccess::read_decoder_stream(*encoder, cancel_then_ack_stream_3, sizeof(cancel_then_ack_stream_3));
+  CHECK(QPACKTestAccess::largest_known_received_index(*encoder) == 2);
+
+  REQUIRE(encode_fields(*encoder, 5,
+                        {
+                          {"x-entry-e", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 4);
+
+  // Releasing stream 4 drops the remaining references so both entries can be evicted.
+  const uint8_t ack_stream_4[] = {0x84};
+  QPACKTestAccess::read_decoder_stream(*encoder, ack_stream_4, sizeof(ack_stream_4));
+  REQUIRE(encode_fields(*encoder, 6,
+                        {
+                          {"x-entry-e", "0123456789abcde"},
+                          {"x-entry-f", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 6);
+}

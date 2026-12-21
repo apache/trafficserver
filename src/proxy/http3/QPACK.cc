@@ -1280,9 +1280,10 @@ QPACK::_acknowledge_section(uint64_t stream_id)
   for (uint32_t index : section.indices) {
     this->_dynamic_table.unref_entry(index);
   }
-  it->second.pop_front();
-  if (it->second.empty()) {
+  if (it->second.size() == 1) {
     this->_references.erase(it);
+  } else {
+    it->second.erase(it->second.begin());
   }
 }
 
