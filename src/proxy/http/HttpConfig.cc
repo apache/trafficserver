@@ -1017,6 +1017,7 @@ HttpConfig::startup()
                                     "proxy.config.cache.read_while_writer_retry.delay");
   HttpEstablishStaticConfigByte(c.oride.cache_post_method, "proxy.config.http.cache.post_method");
   HttpEstablishStaticConfigByte(c.oride.cache_query_method, "proxy.config.http.cache.query_method");
+  HttpEstablishStaticConfigByte(c.oride.cache_read_while_writer_fill, "proxy.config.http.cache.read_while_writer_fill");
   HttpEstablishStaticConfigByte(c.oride.request_buffer_enabled, "proxy.config.http.request_buffer_enabled");
   HttpEstablishStaticConfigByte(c.strict_uri_parsing, "proxy.config.http.strict_uri_parsing");
 
@@ -1339,6 +1340,7 @@ HttpConfig::reconfigure()
   params->oride.cache_enable_read_while_writer      = m_master.oride.cache_enable_read_while_writer;
   params->oride.cache_read_while_writer_max_retries = m_master.oride.cache_read_while_writer_max_retries;
   params->oride.cache_read_while_writer_retry_delay = m_master.oride.cache_read_while_writer_retry_delay;
+  params->oride.cache_read_while_writer_fill        = INT_TO_BOOL(m_master.oride.cache_read_while_writer_fill);
 
   params->oride.request_buffer_enabled = INT_TO_BOOL(m_master.oride.request_buffer_enabled);
 

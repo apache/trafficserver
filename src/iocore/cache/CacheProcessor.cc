@@ -447,6 +447,12 @@ CacheProcessor::open_read(Continuation *cont, const HttpCacheKey *key, CacheHTTP
 }
 
 Action *
+CacheProcessor::open_read_from_writer(Continuation *cont, CacheVConnection *writer, const HttpConfigAccessor *params)
+{
+  return caches[CACHE_FRAG_TYPE_HTTP]->open_read_from_writer(cont, static_cast<CacheVC *>(writer), params);
+}
+
+Action *
 CacheProcessor::open_write(Continuation *cont, const HttpCacheKey *key, CacheHTTPInfo *old_info, time_t pin_in_cache,
                            CacheFragType frag_type, const CacheHostRecord *volume_host_rec)
 {

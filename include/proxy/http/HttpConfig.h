@@ -670,6 +670,9 @@ struct OverridableHttpConfigParams {
   //////////////////////////////////////////////////////////////
   MgmtByte cache_query_method = 0;
 
+  /// Fill the cache from the origin and serve the client from a read of that fill, so a slow client does not slow the origin.
+  MgmtByte cache_read_while_writer_fill = 0;
+
   ////////////////////////////////////////////////
   // Buffer post body before connecting servers //
   ////////////////////////////////////////////////

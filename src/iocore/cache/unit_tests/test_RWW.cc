@@ -157,6 +157,8 @@ CacheRWWTest::process_read_event(int event, CacheTestBase *base)
 {
   switch (event) {
   case CACHE_EVENT_OPEN_READ:
+    REQUIRE(this->_wt != nullptr);
+    CHECK(this->_wt->vc->has_readers());
     base->do_io_read();
     break;
   case CACHE_EVENT_OPEN_READ_RWW:

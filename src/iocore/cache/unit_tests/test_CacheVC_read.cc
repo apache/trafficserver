@@ -272,3 +272,48 @@ TEST_CASE("openWriteOverwrite keeps a corrupt Doc out of first_buf", "[cache][wr
   CHECK(static_cast<bool>(vc.first_buf) == c.exposed);
   CHECK(dir_offset(&od.first_dir) == dir_offset(&dir));
 }
+
+namespace
+{
+constexpr bool       SAME_OBJECT  = true;              ///< The writer in the open directory carries the reader's object key.
+constexpr bool       OTHER_OBJECT = false;             ///< The writer in the open directory writes another object.
+constexpr ink_hrtime SAME_START   = 0;                 ///< The writer's start time equals the reader's.
+constexpr ink_hrtime STARTS_LATER = HRTIME_SECONDS(1); ///< The writer looks newer than the reader, as after a clock step back.
+constexpr bool       IS_DONE      = true;              ///< writer_done() reports that the writer has left.
+constexpr bool       IS_NOT_DONE  = false;             ///< writer_done() reports that the writer is still writing.
+
+struct OwnWriterDoneCase {
+  char const *description;    ///< What the case exercises.
+  bool        is_same_object; ///< Whether the writer at the reader's write_vc address writes the reader's object.
+  ink_hrtime  start_offset;   ///< How much later than the reader the writer started.
+  bool        is_done;        ///< What writer_done() must report.
+};
+} // namespace
+
+TEST_CASE("An own-writer reader tells its writer by object key, not start time", "[cache][rww]")
+{
+  auto const test = GENERATE(values<OwnWriterDoneCase>({
+    {"own writer after a clock step back",        SAME_OBJECT,  STARTS_LATER, IS_NOT_DONE},
+    {"address reused by a writer of another key", OTHER_OBJECT, SAME_START,   IS_DONE    },
+  }));
+  CAPTURE(test.description, test.is_same_object, test.start_offset);
+
+  FakeVC       writer;
+  FakeVC       reader;
+  OpenDirEntry od{};
+  od.writers.push(&writer);
+  writer.earliest_key.u64[0] = 1;
+  reader.earliest_key        = writer.earliest_key;
+  if (!test.is_same_object) {
+    reader.earliest_key.u64[0] = 2;
+  }
+  writer.start_time         = reader.start_time + test.start_offset;
+  reader.od                 = &od;
+  reader.write_vc           = &writer;
+  reader.f.reads_own_writer = 1;
+
+  CHECK(reader.writer_done() == test.is_done);
+
+  reader.od = nullptr;
+  od.writers.remove(&writer);
+}

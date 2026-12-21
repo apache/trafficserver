@@ -403,7 +403,14 @@ CacheVC::writer_done()
   // original writer, since we never choose a writer that started
   // after the reader. The original writer was deallocated and then
   // reallocated for the same first_key
-  for (; w && (w != write_vc || w->start_time > start_time); w = w->opendir_link.next) {
+  // The start time is realtime, which a clock step defeats; an own-writer reader knows its writer's object key instead.
+  auto const is_original_writer = [this](CacheVC const *w) {
+    if (f.reads_own_writer) {
+      return w->earliest_key == earliest_key;
+    }
+    return w->start_time <= start_time;
+  };
+  for (; w && (w != write_vc || !is_original_writer(w)); w = w->opendir_link.next) {
     ;
   }
   if (!w) {
@@ -502,6 +509,7 @@ struct Cache {
   Action     *open_read(Continuation *cont, const CacheKey *key, CacheHTTPHdr *request, const HttpConfigAccessor *params,
                         CacheFragType type, std::string_view hostname = std::string_view{},
                         const CacheHostRecord *volume_host_rec = nullptr) const;
+  Action     *open_read_from_writer(Continuation *cont, CacheVC *writer, const HttpConfigAccessor *params) const;
   Action     *open_write(Continuation *cont, const CacheKey *key, CacheHTTPInfo *old_info, time_t pin_in_cache = 0,
                          CacheFragType type = CACHE_FRAG_TYPE_HTTP, std::string_view hostname = std::string_view{},
                          const CacheHostRecord *volume_host_rec = nullptr) const;

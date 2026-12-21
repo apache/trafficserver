@@ -3227,6 +3227,48 @@ Cache Control
    origin with the validators of the cached response. A ``304`` response gives
    the cached response a new lifetime.
 
+.. ts:cv:: CONFIG proxy.config.http.cache.read_while_writer_fill INT 0
+   :reloadable:
+   :overridable:
+
+   When ``1``, the client whose cache miss fills the cache reads the response
+   from that fill, instead of directly from the origin. |TS| then reads the
+   origin and writes the cache at the origin's speed, however slowly this
+   client reads, so the other clients reading the object while it is written
+   are not held back by it. See :ref:`admin-config-read-while-writer`.
+
+   |TS| uses this only for a cacheable response with a body, to a request that
+   is not a ``Range`` request, with no response transform and no trailer, and
+   only when :ts:cv:`proxy.config.cache.enable_read_while_writer` is on and
+   :ts:cv:`proxy.config.cache.max_doc_size` is ``0``. An HTTP/2 origin takes
+   the usual path, since it announces a trailer only when the trailer
+   arrives. A response whose
+   ``Content-Length`` is at most
+   :ts:cv:`proxy.config.http.default_buffer_water_mark` takes the usual path:
+   it fits in the buffer, so a slow client cannot hold back the origin.
+
+   Until the client's cache reader opens, its
+   :ts:cv:`proxy.config.http.transaction_no_activity_timeout_in` does not
+   run, as while it waits for the origin's response header;
+   :ts:cv:`proxy.config.http.transaction_active_timeout_in` still applies.
+
+   The trade-offs:
+
+   - The client gets its first body bytes when the first fragment of the
+     object is written, or when the fill ends if the object is smaller than a
+     fragment. :ts:cv:`proxy.config.cache.target_fragment_size` sets the
+     fragment size: smaller fragments start the client sooner, but use more
+     directory entries and disk writes per object.
+   - Once the client has caught up with the fill, it receives nothing until
+     the next fragment is written, and its
+     :ts:cv:`proxy.config.http.transaction_no_activity_timeout_in` keeps
+     running. With a slow origin, that client can time out although the fill
+     succeeds. The fill goes on as a background fill.
+   - On HTTP/1.1, the next request on the same client connection waits until
+     the fill ends, even when the client has read the whole response.
+   - If the cache write fails, |TS| stops reading the origin. The client gets
+     a ``502`` response if it had not started, or a truncated body if it had.
+
 .. ts:cv:: CONFIG proxy.config.http.cache.generation INT -1
    :reloadable:
    :overridable:
