@@ -73,12 +73,22 @@ struct SSLLoadingContext {
   explicit SSLLoadingContext(SSL_CTX *c, SSLCertContextType ctx_type) : ctx(c), ctx_type(ctx_type) {}
 };
 
+/** Returns the type of the context a server certificate is loaded into.
+
+    @param cert The certificate.
+    @return RSA or EC on builds that load each certificate of a line into a context of its own; otherwise, and for other key
+            types, GENERIC.
+ */
+SSLCertContextType TLSCertificateContextType(X509 *cert);
+
 // Create a new SSL server context fully configured (cert and keys are optional).
 // Used by TS API (TSSslServerContextCreate and TSSslServerCertUpdate)
-// When cert_path and cert_index are given, the context is built from only the line's certificate at that position before
-// cert_path is loaded into it.
+// When cert_path is given, the context is built from the line's context of ctx_type, the type of the context being replaced,
+// so that the certificate replaces the one of its own key type. When cert_index is given as well, the context is built from
+// only the line's certificate at that position before cert_path is loaded into it.
 SSL_CTX *SSLCreateServerContext(const SSLConfigParams *params, const SSLMultiCertConfigParams *sslMultiCertSettings,
                                 const char *cert_path = nullptr, const char *key_path = nullptr,
+                                SSLCertContextType    ctx_type   = SSLCertContextType::GENERIC,
                                 std::optional<size_t> cert_index = std::nullopt);
 
 /** Returns the name of the public key algorithm of a context's current leaf certificate.
