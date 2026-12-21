@@ -1048,8 +1048,8 @@ LSP_FUNCTION_DOCUMENTATION: Final[dict[str, FunctionDoc]] = {
             ParameterDoc(
                 "names",
                 "string",
-                "One or more header names, each its own argument, case-insensitive. @Hrw4u- names are the compiler's. "
-                "Static: no {...} values.",
+                "One or more header names, each its own argument, case-insensitive. "
+                "@Hrw4u- names are reserved for the compiler and rejected. Static: no {...} values.",
             )
         ],
         examples=["cache.key.headers.add(\"X-Region\", \"@Geo-Country\");"],
@@ -1077,8 +1077,8 @@ LSP_FUNCTION_DOCUMENTATION: Final[dict[str, FunctionDoc]] = {
             ParameterDoc(
                 "names",
                 "string",
-                "One or more header names, each its own argument, case-insensitive. @ headers work too, except the compiler's "
-                "@Hrw4u- ones. Static: no {...} values.",
+                "One or more header names, each its own argument, case-insensitive. @ headers work too. "
+                "@Hrw4u- names are reserved for the compiler and rejected. Static: no {...} values.",
             )
         ],
         examples=["cache.key.headers.exists(\"X-User-Id\");"],
