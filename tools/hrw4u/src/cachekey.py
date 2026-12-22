@@ -36,6 +36,7 @@ from typing import Final
 
 from antlr4 import ParserRuleContext
 
+from hrw4u.ast_nodes import Span
 from hrw4u.common import SystemDefaults
 from hrw4u.errors import SymbolResolutionError
 from hrw4u.states import SectionType
@@ -50,6 +51,9 @@ RESERVED_HEADER_ERROR: Final[str] = f"{RESERVED_HEADER_PREFIX} headers are reser
 # Consistent-hash parent selection hashes the parent selection URL if a plugin set one,
 # so setting it from the same flags keeps a remap's parents when it moves to CACHEKEY.
 KEY_TYPE_FLAG: Final[str] = "--key-type=cache_key,parent_selection_url"
+
+# A parse node from the CST visitor, a span from Sema.
+Source = ParserRuleContext | Span
 
 
 def is_key_name(name: str) -> bool:
@@ -181,18 +185,18 @@ PRESENCE_STATEMENTS: Final[dict[str, Presence]] = {
 class CacheKeyStatement:
     """One validated cache.* statement: its table name and the names it lists, unquoted.
 
-    source is the parse node it came from, so errors found later can point at it.
+    source is where it was written, so errors found later can point at it.
     order is its place in the CACHEKEY section, so a check across the shared and
     branch parts, which are kept apart, can tell which statement came later.
     """
 
     name: str
     items: tuple[str, ...] = ()
-    source: ParserRuleContext | None = field(default=None, compare=False, repr=False)
+    source: Source | None = field(default=None, compare=False, repr=False)
     order: int = field(default=0, compare=False, repr=False)
 
 
-def parse_assignment(lhs: str, rhs: str, source: ParserRuleContext | None = None) -> CacheKeyStatement:
+def parse_assignment(lhs: str, rhs: str, source: Source | None = None) -> CacheKeyStatement:
     """Validate `lhs = rhs`. rhs is the raw value text, quotes included."""
     flag = CACHEKEY_STATEMENTS.get(lhs)
     if (flag is not None and not flag.is_assignment) or lhs in PRESENCE_STATEMENTS:
@@ -209,7 +213,7 @@ def parse_assignment(lhs: str, rhs: str, source: ParserRuleContext | None = None
     return CacheKeyStatement(lhs, (_flag_value(lhs, f"{lhs} value", rhs),), source)
 
 
-def parse_statement(name: str, args: list[str], source: ParserRuleContext | None = None) -> CacheKeyStatement:
+def parse_statement(name: str, args: list[str], source: Source | None = None) -> CacheKeyStatement:
     """Validate one statement, a flag or a presence one. args are the raw argument texts, quotes included."""
     flag = CACHEKEY_STATEMENTS.get(name)
     if flag is not None and flag.is_assignment:
@@ -499,7 +503,7 @@ class CacheKeySection:
         self._statement_count += 1
         self._target.statements.append(replace(statement, order=self._statement_count))
 
-    def _key_on_header(self, header: str, source: ParserRuleContext | None = None) -> None:
+    def _key_on_header(self, header: str, source: Source | None = None) -> None:
         """Key on one of the lowering's @ headers, which a rule set before cachekey.so runs."""
         self._key_on(CacheKeyStatement(HEADERS_ADD_NAME, (header,), source))
 
@@ -537,7 +541,7 @@ class CacheKeySection:
         """
         return bool(self.chain) and self.chain[-1].keyword.has_condition and bool(self.shared.statements)
 
-    def _conflicts(self) -> list[ConflictError]:
+    def conflicts(self) -> list[ConflictError]:
         """The contradictions on each run-plugin line. A conflict in the shared parts is reported once, not per branch."""
         try:
             check_conflicts(self.shared.statements)
@@ -563,7 +567,7 @@ class CacheKeySection:
 
         Raises an ExceptionGroup of every ConflictError if any statements contradict each other.
         """
-        if errors := self._conflicts():
+        if errors := self.conflicts():
             raise ExceptionGroup("CACHEKEY statements contradict each other", errors)
 
         lines = [line for check in self.presence.values() for line in [*check.rule_lines(), ""]]

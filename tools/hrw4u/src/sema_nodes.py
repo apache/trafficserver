@@ -22,6 +22,7 @@ from enum import StrEnum
 from typing import Union
 
 from hrw4u.ast_nodes import Span
+from hrw4u.cachekey import CacheKeySection
 from hrw4u.common import apply_percent_mods
 from hrw4u.states import SectionType
 from hrw4u.types import MapParams, Symbol
@@ -315,5 +316,15 @@ class VarsBlock:
 
 
 @dataclass(frozen=True, slots=True)
+class CacheKeyBlock:
+    """The CACHEKEY section, collected. `conds` holds each arm's condition in `keys.chain`
+    order, None for an else: the conditions are the only part a backend renders itself."""
+
+    keys: CacheKeySection
+    conds: tuple[Cond | None, ...]
+    span: Span
+
+
+@dataclass(frozen=True, slots=True)
 class Program:
-    items: tuple[Union[ResolvedSection, VarsBlock, CommentStmt], ...]
+    items: tuple[Union[ResolvedSection, CacheKeyBlock, VarsBlock, CommentStmt], ...]
