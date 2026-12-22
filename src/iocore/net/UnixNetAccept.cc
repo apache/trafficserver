@@ -422,7 +422,8 @@ NetAccept::do_blocking_accept(EThread *t)
       case -1:
         [[fallthrough]];
       default:
-        if (!action_->cancelled) {
+        // Not the cancelled flag: cancel() closes the socket before setting it, so EBADF can arrive first.
+        if (!accept_stopped(this)) {
           SCOPED_MUTEX_LOCK(lock, action_->mutex ? action_->mutex : t->mutex, t);
           action_->continuation->handleEvent(EVENT_ERROR, reinterpret_cast<void *>(res));
           Warning("accept thread received fatal error: errno = %d", errno);
@@ -703,7 +704,9 @@ NetAccept::acceptLoopEvent(int event, Event *e)
 
   // Reached after stop_accept() or a fatal accept error. The acceptor is not deleted; see accept_thread_acceptors.
   action_->cancel();
-  Metrics::Gauge::decrement(net_rsb.accepts_currently_open);
+  if (!action_->accept_loop_exited.exchange(true, std::memory_order_acq_rel)) {
+    Metrics::Gauge::decrement(net_rsb.accepts_currently_open);
+  }
   return EVENT_DONE;
 }
 

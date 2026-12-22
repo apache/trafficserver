@@ -22,7 +22,19 @@ import time
 import pytest
 from tools.uranium.services import ATS, wait_for_file_lines
 
-SHUTDOWN_TIMEOUT = 3
+SHUTDOWN_TIMEOUT = 5
+ACCEPTS_OPEN = "proxy.process.net.accepts_currently_open"
+
+
+def _accepts_open(ats: ATS) -> int:
+    """Read the open-listener gauge.
+
+    :param ats: Running proxy.
+    :return: The gauge value.
+    """
+    result = ats.traffic_ctl("metric", "get", ACCEPTS_OPEN)
+    assert result.returncode == 0, result.output
+    return int(result.stdout.split()[-1])
 
 
 @pytest.mark.parametrize("accept_threads", [1, 2])
@@ -30,7 +42,8 @@ def test_stop_listening_with_accept_threads(ats: ATS, accept_threads: int) -> No
     """Connect after the listeners close, until a connection is refused, and expect a clean exit.
 
     Closing the listen socket does not wake a thread blocked in accept(), so the next connection does. That thread must
-    find its acceptor still allocated and leave its loop.
+    find its acceptor still allocated and leave its loop. The listener is counted closed once, however many accept
+    threads it has.
 
     :param ats: Proxy whose expected exit is explicitly awaited.
     :param accept_threads: Value of proxy.config.accept_threads.
@@ -48,6 +61,7 @@ def test_stop_listening_with_accept_threads(ats: ATS, accept_threads: int) -> No
         }
     )
     ats.start()
+    open_before = _accepts_open(ats)
     ats.send_signal(signal.SIGTERM)
     # Logged after stop_HttpProxyServer() returns.
     wait_for_file_lines(ats.traffic_out, f"received exit signal, shutting down in {SHUTDOWN_TIMEOUT}secs", 1)
@@ -59,5 +73,8 @@ def test_stop_listening_with_accept_threads(ats: ATS, accept_threads: int) -> No
             break
         assert time.monotonic() < deadline, "the proxy still accepts connections after the listeners closed"
         time.sleep(0.1)
+    # Every accept thread of the HTTP port has left its loop. The other ports' threads are still blocked in accept().
+    time.sleep(0.5)
+    assert _accepts_open(ats) == open_before - 1
     ats.wait(timeout=20)
     assert not ats.is_running

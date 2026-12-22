@@ -63,6 +63,8 @@ class UnixNetVConnection;
 
 struct NetAcceptAction : public Action, public RefCountObjInHeap {
   std::atomic<Server *> server{nullptr};
+  /// Clones share the action, so the first accept thread to leave its loop counts the listener closed.
+  std::atomic<bool> accept_loop_exited{false};
 
   NetAcceptAction(Continuation *cont, Server *s)
   {
@@ -76,12 +78,13 @@ struct NetAcceptAction : public Action, public RefCountObjInHeap {
   void
   cancel(Continuation *cont = nullptr) override
   {
-    // Use atomic exchange so only one thread closes the server, preventing
-    // use-after-free races between cancel() and acceptEvent() cleanup.
+    // Only the caller that takes the server closes it and cancels, so concurrent cancels from stop_accept() and the
+    // accept threads never race on the cancelled flag.
     Server *s = server.exchange(nullptr, std::memory_order_acq_rel);
-    if (s != nullptr) {
-      s->close();
+    if (s == nullptr) {
+      return;
     }
+    s->close();
     if (!cancelled) {
       Action::cancel(cont);
     }
