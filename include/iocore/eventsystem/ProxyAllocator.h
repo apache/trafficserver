@@ -143,10 +143,10 @@ void iobuf_thread_cache_drain(IOBufferThreadCache (&caches)[IOBUF_THREAD_CACHE_C
     ::_a.destroy_if_enabled(_p);                                                                  \
     Thread *_t = (_tin);                                                                          \
     if (_t && !cmd_disable_pfreelist) {                                                           \
-      auto &cache = _t->_a;                                                                       \
-      cache.push(::_a.raw(), _p);                                                                 \
-      if (thread_freelist_high_watermark > 0 && cache.allocated > thread_freelist_high_watermark) \
-        cache.trim(thread_freelist_low_watermark);                                                \
+      auto &_cache = _t->_a;                                                                      \
+      _cache.push(::_a.raw(), _p);                                                                \
+      if (thread_freelist_high_watermark > 0 && _cache.allocated > thread_freelist_high_watermark) \
+        _cache.trim(thread_freelist_low_watermark);                                               \
     } else {                                                                                      \
       ::_a.raw().free_void(_p);                                                                   \
     }                                                                                             \
