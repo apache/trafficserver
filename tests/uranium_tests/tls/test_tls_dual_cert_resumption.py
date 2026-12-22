@@ -24,9 +24,9 @@ from uranium_tests.tls.dual_cert import SSL_DIRECTORY, certificate_body, configu
 
 CERTIFICATES = {"ecdsa": SSL_DIRECTORY / "signed-foo-ec.pem", "rsa": SSL_DIRECTORY / "signed-foo.pem"}
 
-# Sends a request and keeps s_client's standard input open past the response: s_client writes a TLS 1.3 session out
-# only once it reads a session ticket, which arrives after the handshake.
-HOLD_OPEN = "{ printf 'GET / HTTP/1.1\\r\\nHost: foo.com\\r\\nConnection: close\\r\\n\\r\\n'; sleep 2; } |"
+# Sends a request that makes the server close after its response. s_client runs with -ign_eof and reads until then.
+# Without it, s_client stops when its input ends, before it reads the TLS 1.3 session ticket that follows the handshake.
+SEND = "printf 'GET / HTTP/1.1\\r\\nHost: foo.com\\r\\nConnection: close\\r\\n\\r\\n' |"
 
 
 @pytest.mark.parametrize("version", ("tls1_2", "tls1_3"))
@@ -57,14 +57,14 @@ def test_dual_cert_cross_key_type_resumption(ats_factory: ATSFactory, line: str,
 
     server_name = "-servername foo.com" if line == "name" else "-noservername"
     session = shlex.quote(str(ats.run_directory / "ecdsa.session"))
-    first = s_client(ats, version, "ecdsa", f"{server_name} -sess_out {session}", stdin=HOLD_OPEN)
+    first = s_client(ats, version, "ecdsa", f"{server_name} -sess_out {session} -ign_eof", stdin=SEND)
     assert first.returncode == 0, first.output
     assert certificate_body(CERTIFICATES["ecdsa"]) in first.output, (
         f"the ECDSA-only client did not get the EC certificate: {first.output}"
     )
     assert "\nNew, " in first.output, first.output
 
-    second = s_client(ats, version, "rsa", f"{server_name} -sess_in {session}", stdin=HOLD_OPEN)
+    second = s_client(ats, version, "rsa", f"{server_name} -sess_in {session} -ign_eof", stdin=SEND)
     if version == "tls1_3":
         assert second.returncode == 0, second.output
         assert "\nReused, " in second.output, f"the RSA-only client did not resume the session: {second.output}"

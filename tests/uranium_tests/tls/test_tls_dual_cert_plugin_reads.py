@@ -30,9 +30,8 @@ TEST_DIRECTORY = Path(__file__).parent
 SIGNER = SSL_DIRECTORY / "signer.pem"
 COMMON_NAMES = {"ecdsa": "ec.example.com", "rsa": "rsa.example.com"}
 REQUEST = "GET / HTTP/1.1\\r\\nHost: server.example.com\\r\\nConnection: close\\r\\n\\r\\n"
-# Keeps s_client's standard input open past the response: s_client writes a TLS 1.3 session out only once it reads a
-# session ticket, which arrives after the handshake.
-HOLD_OPEN = f"{{ printf '%b' {shlex.quote(REQUEST)}; sleep 2; }} |"
+# Where a session is saved or resumed, s_client runs with -ign_eof and reads until the server closes after the response.
+# Without it, s_client stops when its input ends, before it reads the TLS 1.3 session ticket that follows the handshake.
 SEND = f"printf '%b' {shlex.quote(REQUEST)} |"
 
 # Each plugin: the response header field in which the client finds the subject the plugin read.
@@ -196,11 +195,11 @@ def test_dual_cert_plugin_reads_server_certificate(
         for first, second in (("ecdsa", "rsa"), ("rsa", "ecdsa")):
             session = shlex.quote(str(ats.run_directory / f"{first}.session"))
             label = f"{first} client"
-            output = fetch(ats, plugin, first, label, f"-sess_out {session}", HOLD_OPEN)
+            output = fetch(ats, plugin, first, label, f"-sess_out {session} -ign_eof", SEND)
             assert "\nNew, " in output, f"{plugin}, {label}: {output}"
             assert_reported(plugin, label, output, first)
 
             label = f"{second} client resuming the {first} client's session"
-            output = fetch(ats, plugin, second, label, f"-sess_in {session}", HOLD_OPEN)
+            output = fetch(ats, plugin, second, label, f"-sess_in {session} -ign_eof", SEND)
             assert "\nReused, " in output, f"{plugin}, {label}: the session was not resumed: {output}"
             assert_reported(plugin, label, output, second if "BoringSSL" in ats.tls_library() else last_loaded)
