@@ -110,6 +110,9 @@ struct NetAccept : public Continuation {
   HttpProxyPort *proxyPort = nullptr;
   AcceptOptions  opt;
 
+  /// Runs on a dedicated accept thread (init_accept_loop), so it must never be freed.
+  bool owned_by_accept_thread = false;
+
   virtual NetProcessor *getNetProcessor() const;
 
   virtual void       init_accept(EThread *t = nullptr);

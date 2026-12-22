@@ -31,6 +31,9 @@
 #include "tscore/ink_inet.h"
 #include "tscore/ink_defs.h"
 
+#include <mutex>
+#include <vector>
+
 using NetAcceptHandler = int (NetAccept::*)(int, void *);
 
 namespace
@@ -40,6 +43,18 @@ DbgCtl dbg_ctl_iocore_net{"iocore_net"};
 DbgCtl dbg_ctl_iocore_net_accept_start{"iocore_net_accept_start"};
 DbgCtl dbg_ctl_iocore_net_accepts{"iocore_net_accepts"};
 DbgCtl dbg_ctl_iocore_net_accept{"iocore_net_accept"};
+
+// Never freed: after stop_accept() a dedicated accept thread can still be blocked in accept() on its acceptor, and
+// accepted connections keep pointing at it (accept_object). Never destroyed, so LeakSanitizer finds them reachable.
+std::mutex                accept_thread_acceptors_mutex;
+std::vector<NetAccept *> &accept_thread_acceptors = *new std::vector<NetAccept *>;
+
+/// Whether stop_accept() has cancelled the action that @a na accepts for.
+bool
+accept_stopped(NetAccept const *na)
+{
+  return na->action_->server.load(std::memory_order_acquire) == nullptr;
+}
 
 /** Check and handle if the number of client connections exceeds the configured max.
  *
@@ -233,8 +248,15 @@ NetAccept::init_accept_loop()
     n = RecGetRecordInt("proxy.config.accept_threads").value_or(0);
   }
 
+  // Set before cloning so that the clones inherit it.
+  owned_by_accept_thread = true;
+
   for (i = 0; i < n; i++) {
     NetAccept *a = (i < n - 1) ? clone() : this;
+    {
+      std::lock_guard lock{accept_thread_acceptors_mutex};
+      accept_thread_acceptors.push_back(a);
+    }
     snprintf(thr_name, MAX_THREAD_NAME_LENGTH, "[ACCEPT %d:%d]", i, ats_ip_port_host_order(&server.accept_addr));
     eventProcessor.spawn_thread(a, thr_name, stacksize);
     Dbg(dbg_ctl_iocore_net_accept_start, "Created accept thread #%d for port %d", i + 1,
@@ -378,6 +400,10 @@ NetAccept::do_blocking_accept(EThread *t)
   // do-while for accepting all the connections
   // added by YTS Team, yamsat
   do {
+    // Closing the listen socket does not wake a blocked accept(), and the descriptor number may since have been reused.
+    if (accept_stopped(this)) {
+      return -1;
+    }
     if ((res = server.accept(&con)) < 0) {
       int seriousness = accept_error_seriousness(res);
       switch (seriousness) {
@@ -403,6 +429,11 @@ NetAccept::do_blocking_accept(EThread *t)
         }
         return -1;
       }
+    }
+    // The connection that woke this thread after stop_accept().
+    if (accept_stopped(this)) {
+      con.close();
+      return -1;
     }
     bool const exempt = ConnectionTracker::is_client_exempt(con.addr);
 
@@ -670,10 +701,9 @@ NetAccept::acceptLoopEvent(int event, Event *e)
     ;
   }
 
-  // Don't think this ever happens ...
+  // Reached after stop_accept() or a fatal accept error. The acceptor is not deleted; see accept_thread_acceptors.
   action_->cancel();
   Metrics::Gauge::decrement(net_rsb.accepts_currently_open);
-  delete this;
   return EVENT_DONE;
 }
 
