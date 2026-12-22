@@ -59,6 +59,45 @@ struct EvacuationBlock;
   CACHE_MUTEX_RELEASE(_l)
 #endif
 
+/** Try-lock for a stripe mutex.
+
+  A NonOwningMutexTryLock, which skips the reference count increment and decrement MutexTryLock does on every try. On a
+  hot stripe that count is the most contended cache line. A stripe and its mutex live until shutdown, so a raw pointer
+  is safe here. The constructor takes the stripe, not a mutex, so the compiler keeps this lock to a stripe's own mutex;
+  another mutex could be freed while the lock still pointed at it.
+ */
+class StripeTryLock final : public NonOwningMutexTryLock
+{
+public:
+  StripeTryLock(
+#ifdef DEBUG
+    const SourceLocation &location, const char *ahandler,
+#endif
+    StripeSM *s, EThread *t)
+    : NonOwningMutexTryLock(
+#ifdef DEBUG
+        location, ahandler,
+#endif
+        s->mutex.get(), t)
+  {
+  }
+};
+
+#ifdef DEBUG
+#define STRIPE_MUTEX_TRY_LOCK(_l, _s, _t) StripeTryLock _l(MakeSourceLocation(), (char *)nullptr, _s, _t)
+#else
+#define STRIPE_MUTEX_TRY_LOCK(_l, _s, _t) StripeTryLock _l(_s, _t)
+#endif
+
+#ifndef CACHE_LOCK_FAIL_RATE
+#define STRIPE_TRY_LOCK(_l, _s, _t) STRIPE_MUTEX_TRY_LOCK(_l, _s, _t)
+#else
+#define STRIPE_TRY_LOCK(_l, _s, _t)                                                   \
+  STRIPE_MUTEX_TRY_LOCK(_l, _s, _t);                                                  \
+  if ((uint32_t)_t->generator.random() < (uint32_t)(UINT_MAX * CACHE_LOCK_FAIL_RATE)) \
+  MUTEX_RELEASE(_l)
+#endif
+
 #define VC_LOCK_RETRY_EVENT()                                                                                         \
   do {                                                                                                                \
     ts::Metrics::Counter::increment(cache_rsb.stripe_lock_contention);                                                \
@@ -359,7 +398,7 @@ CacheVC::handleWriteLock(int /* event ATS_UNUSED */, Event *e)
   cancel_trigger();
   int ret = 0;
   {
-    CACHE_TRY_LOCK(lock, stripe->mutex, mutex->thread_holding);
+    STRIPE_TRY_LOCK(lock, stripe, mutex->thread_holding);
     if (!lock.is_locked()) {
       ts::Metrics::Counter::increment(cache_rsb.stripe_lock_contention);
       if (stripe->cache_vol) {
