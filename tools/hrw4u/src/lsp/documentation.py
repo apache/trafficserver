@@ -1040,7 +1040,7 @@ LSP_FUNCTION_DOCUMENTATION: Final[dict[str, FunctionDoc]] = {
     "cache.key.headers.add": FunctionDoc(
         name="Cache Key Headers",
         category="Cache Key Statement",
-        description="Adds the named request headers to the cache key. @ headers work, so a value set earlier in REMAP can be keyed on.",
+        description="Adds the named request headers to the cache key. Internal headers work, so a value set earlier in REMAP can be keyed on.",
         syntax="cache.key.headers.add(\"H1\", \"H2\")",
         maps_to="cachekey.so --include-headers=H1,H2",
         usage_context="CACHEKEY only. Allowed in its if/elif/else chain.",
@@ -1048,8 +1048,8 @@ LSP_FUNCTION_DOCUMENTATION: Final[dict[str, FunctionDoc]] = {
             ParameterDoc(
                 "names",
                 "string",
-                "One or more header names, each its own argument, case-insensitive. @Hrw4u- names are the compiler's. "
-                "Static: no {...} values.",
+                "One or more header names, each its own argument, case-insensitive. "
+                "@Hrw4u- names are reserved for the compiler and rejected. Static: no {...} values.",
             )
         ],
         examples=["cache.key.headers.add(\"X-Region\", \"@Geo-Country\");"],
@@ -1077,8 +1077,8 @@ LSP_FUNCTION_DOCUMENTATION: Final[dict[str, FunctionDoc]] = {
             ParameterDoc(
                 "names",
                 "string",
-                "One or more header names, each its own argument, case-insensitive. @ headers work too, except the compiler's "
-                "@Hrw4u- ones. Static: no {...} values.",
+                "One or more header names, each its own argument, case-insensitive. Internal headers work too. "
+                "@Hrw4u- names are reserved for the compiler and rejected. Static: no {...} values.",
             )
         ],
         examples=["cache.key.headers.exists(\"X-User-Id\");"],
@@ -1103,10 +1103,7 @@ LSP_FUNCTION_DOCUMENTATION: Final[dict[str, FunctionDoc]] = {
     "cache.key": FunctionDoc(
         name="Cache Key",
         category="Cache Key Assignment",
-        description=(
-            "Adds a computed value to the key: the compiler copies it to an @Hrw4u-Key- header named after a hash of the "
-            "value and keys on that header, so editing other statements never changes it."
-        ),
+        description="Adds the value of an expression to the cache key.",
         syntax="cache.key += \"<expr>\"",
         maps_to="set-header @Hrw4u-Key-<hash> \"<expr>\" and cachekey.so --include-headers=@Hrw4u-Key-<hash>",
         usage_context="CACHEKEY only. Allowed in its if/elif/else chain.",

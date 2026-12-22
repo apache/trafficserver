@@ -14,7 +14,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""The CACHEKEY section: its cache.* statements and their lowering to REMAP rules.
+"""The CACHEKEY section: its cache.* statements and the REMAP rules the compiler emits for them.
 
 Each statement maps to a cachekey.so flag. Where the statements may appear is
 up to the visitor, which collects the section into a CacheKeySection. Its
@@ -44,7 +44,7 @@ KEY_NAME: Final[str] = "cache.key"
 URL_PREFIX: Final[str] = "cache.url."
 HEADERS_ADD_NAME: Final[str] = "cache.key.headers.add"
 PLUGIN: Final[str] = "cachekey.so"
-# The lowering's own @ headers start with this, so the rules it writes can't clash with the user's.
+# The compiler's own internal headers start with this, so the rules it writes can't clash with the user's.
 RESERVED_HEADER_PREFIX: Final[str] = "@Hrw4u-"
 RESERVED_HEADER_ERROR: Final[str] = f"{RESERVED_HEADER_PREFIX} headers are reserved for the compiler"
 # Consistent-hash parent selection hashes the parent selection URL if a plugin set one,
@@ -61,7 +61,7 @@ def is_key_name(name: str) -> bool:
 
 
 def names_reserved_header(name: str) -> bool:
-    """True if a header symbol, such as inbound.req.@Hrw4u-Key-264903ec, is one of the lowering's headers."""
+    """True if a header symbol, such as inbound.req.@Hrw4u-Key-264903ec, is one of the compiler's headers."""
     return f".{RESERVED_HEADER_PREFIX}".lower() in name.lower()
 
 
@@ -80,7 +80,7 @@ class NameRule:
     """The names a header or cookie statement takes. Both are tokens: any other name can never match."""
 
     noun: str  # "header" or "cookie", for the error
-    # @ headers, which REMAP sets and a client can't send.
+    # Internal headers, which REMAP sets and a client can't send.
     allows_internal: bool = False
 
     def accepts(self, name: str) -> bool:
@@ -89,7 +89,7 @@ class NameRule:
         return _TOKEN.fullmatch(name) is not None
 
     def reserves(self, name: str) -> bool:
-        """True for one of the lowering's own @ headers, which a statement can't key on or test."""
+        """True for one of the compiler's own internal headers, which a statement can't key on or test."""
         return self.allows_internal and name.lower().startswith(RESERVED_HEADER_PREFIX.lower())
 
 
@@ -99,11 +99,12 @@ COOKIE_NAMES: Final[NameRule] = NameRule("cookie")
 
 @dataclass(frozen=True, slots=True)
 class CacheKeyFlag:
-    """How one cache.* statement lowers to a cachekey.so flag.
+    """How a statement in CACHEKEY_STATEMENTS compiles to its cachekey.so flag.
 
-    option is the flag name. A flag with a fixed_value is a switch. One without
-    takes the assigned string if it is an assignment, else the statement's names
-    as a comma-separated list.
+    option is the flag name. A flag with a fixed_value is a switch, as in
+    --sort-params=true. Otherwise the flag takes the assigned string, as in
+    --static-prefix=<prefix>, or the statement's names, comma-separated, as in
+    --include-headers=H1,H2.
     """
 
     option: str
@@ -145,9 +146,11 @@ CACHEKEY_STATEMENTS: Final[dict[str, CacheKeyFlag]] = {
 class Presence:
     """How a cache.key.*.exists statement keys on a name being present, not on its value.
 
-    cachekey.so only copies values, so the lowering sets an @ header to "1" when
-    the name is present and keys on that header. The header is named after the
-    name, not numbered, so editing other statements never changes the key.
+    cachekey.so has no flag that keys on whether a header or cookie is present.
+    Its include flags add the value. So the compiler sets an internal header to "1"
+    when the header or cookie is present and keys on the internal header with
+    --include-headers. The X-User-Id header gets @Hrw4u-Header-X-User-Id, and the
+    session cookie gets @Hrw4u-Cookie-session.
     """
 
     header_prefix: str
@@ -155,8 +158,8 @@ class Presence:
     names: NameRule
     # Header names ignore case, so two spellings test one header. Cookie names don't.
     case_insensitive: bool = False
-    # Set for names that can be @ headers. An @ can't sit inside a header name, and
-    # its own prefix keeps @X's header apart from the one for a client header X.
+    # Set for names that can be internal headers. An @ can't sit inside a header name,
+    # and its own prefix keeps @X's header apart from the one for a client header X.
     internal_prefix: str | None = None
 
     def header(self, name: str) -> str:
@@ -357,7 +360,7 @@ KEY_HASH_LENGTH: Final[int] = 8
 
 
 def key_header(value: str) -> str:
-    """The @ header for a cache.key += value, a quoted HRW string."""
+    """The internal header for a cache.key += value, a quoted HRW string."""
     return KEY_HEADER_PREFIX + hashlib.sha256(value[1:-1].encode()).hexdigest()[:KEY_HASH_LENGTH]
 
 
@@ -367,7 +370,7 @@ INDENT: Final[str] = " " * SystemDefaults.INDENT_SPACES
 
 @dataclass(frozen=True, slots=True)
 class KeyPart:
-    """A `cache.key += "..."` value, carried to cachekey.so in an @ header."""
+    """A `cache.key += "..."` value, carried to cachekey.so in an internal header."""
 
     header: str
     value: str  # quoted HRW string, interpolations already resolved
@@ -399,7 +402,7 @@ class KeyParts:
 
 @dataclass(frozen=True, slots=True)
 class PresenceCheck:
-    """One name a cache.key.*.exists statement tests, set into its @ header before the chain runs."""
+    """One name a cache.key.*.exists statement tests, set into its internal header before the chain runs."""
 
     statement: CacheKeyStatement
     name: str
@@ -500,7 +503,7 @@ class CacheKeySection:
         self._target.statements.append(replace(statement, order=self._statement_count))
 
     def _key_on_header(self, header: str, source: ParserRuleContext | None = None) -> None:
-        """Key on one of the lowering's @ headers, which a rule set before cachekey.so runs."""
+        """Key on one of the compiler's internal headers, which a rule set before cachekey.so runs."""
         self._key_on(CacheKeyStatement(HEADERS_ADD_NAME, (header,), source))
 
     def _new_key_part(self, value: str) -> KeyPart:
@@ -520,7 +523,7 @@ class CacheKeySection:
             check = PresenceCheck(statement, name)
             first = self.presence.setdefault(check.header.lower(), check)
             # The prefixes differ, so a clash is two spellings of one name in one statement kind.
-            # Both would set one @ header, since header names ignore case.
+            # Both would set one internal header, since header names ignore case.
             if first.name != name and not check.presence.case_insensitive:
                 raise SymbolResolutionError(
                     statement.name,
@@ -531,7 +534,7 @@ class CacheKeySection:
 
     @property
     def adds_else(self) -> bool:
-        """True if the chain has no else and there are statements outside it, so the lowering adds an else with them.
+        """True if the chain has no else and there are statements outside it, so the compiler adds an else with them.
 
         With nothing outside the chain there is no else: a request that matches no branch keeps the default key.
         """
@@ -556,7 +559,7 @@ class CacheKeySection:
         return errors
 
     def render(self) -> list[str]:
-        """Lower the CACHEKEY section to header_rewrite lines that run cachekey.so with run-plugin.
+        """Compile the CACHEKEY section into header_rewrite lines that run cachekey.so with run-plugin.
 
         Any exists() rule sets come first, then one rule set that runs cachekey.so once per
         branch of the chain.
