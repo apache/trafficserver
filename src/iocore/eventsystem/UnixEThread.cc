@@ -61,6 +61,11 @@ bool             thread_deferred_counters      = false;
 EThreadLoopHooks ethread_loop_hooks;
 int              loop_time_update_probability = 10;
 const ink_hrtime DELAY_FOR_RETRY              = HRTIME_MSECONDS(10);
+// The cap on the poll's wait while the timed events have left immediate events in the local queue. The net poll rounds
+// its timeout down to whole milliseconds (PollCont::do_poll), so 1 ms is the shortest wait above zero on a net thread.
+// Not waiting at all kept a busy OpenSSL QUIC thread, on which some timer fires nearly every turn, polling without
+// pause.
+const ink_hrtime DELAY_FOR_IMMEDIATE = HRTIME_MSECONDS(1);
 
 // To define a class inherits from Thread:
 //   1) Define an independent thread_local static member
@@ -223,6 +228,27 @@ EThread::process_event(Event *e, int calling_code, ink_hrtime event_time)
   return event_time;
 }
 
+namespace
+{
+/// Insert a poll event into @a NegativeQueue by descending timeout_at, which for a poll event is its negative period, so the
+/// shortest period runs first.
+void
+insert_poll_event(Que(Event, link) * NegativeQueue, Event *e)
+{
+  Event *p = nullptr;
+  Event *a = NegativeQueue->head;
+  while (a && a->timeout_at > e->timeout_at) {
+    p = a;
+    a = a->link.next;
+  }
+  if (!a) {
+    NegativeQueue->enqueue(e);
+  } else {
+    NegativeQueue->insert(e, p);
+  }
+}
+} // namespace
+
 ink_hrtime
 EThread::process_queue(Que(Event, link) * NegativeQueue, int *ev_count, ink_hrtime event_time)
 {
@@ -243,20 +269,39 @@ EThread::process_queue(Que(Event, link) * NegativeQueue, int *ev_count, ink_hrti
     } else if (e->timeout_at > 0) { // INTERVAL
       EventQueue.enqueue(e, event_time);
     } else { // NEGATIVE
-      Event *p = nullptr;
-      Event *a = NegativeQueue->head;
-      while (a && a->timeout_at > e->timeout_at) {
-        p = a;
-        a = a->link.next;
-      }
-      if (!a) {
-        NegativeQueue->enqueue(e);
-      } else {
-        NegativeQueue->insert(e, p);
-      }
+      insert_poll_event(NegativeQueue, e);
     }
   }
   return event_time;
+}
+
+bool
+EThread::file_local_queue(Que(Event, link) * NegativeQueue, int *ev_count, ink_hrtime event_time)
+{
+  Que(Event, link) immediate;
+  Event *e;
+
+  EventQueueExternal.dequeue_external();
+  while ((e = EventQueueExternal.dequeue_local())) {
+    if (e->cancelled) {
+      ++(*ev_count);
+      free_event(e);
+    } else if (!e->timeout_at) { // IMMEDIATE
+      immediate.enqueue(e);
+    } else if (e->timeout_at > 0) { // INTERVAL
+      ++(*ev_count);
+      EventQueue.enqueue(e, event_time);
+    } else { // NEGATIVE
+      ++(*ev_count);
+      insert_poll_event(NegativeQueue, e);
+    }
+  }
+
+  bool const left = immediate.head != nullptr;
+  while ((e = immediate.dequeue())) {
+    EventQueueExternal.enqueue_local(e);
+  }
+  return left;
 }
 
 void
@@ -301,7 +346,7 @@ EThread::execute_regular()
     if (ethread_loop_hooks.between_events != nullptr) {
       ethread_loop_hooks.between_events();
     }
-    ink_hrtime sleep_time = get_sleep_time(statistics.event_time, current_slice);
+    ink_hrtime sleep_time = get_sleep_time(statistics, current_slice);
 
     // Under load one turn covers many transactions, so a per-turn flush still batches. Increments from the
     // previous turn's network dispatch land here too, ahead of the next blocking wait.
@@ -341,7 +386,7 @@ EThread::EventStatistics
 EThread::fire_ready_events(ink_hrtime loop_start_time)
 {
   Que(Event, link) NegativeQueue;
-  EventStatistics result{0, 0};
+  EventStatistics result{};
 
   result.event_time = process_queue(&NegativeQueue, &result.ev_count, loop_start_time);
 
@@ -362,30 +407,49 @@ EThread::fire_ready_events(ink_hrtime loop_start_time)
     }
   } while (done_one);
 
-  // execute any negative (poll) events
+  // Running the timed events above leaves work in the local queue: events they scheduled on this thread, the next
+  // run of the periodic ones, and retries after a missed lock. Left there, a timer re-armed for less than
+  // DELAY_FOR_RETRY would fire only every DELAY_FOR_RETRY on a thread whose tail handler sleeps as long as it is asked,
+  // as a net thread's does. So sort the queue again now, with what other threads sent meanwhile: the poll events below
+  // include the new ones and the timers set how long the thread sleeps.
   if (NegativeQueue.head) {
+    // This turn has poll events: a thread with a periodic poll event always does, except while that poll waits out a
+    // missed lock. Run the immediate events here too, before those poll events. The quiche UDP poll, the ET_UDP net
+    // handler and a NetAccept opened with frequent_accept off (TSNetAccept) put poll events on their threads.
+    // Http2ConnectionState's FINI wait was written for this order, which can run a FINI ahead of the frames queued
+    // before it.
     result.event_time = process_queue(&NegativeQueue, &result.ev_count, result.event_time);
+  } else {
+    // Otherwise leave the immediate events for the next turn, after a poll that waits at most DELAY_FOR_IMMEDIATE, so
+    // that the network events which became ready while the timers ran are taken in first. Running them here instead
+    // cuts OpenSSL QUIC HTTP/3 throughput from origin by about three quarters in benchmarks: each connection's timer
+    // hands off the work for the requests it read, and that work then runs ahead of the network reads that became
+    // ready meanwhile.
+    result.immediate_left = file_local_queue(&NegativeQueue, &result.ev_count, result.event_time);
+  }
 
-    // execute poll events
-    while (Event *e = NegativeQueue.dequeue()) {
-      result.event_time = process_event(e, EVENT_POLL, result.event_time);
-    }
+  // execute any negative (poll) events
+  while (Event *e = NegativeQueue.dequeue()) {
+    result.event_time = process_event(e, EVENT_POLL, result.event_time);
   }
 
   return result;
 }
 
 ink_hrtime
-EThread::get_sleep_time(ink_hrtime event_time, Metrics::Slice *current_slice)
+EThread::get_sleep_time(EventStatistics const &statistics, Metrics::Slice *current_slice)
 {
   ink_hrtime next_time  = EventQueue.earliest_timeout();
-  ink_hrtime sleep_time = next_time - event_time;
+  ink_hrtime sleep_time = next_time - statistics.event_time;
   if (sleep_time > 0) {
-    if (EventQueueExternal.localQueue.empty()) {
+    if (statistics.immediate_left) {
+      sleep_time = std::min(sleep_time, DELAY_FOR_IMMEDIATE);
+    } else if (EventQueueExternal.localQueue.empty()) {
       sleep_time = std::min(sleep_time, HRTIME_MSECONDS(thread_max_heartbeat_mseconds));
     } else {
-      // Because of a missed lock, Timed-Event and Negative-Event have been pushed into localQueue for retry in awhile.
-      // Therefore, we have to set the limitation of sleep time in order to handle the next retry in time.
+      // What is left here was queued after the timed events ran, by the poll events or the between-events hook: their next run, a
+      // retry after a missed lock, or an event they scheduled. Wake within DELAY_FOR_RETRY to run it; an immediate event queued
+      // here can still wait that long.
       sleep_time = std::min(sleep_time, DELAY_FOR_RETRY);
     }
     ++(current_slice->_wait);

@@ -552,7 +552,8 @@ public:
 private:
   struct EventStatistics {
     ink_hrtime event_time{};
-    int        ev_count{}; // # of events handled
+    int        ev_count{};       // # of events handled
+    bool       immediate_left{}; // immediate events wait in the local queue for the next turn
   };
 
   /** Block of memory to allocate thread specific data e.g. stat system arrays. */
@@ -595,7 +596,14 @@ private:
 
   EventStatistics fire_ready_events(ink_hrtime loop_start_time);
 
-  ink_hrtime get_sleep_time(ink_hrtime event_time, Metrics::Slice *current_slice);
+  /** Like @c process_queue, but puts the immediate events back in the local queue instead of running them.
+
+      They run, and are counted, in the next turn's first @c process_queue.
+      @return @c true if any immediate event was put back.
+  */
+  bool file_local_queue(Que(Event, link) * NegativeQueue, int *ev_count, ink_hrtime event_time);
+
+  ink_hrtime get_sleep_time(EventStatistics const &statistics, Metrics::Slice *current_slice);
 
   friend class Event;
   friend class EventProcessor;
