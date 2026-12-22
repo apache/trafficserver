@@ -379,6 +379,10 @@ TEST_CASE("UDPQueue after a send that comes up short or fails", "[udp]")
 
   SECTION("a full socket drops the batch and leaves the packets after it queued until the next service")
   {
+    // The errors a socket without room reports: no room in its buffer, and none in the device's queue.
+    int const full = GENERATE(EAGAIN, ENOBUFS);
+    CAPTURE(full);
+
     // Six more packets than one batch takes.
     std::vector<Ptr<IOBufferBlock>> blocks;
     for (int i = 0; i < UDPQueue::MAX_MESSAGES_PER_SEND + 6; ++i) {
@@ -386,7 +390,7 @@ TEST_CASE("UDPQueue after a send that comes up short or fails", "[udp]")
     }
 
     queue.script = {
-      {-1, EAGAIN}
+      {-1, full}
     };
     queue.service(nullptr);
 
