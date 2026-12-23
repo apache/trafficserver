@@ -240,8 +240,9 @@ struct CacheSync : public Continuation {
   bool        buf_huge     = false;
   off_t       writepos     = 0;
   AIOCallback io;
-  Event      *trigger    = nullptr;
-  ink_hrtime  start_time = 0;
+  Event      *trigger             = nullptr;
+  ink_hrtime  start_time          = 0;
+  bool        is_copy_invalidated = false; ///< This sync retries a failed one, and has marked what that left on disk incomplete.
 
   std::vector<int> stripe_indices;
   int              current_index{0};
