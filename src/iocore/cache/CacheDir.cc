@@ -859,6 +859,10 @@ dir_lookaside_remove(const CacheKey *key, StripeSM *stripe)
 
 // Cache Dir Sync
 
+// Between copies of two segments. Other users of the stripe retry a missed lock only every few milliseconds, so they would
+// seldom find it free if the sync took it again at once.
+static constexpr ink_hrtime DIR_SYNC_COPY_DELAY = HRTIME_MSECONDS(1);
+
 void
 dir_sync_init()
 {
@@ -919,6 +923,26 @@ CacheSync::aio_write(int fd, char *b, int n, off_t o)
   io.action           = this;
   io.thread           = AIO_CALLBACK_THREAD_ANY;
   ink_assert(ink_aio_write(&io) >= 0);
+}
+
+void
+Directory::copy_frame_to(char *buf) const
+{
+  size_t const segments_start = reinterpret_cast<char *>(this->dir) - this->raw_dir;
+  size_t const segments_end   = reinterpret_cast<const char *>(this->get_segment(this->segments)) - this->raw_dir;
+
+  memcpy(buf, this->raw_dir, segments_start);
+  memcpy(buf + segments_end, this->raw_dir + segments_end, this->raw_dir_size - segments_end);
+}
+
+void
+Directory::copy_segment_to(char *buf, int s) const
+{
+  size_t const start = reinterpret_cast<const char *>(this->get_segment(s)) - this->raw_dir;
+  size_t const end   = reinterpret_cast<const char *>(this->get_segment(s + 1)) - this->raw_dir;
+
+  memcpy(buf + start, this->raw_dir + start, end - start);
+  reinterpret_cast<StripeHeaderFooter *>(buf)->freelist[s] = this->header->freelist[s];
 }
 
 uint64_t
@@ -1057,7 +1081,7 @@ Lrestart:
 
     int    headerlen = ROUND_TO_STORE_BLOCK(sizeof(StripeHeaderFooter));
     size_t dirlen    = stripe->dirlen();
-    if (!writepos) {
+    if (next_segment < 0) {
       // start
       Dbg(dbg_ctl_cache_dir_sync, "sync started");
       /* Don't sync the directory to disk if its not dirty. Syncing the
@@ -1104,8 +1128,16 @@ Lrestart:
       stripe->directory.header->sync_serial++;
       stripe->directory.footer->sync_serial = stripe->directory.header->sync_serial;
       CHECK_DIR(d);
-      memcpy(buf, stripe->directory.raw_dir, dirlen);
+      stripe->directory.copy_frame_to(buf);
       stripe->dir_sync_in_progress = true;
+      next_segment                 = 0;
+    }
+    if (next_segment < stripe->directory.segments) {
+      stripe->directory.copy_segment_to(buf, next_segment++);
+      if (next_segment < stripe->directory.segments) {
+        trigger = eventProcessor.schedule_in(this, DIR_SYNC_COPY_DELAY, ET_TASK);
+        return EVENT_CONT;
+      }
     }
     size_t B     = stripe->directory.header->sync_serial & 1;
     off_t  start = stripe->skip + (B ? dirlen : 0);
@@ -1139,7 +1171,8 @@ Lrestart:
     return EVENT_CONT;
   }
 Ldone:
-  writepos = 0;
+  writepos     = 0;
+  next_segment = -1;
   current_index++;
   goto Lrestart;
 }

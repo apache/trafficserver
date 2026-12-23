@@ -233,8 +233,15 @@ struct OpenDir {
   OpenDirEntry *open_read(const CryptoHash *key) const;
 };
 
+/** Writes the directories of its stripes to disk, one stripe after another.
+ *
+ * Copying a large directory takes long enough to stall every user of its stripe, so the stripe is locked for one segment
+ * at a time. The copy then mixes segments of different ages under a header from the start of the sync. Recovery copes:
+ * under that header, an entry for data written since then is not valid, as if the crash had come before the write.
+ */
 struct CacheSync : public Continuation {
   int         stripe_index = 0;
+  int         next_segment = -1; ///< Segment to copy to @c buf next. Negative until the stripe's sync starts.
   char       *buf          = nullptr;
   size_t      buflen       = 0;
   bool        buf_huge     = false;
@@ -322,7 +329,15 @@ public:
   void free_entry(Dir *e, int s);
   int  check() const;
   /// check() for one segment, so a caller already walking segments need not stream the whole directory a second time.
-  int      check_segment(int s) const;
+  int check_segment(int s) const;
+  /// Copies all but the segments to the same places in @a buf, which holds @c raw_dir_size bytes.
+  void copy_frame_to(char *buf) const;
+  /** Copies segment @a s to its place in @a buf, along with the head of its free list.
+   *
+   * The free list head is in the header, but is only good with the segment as it was at the same moment. So call this after
+   * copy_frame_to(), which copies the heads of that time.
+   */
+  void     copy_segment_to(char *buf, int s) const;
   void     cleanup(StripeSM *stripe);
   void     clear_range(off_t start, off_t end, StripeSM *stripe);
   uint64_t entries_used();
