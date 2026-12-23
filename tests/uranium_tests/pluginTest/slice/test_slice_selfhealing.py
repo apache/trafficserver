@@ -96,6 +96,8 @@ def configure_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
     ats.remap_config.add_lines(
         (
             f"map http://slice/ {origin} @plugin=slice.so @pparam=--blockbytes-test=3 @pparam=--remap-host=crr",
+            f"map http://relative/ {origin} @plugin=slice.so @pparam=--blockbytes-test=3 @pparam=--ref-relative "
+            "@pparam=--remap-host=crr",
             f"map http://crr/ {origin} @plugin=cache_range_requests.so @pparam=--consider-ident",
             f"map http://slicehdr/ {origin} @plugin=slice.so @pparam=--blockbytes-test=3 "
             "@pparam=--remap-host=crrhdr @pparam=--crr-ident-header=crr-foo",
@@ -119,6 +121,7 @@ def request(
     byte_range: str | None = None,
     uid: str | None = None,
     identity: str | None = None,
+    if_range: str | None = None,
     show_download_size: bool = False,
     _ats: ATS,
     _curl: Curl,
@@ -132,6 +135,7 @@ def request(
     :param byte_range: Byte range to request, or whether to send the test range.
     :param uid: Uid used by this test step.
     :param identity: Identity used by this test step.
+    :param if_range: If-Range request header value.
     :param show_download_size: Show download size used by this test step.
     """
 
@@ -151,6 +155,8 @@ def request(
         arguments.extend(("--header", f"uuid: {uid}"))
     if identity is not None:
         arguments.extend(("--header", f"crr-foo: {identity}"))
+    if if_range is not None:
+        arguments.extend(("--header", f"If-Range: {if_range}"))
     if show_download_size:
         arguments.extend(("--write-out", "SENT: '%{size_download}'"))
     arguments.append(f"http://{host}/{path}")
@@ -202,6 +208,24 @@ def repair_reference_block(*, _ats: ATS, _curl: Curl) -> None:
     complete = request("slice", "reference", _ats=_ats, _curl=_curl)
     assert complete.returncode == 0, complete.output
     assert_contains(complete, "bbbbb", "etagnew")
+
+
+def resume_past_stale_block(*, _ats: ATS, _curl: Curl) -> None:
+    """With --ref-relative, If-Range is compared with the requested block, not a stale block 0.
+
+    :param _ats: Test-local ats configured by the test.
+    :param _curl: Test-local curl configured by the test.
+    """
+
+    assert_contains(request("crr", "ifrange", byte_range="0-2", uid="etagold-0", _ats=_ats, _curl=_curl), "aaa", "etagold")
+    assert_contains(request("crr", "ifrange", byte_range="3-5", uid="etagnew-1", _ats=_ats, _curl=_curl), "bb", "etagnew")
+    resumed = request("relative", "ifrange", byte_range="3-", if_range='"etagnew"', _ats=_ats, _curl=_curl)
+    assert resumed.returncode == 0, resumed.output
+    assert_contains(resumed, "206 Partial Content", "bb", "etagnew")
+    # A failed If-Range needs block 0, which the newer block identifies as stale.
+    replaced = request("relative", "ifrange", byte_range="3-", uid="etagnew-0", if_range='"etagold"', _ats=_ats, _curl=_curl)
+    assert replaced.returncode == 0, replaced.output
+    assert_contains(replaced, "200 OK", "bbbbb", "etagnew")
 
 
 def handle_non_range_and_missing_assets(*, _ats: ATS, _curl: Curl) -> None:
@@ -257,6 +281,7 @@ def test_slice_selfhealing(ats_factory: ATSFactory, services: ServiceFactory) ->
     _ats.start()
     repair_non_reference_block(_ats=_ats, _curl=_curl)
     repair_reference_block(_ats=_ats, _curl=_curl)
+    resume_past_stale_block(_ats=_ats, _curl=_curl)
     handle_non_range_and_missing_assets(_ats=_ats, _curl=_curl)
     repair_with_custom_identity(_ats=_ats, _curl=_curl)
     wait_for_file_lines(_ats.diags_log, "logSliceError", 1)
