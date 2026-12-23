@@ -26,6 +26,8 @@
 #include "../P_CacheDir.h"
 #include "../P_CacheDoc.h"
 #include "../P_CacheInternal.h"
+#include "api/HttpAPIHooks.h"
+#include "api/InkAPIInternal.h"
 #include "tscore/InkErrno.h"
 
 #include <algorithm>
@@ -330,6 +332,51 @@ make_zero_vector_doc(CacheKey const &first_key)
   Ptr<IOBufferData> data = new_doc_buffer();
   init_doc(data, first_key, object_key, sizeof(HTTPCacheAlt));
   return data;
+}
+
+/** An HTTP doc with two alternates that both match TEST_URL, whose bodies are in fragments the cache does not have. */
+Ptr<IOBufferData>
+make_missing_bodies_doc(CacheKey const &first_key)
+{
+  CacheHTTPInfoVector alternates;
+  for (int i = 0; i < 2; ++i) {
+    CacheKey object_key;
+    rand_CacheKey(&object_key);
+    HTTPInfo info;
+    info.create();
+    build_hdrs(info, TEST_URL);
+    info.object_key_set(object_key);
+    info.object_size_set(BODY_LEN);
+    alternates.insert(&info);
+  }
+
+  CacheKey doc_key;
+  rand_CacheKey(&doc_key);
+  int const         hlen = alternates.marshal_length();
+  Ptr<IOBufferData> data = new_doc_buffer();
+  Doc              *doc  = init_doc(data, first_key, doc_key, hlen);
+  // The header block is written by itself, so the doc holds no body.
+  doc->len       = sizeof(Doc) + hlen;
+  doc->total_len = 0;
+  REQUIRE(alternates.marshal(doc->hdr(), hlen) == hlen);
+  REQUIRE(CacheVC::unmarshal_http_info(doc, data));
+  return data;
+}
+
+/// What select_alt_hook() has seen.
+struct {
+  int calls      = 0;
+  int calls_held = 0; ///< The calls made while the calling thread held a stripe lock.
+} select_alt_seen;
+
+int
+select_alt_hook(TSCont /* contp ATS_UNUSED */, TSEvent /* event ATS_UNUSED */, void * /* edata ATS_UNUSED */)
+{
+  ++select_alt_seen.calls;
+  if (std::any_of(gstripes, gstripes + gnstripes, [](StripeSM *s) { return s->mutex->thread_holding == this_ethread(); })) {
+    ++select_alt_seen.calls_held;
+  }
+  return 0;
 }
 
 constexpr std::string_view VARIANT_FIELD = "X-Test-Variant";
@@ -1166,6 +1213,35 @@ OpenReadStartHeadTest::add_cases()
       EXPECT((*reader)->calls == 1);
       EXPECT(!(*reader)->held_here);
       EXPECT(!(*reader)->adopt);
+    });
+  }
+
+  // 10. Both alternates have lost their bodies. The read rewrites the header block without the one it chose, starts over,
+  // chooses the other, and with none left removes the entry. A plugin's selection hook sees each choice, never with the
+  // stripe lock held. This case is last, as the hook stays installed.
+  {
+    auto key    = std::make_shared<CacheKey>();
+    auto reader = std::make_shared<Reader *>();
+    auto gauges = std::make_shared<Gauges>();
+    begin("10 missing bodies, selection hook");
+    then([=, this] {
+      http_global_hooks->append(TS_HTTP_SELECT_ALT_HOOK, new INKContInternal(select_alt_hook, nullptr));
+      rand_CacheKey(key.get());
+      Entry const entry = insert_entry(_stripe, *key, next_block());
+      *gauges           = read_gauges(_stripe);
+      *reader           = new_reader(_stripe);
+      start_head(*reader, *key, entry, make_missing_bodies_doc(*key));
+    });
+    wait_for([=] { return (*reader)->calls > 0; }, "the read to fail");
+    then([=, this] {
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
+      EXPECT((*reader)->result == -ECACHE_NO_DOC);
+      // Two alternates the first time, one the second.
+      EXPECT(select_alt_seen.calls == 3);
+      EXPECT(select_alt_seen.calls_held == 0);
+      EXPECT(probe_offset(_stripe, *key) == 0);
+      EXPECT(read_gauges(_stripe) == *gauges);
     });
   }
 }

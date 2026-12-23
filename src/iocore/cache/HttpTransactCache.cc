@@ -278,6 +278,12 @@ HttpTransactCache::SelectFromAlternates(CacheHTTPInfoVector *cache_vector, HTTPH
   }
 }
 
+bool
+HttpTransactCache::has_select_alt_hook()
+{
+  return http_global_hooks != nullptr && http_global_hooks->get(TS_HTTP_SELECT_ALT_HOOK) != nullptr;
+}
+
 /**
   For cached req/res and incoming req, return quality of match.
 

@@ -28,6 +28,9 @@
 
 #include "main.h"
 #include "../P_CacheInternal.h"
+#include "api/HttpAPIHooks.h"
+#include "api/InkAPIInternal.h"
+#include "tscore/InkErrno.h"
 
 int  cache_vols           = 1;
 bool reuse_existing_cache = false;
@@ -389,6 +392,90 @@ private:
   bool _is_read_start = false;
 };
 
+namespace
+{
+constexpr float ACCEPT_ALTERNATE = 1.0;
+constexpr float REJECT_ALTERNATE = 0.0;
+
+int   select_alt_calls   = 0;
+float select_alt_quality = ACCEPT_ALTERNATE;
+
+/// A plugin's alternate selection hook. It checks that this thread, which reads the cache, holds no stripe lock.
+int
+select_alt_hook(TSCont /* contp ATS_UNUSED */, TSEvent /* event ATS_UNUSED */, void *edata)
+{
+  ++select_alt_calls;
+  for (int i = 0; i < gnstripes; ++i) {
+    CHECK(gstripes[i]->mutex->thread_holding != this_ethread());
+  }
+  static_cast<HttpAltInfo *>(edata)->m_qvalue = select_alt_quality;
+  return 0;
+}
+
+/// Installs select_alt_hook() for the tests that follow it in the chain.
+class InstallSelectAltHook : public TestContChain
+{
+public:
+  InstallSelectAltHook() { SET_HANDLER(&InstallSelectAltHook::install); }
+
+  int
+  install(int /* event ATS_UNUSED */, void * /* data ATS_UNUSED */)
+  {
+    http_global_hooks->append(TS_HTTP_SELECT_ALT_HOOK, new INKContInternal(select_alt_hook, nullptr));
+    delete this;
+    return EVENT_DONE;
+  }
+};
+} // namespace
+
+/// Reads from a writer with a selection hook installed.
+class CacheRWWHookTest : public CacheRWWTest
+{
+public:
+  CacheRWWHookTest(size_t size, const char *url) : CacheRWWTest(size, url) {}
+  ~CacheRWWHookTest() override { CHECK(select_alt_calls > _calls_before); }
+
+private:
+  int _calls_before = select_alt_calls;
+};
+
+/// Reads from a writer whose alternate the selection hook rejects. The read misses and the write goes on.
+class CacheRWWRejectTest : public CacheRWWTest
+{
+public:
+  CacheRWWRejectTest(size_t size, const char *url) : CacheRWWTest(size, url) {}
+  ~CacheRWWRejectTest() override { CHECK(_has_missed); }
+
+  void
+  process_write_event(int event, CacheTestBase *base) override
+  {
+    if (event != VC_EVENT_WRITE_READY) {
+      CacheRWWTest::process_write_event(event, base);
+    } else if (_has_missed || !_wt->vc->fragment) {
+      base->reenable();
+    } else if (!_read_event) {
+      select_alt_quality = REJECT_ALTERNATE;
+      _read_event        = this_ethread()->schedule_imm(_rt);
+    }
+  }
+
+  void
+  process_read_event(int event, CacheTestBase * /* base ATS_UNUSED */) override
+  {
+    if (event == CACHE_EVENT_OPEN_READ_RWW) {
+      return;
+    }
+    CHECK(event == CACHE_EVENT_OPEN_READ_FAILED);
+    select_alt_quality = ACCEPT_ALTERNATE;
+    _has_missed        = true;
+    close_read();
+    _wt->reenable();
+  }
+
+private:
+  bool _has_missed = false;
+};
+
 class CacheRWWCacheInit : public CacheInit
 {
 public:
@@ -403,6 +490,9 @@ public:
 
     crww->add(crww_l);
     crww->add(crww_eos);
+    crww->add(new InstallSelectAltHook);
+    crww->add(new CacheRWWHookTest(LARGE_FILE, "http://www.scw55.com/"));
+    crww->add(new CacheRWWRejectTest(LARGE_FILE, "http://www.scw66.com/"));
     crww->add(tt);
     this_ethread()->schedule_imm(crww);
     delete this;
