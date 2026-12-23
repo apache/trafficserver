@@ -331,6 +331,7 @@ CacheVC::openReadFromWriter(int event, Event *e)
       if (writer_lock_retry < read_while_writer_max_retries(params)) {
         VC_SCHED_WRITER_RETRY(read_while_writer_retry_delay(params));
       } else {
+        MUTEX_RELEASE(lock);
         return openReadFromWriterFailure(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<Event *>(-err));
       }
     } else {
