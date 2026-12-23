@@ -257,6 +257,9 @@ private:
   /// The number of sessions that the threads still have to close for the last purge_keepalives()
   /// call. The threads share it, so together they close no more sessions than the purge needs.
   std::atomic<int64_t> m_purge_budget{0};
+  /// The number of sessions that threads took from the budget and did not close yet. The connection
+  /// gauge still counts them, so a new purge must not count them again.
+  std::atomic<int64_t> m_purge_claimed{0};
 };
 
 extern HttpSessionManager httpSessionManager;

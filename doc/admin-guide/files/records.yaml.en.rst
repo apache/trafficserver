@@ -2498,9 +2498,14 @@ Origin Server Connect Attempts
    When a request needs a new origin connection and the limit is reached, |TS|
    closes idle keep-alive connections in the session pools. This applies to
    each pool type of :ts:cv:`proxy.config.http.server_session_sharing.pool`.
-   |TS| closes only the number of connections over the limit, and it closes
-   the connections that were idle for the longest time first. If no idle
-   connection is available, the request fails.
+   |TS| closes only the number of connections over the limit. Each thread
+   closes its connections that were idle for the longest time first, and the
+   thread of the request closes its connections before the other threads.
+
+   The attempt that reaches the limit fails. A retry of the connection
+   (:ts:cv:`proxy.config.http.connect_attempts_max_retries`) can then use the
+   room that the closed connections made. If no idle connection is available,
+   the request fails.
 
    The limit counts HTTP/1 connections to origins. HTTP/2 connections to
    origins do not count toward the limit, and |TS| does not close them to make
