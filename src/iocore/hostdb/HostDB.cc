@@ -1169,7 +1169,8 @@ HostDBContinuation::remove_and_trigger_pending_dns()
       continue;
     }
 
-    // A cancelled waiter must also run. Its timeout no longer frees it, so it frees itself in probeEvent().
+    // A cancelled waiter must also run. Once the owner has taken it, its timeout does not free it, so it frees itself in
+    // probeEvent().
 
     // resume all queued HostDBCont in the thread associated with the netvc to avoid nethandler locking issues.
     EThread *affinity_thread = c->getThreadAffinity();

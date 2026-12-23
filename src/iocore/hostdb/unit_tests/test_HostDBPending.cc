@@ -85,7 +85,8 @@ queue_lookup(Client *client)
 
 // A client that runs the lookup timeout of another waiter from its callback, as a timeout on a different thread can.
 struct TimeoutClient : Client {
-  HostDBContinuation *other = nullptr;
+  HostDBContinuation *other        = nullptr;
+  Client             *other_client = nullptr;
 
   TimeoutClient() { SET_HANDLER(&TimeoutClient::run_timeout); }
 
@@ -95,7 +96,14 @@ struct TimeoutClient : Client {
     Event timeout;
     timeout.ethread = this_ethread();
     SCOPED_MUTEX_LOCK(lock, other->mutex, this_ethread());
+    int const callbacks = other_client->callbacks;
+    int const refs      = other_client->mutex->refcount();
+
     other->dnsPendingEvent(EVENT_INTERVAL, &timeout);
+    // The timeout must not call back or free the waiter. A freed waiter releases its reference to the mutex of its
+    // client. These checks do not read the waiter, so they also fail in a build that does not fill freed memory.
+    CHECK(other_client->callbacks == callbacks);
+    CHECK(other_client->mutex->refcount() == refs);
     return lookup_done(event, data);
   }
 };
@@ -165,6 +173,7 @@ TEST_CASE("The DNS owner frees a cancelled pending DNS waiter", "[hostdb]")
 
 TEST_CASE("A waiter that the DNS owner took is not freed by its timeout", "[hostdb]")
 {
+  // With HostDB disabled, probeEvent() calls back and frees a waiter without a cache probe or a DNS query.
   int const enabled = hostdb_enable;
   hostdb_enable     = 0;
 
@@ -175,8 +184,10 @@ TEST_CASE("A waiter that the DNS owner took is not freed by its timeout", "[host
   HostDBContinuation *owner = queue_lookup(&owner_client);
   queue_lookup(&first_client);
   HostDBContinuation *second = queue_lookup(&second_client);
+  // The third waiter is there so that the second waiter is not the last one that the owner runs.
   queue_lookup(&third_client);
-  first_client.other = second;
+  first_client.other        = second;
+  first_client.other_client = &second_client;
 
   SECTION("the second waiter is live")
   {
