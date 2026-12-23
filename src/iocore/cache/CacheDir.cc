@@ -859,6 +859,10 @@ dir_lookaside_remove(const CacheKey *key, StripeSM *stripe)
 
 // Cache Dir Sync
 
+// Past this a copy on disk is taken for one that cannot be written, as with a bad sector. The complete copy only gets older
+// meanwhile, until it is of no more use than none.
+static constexpr int MAX_DIR_SYNC_RETRIES = 3;
+
 void
 dir_sync_init()
 {
@@ -1030,6 +1034,7 @@ Lrestart:
     // AIO Thread
     if (!io.ok()) {
       Warning("vol write error during directory sync '%s'", gstripes[stripe_index]->hash_text.get());
+      stripe->dir_sync_failures++;
       event = EVENT_NONE;
       goto Ldone;
     }
@@ -1045,10 +1050,6 @@ Lrestart:
       return EVENT_CONT;
     }
 
-    if (!stripe->dir_sync_in_progress) {
-      start_time = ink_get_hrtime();
-    }
-
     stripe->recompute_hit_evacuate_window();
 
     if (DISK_BAD(stripe->disk)) {
@@ -1057,16 +1058,18 @@ Lrestart:
 
     int    headerlen = ROUND_TO_STORE_BLOCK(sizeof(StripeHeaderFooter));
     size_t dirlen    = stripe->dirlen();
-    if (!writepos) {
+    bool   is_retry  = false;
+    if (!writepos && !is_copy_invalidated) {
       // start
       Dbg(dbg_ctl_cache_dir_sync, "sync started");
       /* Don't sync the directory to disk if its not dirty. Syncing the
          clean directory to disk is also the cause of INKqa07151. Increasing
          the serial number causes the cache to recover more data than necessary.
          The dirty bit is set in Directory::insert, Directory::overwrite, Directory::delete_entry and
-         Directory::init_segment
+         Directory::init_segment.
+         A sync still in progress here is one that failed. The directory has yet to reach the disk, dirty or not.
        */
-      if (!stripe->directory.header->dirty) {
+      if (!stripe->directory.header->dirty && !stripe->dir_sync_in_progress) {
         Dbg(dbg_ctl_cache_dir_sync, "Dir %s not dirty", stripe->hash_text.get());
         goto Ldone;
       }
@@ -1101,16 +1104,30 @@ Lrestart:
           buf_huge = false;
         }
       }
-      stripe->directory.header->sync_serial++;
+      // The serial picks which of the two copies on disk to overwrite. After a failure that is the same one again, since the
+      // other is the only complete one.
+      is_retry = stripe->dir_sync_in_progress && stripe->dir_sync_failures <= MAX_DIR_SYNC_RETRIES;
+      if (!is_retry) {
+        stripe->directory.header->sync_serial++;
+        stripe->dir_sync_failures = 0;
+      }
       stripe->directory.footer->sync_serial = stripe->directory.header->sync_serial;
       CHECK_DIR(d);
       memcpy(buf, stripe->directory.raw_dir, dirlen);
+      start_time                   = ink_get_hrtime();
       stripe->dir_sync_in_progress = true;
     }
     size_t B     = stripe->directory.header->sync_serial & 1;
     off_t  start = stripe->skip + (B ? dirlen : 0);
 
-    if (!writepos) {
+    if (is_retry) {
+      // The footer of the failed sync may have reached the disk, and has the serial that this one will use. Replace it, or
+      // the copy would look complete as soon as its header is written.
+      is_copy_invalidated = true;
+      reinterpret_cast<StripeHeaderFooter *>(buf + dirlen - headerlen)->sync_serial--;
+      aio_write(stripe->fd, buf + dirlen - headerlen, headerlen, start + dirlen - headerlen);
+    } else if (!writepos) {
+      reinterpret_cast<StripeHeaderFooter *>(buf + dirlen - headerlen)->sync_serial = stripe->directory.header->sync_serial;
       // write header
       aio_write(stripe->fd, buf + writepos, headerlen, start + writepos);
       writepos += headerlen;
@@ -1129,6 +1146,7 @@ Lrestart:
       writepos += headerlen;
     } else {
       stripe->dir_sync_in_progress = false;
+      stripe->dir_sync_failures    = 0;
       ts::Metrics::Counter::increment(cache_rsb.directory_sync_count);
       ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.directory_sync_count);
       ts::Metrics::Counter::increment(cache_rsb.directory_sync_time, ink_get_hrtime() - start_time);
@@ -1139,7 +1157,8 @@ Lrestart:
     return EVENT_CONT;
   }
 Ldone:
-  writepos = 0;
+  writepos            = 0;
+  is_copy_invalidated = false;
   current_index++;
   goto Lrestart;
 }
