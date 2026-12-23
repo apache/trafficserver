@@ -180,9 +180,14 @@ ink_atomic_decrement(uint64_t *mem, Amount value)
 
 #endif /* Special hacks for ARM 32-bit */
 
-/* not used for Intel Processors which have sequential(esque) consistency */
-#define INK_WRITE_MEMORY_BARRIER
-#define INK_MEMORY_BARRIER
+#if defined(__i386__) || defined(__x86_64__)
+/* x86 TSO orders store-store and load-load; keep a compiler barrier. */
+#define INK_WRITE_MEMORY_BARRIER asm volatile("" ::: "memory")
+#define INK_MEMORY_BARRIER       asm volatile("" ::: "memory")
+#else
+#define INK_WRITE_MEMORY_BARRIER __atomic_thread_fence(__ATOMIC_RELEASE)
+#define INK_MEMORY_BARRIER       __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#endif
 
 #else /* not gcc > v4.1.2 */
 #error Need a compiler / libc that supports atomic operations, e.g. gcc v4.1.2 or later
