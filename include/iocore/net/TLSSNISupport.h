@@ -187,6 +187,11 @@ public:
     std::optional<int32_t>     ssl_ticket_enabled;
     std::optional<int32_t>     ssl_ticket_number;
     std::optional<std::string> outbound_sni_policy;
+    // The verify_client_ca_certs file and directory. applySNISettingsAfterCertHooks() applies them again after the
+    // SSL_CTX switch, and the BoringSSL custom verify callback reads them to know that a per-connection store was
+    // configured. A verify_client action replaces each one only with a non-empty path.
+    std::optional<std::string> verify_client_ca_file;
+    std::optional<std::string> verify_client_ca_dir;
   } hints_from_sni;
 
 protected:

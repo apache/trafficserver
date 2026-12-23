@@ -41,8 +41,8 @@
 #include "iocore/net/YamlSNIConfig.h"
 #include "SNIActionPerformer.h"
 #include "P_SSLConfig.h"
-#include "P_SSLNetVConnection.h"
 #include "P_SSLUtils.h"
+#include "iocore/net/NetVConnection.h"
 #include "iocore/net/TLSTunnelSupport.h"
 
 #include "tsutil/ts_ip.h"
@@ -704,14 +704,14 @@ template <> struct convert<YamlSNIConfig::Item> {
 std::array<std::function<std::string(std::string_view,            // destination view
                                      size_t,                      // The start position for any relevant tunnel_route variable.
                                      const ActionItem::Context &, // Context
-                                     SSLNetVConnection *,         // Net vc to get the port.
+                                     NetVConnection *,            // Net vc to get the port.
                                      bool &                       // Whether the port is derived from information on the wire.
                                      )>,
            TunnelDestination::OpId::MAX>
   TunnelDestination::fix_destination = {
 
     // Replace wildcards with matched groups.
-    [](std::string_view destination, size_t /* var_start_pos ATS_UNUSED */, const Context &ctx, SSLNetVConnection *,
+    [](std::string_view destination, size_t /* var_start_pos ATS_UNUSED */, const Context &ctx, NetVConnection *,
        bool &port_is_dynamic) -> std::string {
       port_is_dynamic = false;
       if ((destination.find_first_of('$') != std::string::npos) && ctx._fqdn_wildcard_captured_groups) {
@@ -723,7 +723,7 @@ std::array<std::function<std::string(std::string_view,            // destination
     },
 
     // Use local port for the tunnel.
-    [](std::string_view destination, size_t var_start_pos, const Context & /* ctx ATS_UNUSED */, SSLNetVConnection *vc,
+    [](std::string_view destination, size_t var_start_pos, const Context & /* ctx ATS_UNUSED */, NetVConnection *vc,
        bool &port_is_dynamic) -> std::string {
       port_is_dynamic = true;
       if (vc) {
@@ -738,7 +738,7 @@ std::array<std::function<std::string(std::string_view,            // destination
     },
 
     // Use the Proxy Protocol port for the tunnel.
-    [](std::string_view destination, size_t var_start_pos, const Context & /* ctx ATS_UNUSED */, SSLNetVConnection *vc,
+    [](std::string_view destination, size_t var_start_pos, const Context & /* ctx ATS_UNUSED */, NetVConnection *vc,
        bool &port_is_dynamic) -> std::string {
       port_is_dynamic = true;
       if (vc) {

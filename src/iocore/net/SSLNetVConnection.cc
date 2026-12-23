@@ -138,7 +138,7 @@ SSLNetVConnection::_make_ssl_connection(SSL_CTX *ctx)
 void
 SSLNetVConnection::_bindSSLObject()
 {
-  SSLNetVCAttach(this->ssl, this);
+  NetVCAttach(this->ssl, this);
   TLSBasicSupport::bind(this->ssl, this);
   TLSEventSupport::bind(this->ssl, this);
   ALPNSupport::bind(this->ssl, this);
@@ -152,7 +152,7 @@ SSLNetVConnection::_bindSSLObject()
 void
 SSLNetVConnection::_unbindSSLObject()
 {
-  SSLNetVCDetach(this->ssl);
+  NetVCDetach(this->ssl);
   TLSBasicSupport::unbind(this->ssl);
   TLSEventSupport::unbind(this->ssl);
   ALPNSupport::unbind(this->ssl);
@@ -1016,9 +1016,6 @@ SSLNetVConnection::do_io_shutdown(ShutdownHowTo_t howto)
 void
 SSLNetVConnection::clear()
 {
-  _ca_cert_file.reset();
-  _ca_cert_dir.reset();
-
   // SSL_SESSION_free() must only be called for SSL_SESSION objects,
   // for which the reference count was explicitly incremented (e.g.
   // by calling SSL_get1_session(), see SSL_get_session(3)) or when
@@ -1416,7 +1413,7 @@ SSLNetVConnection::sslServerHandShakeEvent(int &err)
   // the default context has ATS's callbacks, so ssl_cert_callback() may not run again to do this.
   if (this->_cert_selection_paused) {
     this->_cert_selection_paused = false;
-    if (this->finished_cert_hooks() && !applySNISettingsAfterCertHooks(this->ssl, this)) {
+    if (this->finished_cert_hooks() && !applySNISettingsAfterCertHooks(this->ssl)) {
       return EVENT_ERROR;
     }
   }
@@ -2174,23 +2171,6 @@ SSLNetVConnection::_proxy_protocol_dst_endpoint() const
     return &pp_info.dst_addr;
   }
   return nullptr;
-}
-
-void
-SSLNetVConnection::set_ca_cert_file(std::string_view file, std::string_view dir)
-{
-  if (file.size()) {
-    char *n = new char[file.size() + 1];
-    std::memcpy(n, file.data(), file.size());
-    n[file.size()] = '\0';
-    _ca_cert_file.reset(n);
-  }
-  if (dir.size()) {
-    char *n = new char[dir.size() + 1];
-    std::memcpy(n, dir.data(), dir.size());
-    n[dir.size()] = '\0';
-    _ca_cert_dir.reset(n);
-  }
 }
 
 void *

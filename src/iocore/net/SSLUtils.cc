@@ -405,8 +405,6 @@ ssl_verify_client_callback(int preverify_ok, X509_STORE_CTX *ctx)
     return false;
   }
 
-  // QUIC binds TLSBasicSupport without ever calling SSLNetVCAttach(), so the netvc is null on an H3
-  // connection even though tbs is not. Take the name from the support class instead.
   TLSSNISupport *snis       = TLSSNISupport::getInstance(ssl);
   const char    *servername = snis != nullptr ? snis->get_sni_server_name() : "";
 
@@ -487,11 +485,8 @@ ssl_custom_verify_client_callback(SSL *ssl, uint8_t *out_alert)
     *out_alert = SSL_AD_INTERNAL_ERROR;
     return ssl_verify_invalid;
   }
-  // QUIC binds TLSBasicSupport without ever calling SSLNetVCAttach(), so this is null on an H3
-  // connection even though tbs is not. Only the per-connection CA override below needs it.
-  SSLNetVConnection *netvc      = SSLNetVCAccess(ssl);
-  TLSSNISupport     *snis       = TLSSNISupport::getInstance(ssl);
-  const char        *servername = snis != nullptr ? snis->get_sni_server_name() : "";
+  TLSSNISupport *snis       = TLSSNISupport::getInstance(ssl);
+  const char    *servername = snis != nullptr ? snis->get_sni_server_name() : "";
 
   SSL_CTX *ctx = SSL_get_SSL_CTX(ssl);
 
@@ -541,10 +536,8 @@ ssl_custom_verify_client_callback(SSL *ssl, uint8_t *out_alert)
   // A per-SNI verify_client action may have pinned a CA file/dir onto this connection via
   // setClientCertCACerts(), which BoringSSL exposes no getter for. Use the store it stashed rather
   // than opening and parsing the same files again on the event thread, once per connection.
-  const char *ca_cert_file = netvc != nullptr ? netvc->get_ca_cert_file() : nullptr;
-  const char *ca_cert_dir  = netvc != nullptr ? netvc->get_ca_cert_dir() : nullptr;
-  bool const  ca_configured =
-    (ca_cert_file != nullptr && ca_cert_file[0] != '\0') || (ca_cert_dir != nullptr && ca_cert_dir[0] != '\0');
+  bool const  ca_configured = snis != nullptr && (snis->hints_from_sni.verify_client_ca_file.has_value() ||
+                                                 snis->hints_from_sni.verify_client_ca_dir.has_value());
   X509_STORE *verify_store =
     ssl_verify_store_index >= 0 ? static_cast<X509_STORE *>(SSL_get_ex_data(ssl, ssl_verify_store_index)) : nullptr;
   if (verify_store == nullptr) {
@@ -871,12 +864,15 @@ select_certificate(TLSCertSwitchSupport *tcss, SSL *ssl, [[maybe_unused]] void *
 }
 
 bool
-applySNISettingsAfterCertHooks(SSL *ssl, SSLNetVConnection *sslnetvc)
+applySNISettingsAfterCertHooks(SSL *ssl)
 {
 #if TS_HAS_TLS_SESSION_TICKET
-  // After replacing the SSL_CTX, make sure the overridden ca_cert_file is still set
-  if (sslnetvc) {
-    setClientCertCACerts(ssl, sslnetvc->get_ca_cert_file(), sslnetvc->get_ca_cert_dir());
+  // After replacing the SSL_CTX, make sure the verify_client_ca_certs override is still set
+  if (TLSSNISupport *snis = TLSSNISupport::getInstance(ssl); snis != nullptr) {
+    auto const &hints = snis->hints_from_sni;
+
+    setClientCertCACerts(ssl, hints.verify_client_ca_file ? hints.verify_client_ca_file->c_str() : nullptr,
+                         hints.verify_client_ca_dir ? hints.verify_client_ca_dir->c_str() : nullptr);
   }
 
   if (!ssl_apply_sni_session_ticket_properties(ssl)) {
@@ -964,7 +960,7 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
     }
   }
 
-  if (retval == 1 && !applySNISettingsAfterCertHooks(ssl, sslnetvc)) {
+  if (retval == 1 && !applySNISettingsAfterCertHooks(ssl)) {
     retval = 0;
   }
 
@@ -1547,7 +1543,7 @@ SSLInitializeLibrary()
 #endif
 
   // Reserve an application data index so that we can attach
-  // the SSLNetVConnection to the SSL session.
+  // the NetVConnection to the SSL session.
   ssl_vc_index = SSL_get_ex_new_index(0, (void *)"NetVC index", nullptr, nullptr, nullptr);
 
 #if TS_USE_RPK
@@ -1688,14 +1684,15 @@ ssl_callback_info(const SSL *ssl, int where, int ret)
 
   SSLHandshakeInfoCallback(ssl, where, ret);
 
-  SSLNetVConnection *netvc = SSLNetVCAccess(ssl);
+  TLSBasicSupport *tbs   = TLSBasicSupport::getInstance(const_cast<SSL *>(ssl));
+  NetVConnection  *netvc = NetVCAccess(ssl);
 
-  if (!netvc || netvc->ssl != ssl) {
+  if (tbs == nullptr || netvc == nullptr || tbs->get_tls_handle() != ssl) {
     Dbg(dbg_ctl_ssl_error, "ssl_callback_info call back on stale netvc");
     return;
   }
 
-  if ((where & SSL_CB_ACCEPT_LOOP) && netvc->getSSLHandShakeComplete() == true &&
+  if ((where & SSL_CB_ACCEPT_LOOP) && tbs->is_tls_handshake_complete() == true &&
       SSLConfigParams::ssl_allow_client_renegotiation == false) {
     int state = SSL_get_state(ssl);
 
@@ -1722,7 +1719,10 @@ ssl_callback_info(const SSL *ssl, int where, int ret)
         return;
       }
 #endif
-      netvc->setSSLClientRenegotiationAbort(true);
+      // Only TLS over TCP connections get here. QUICMultiCertConfigLoader::_set_info_callback() installs
+      // SSLHandshakeInfoCallback() in place of this callback for both QUIC backends, and a QUIC connection that a
+      // plugin switches to another SSL_CTX uses TLS 1.3, which has no renegotiation.
+      cast_to_derived<SSLNetVConnection>(netvc)->setSSLClientRenegotiationAbort(true);
       Dbg(dbg_ctl_ssl_load, "ssl_callback_info trying to renegotiate from the client");
     }
   }
@@ -1744,11 +1744,10 @@ ssl_callback_info(const SSL *ssl, int where, int ret)
       Metrics::Counter::increment(it->second);
     }
 
-    if (netvc && netvc->get_context() == NET_VCONNECTION_IN) {
+    if (netvc->get_context() == NET_VCONNECTION_IN) {
       uint64_t bytes_in = 0, bytes_out = 0;
-      auto     tbs = TLSBasicSupport::getInstance(const_cast<SSL *>(ssl));
 
-      if (tbs && tbs->get_tls_handshake_bytes(bytes_in, bytes_out)) {
+      if (tbs->get_tls_handshake_bytes(bytes_in, bytes_out)) {
         Metrics::Counter::increment(ssl_rsb.tls_handshake_bytes_in_total, bytes_in);
         Metrics::Counter::increment(ssl_rsb.tls_handshake_bytes_out_total, bytes_out);
       }
@@ -3026,26 +3025,21 @@ SSLReleaseContext(SSL_CTX *ctx)
 }
 
 void
-SSLNetVCAttach(SSL *ssl, SSLNetVConnection *vc)
+NetVCAttach(SSL *ssl, NetVConnection *vc)
 {
   SSL_set_ex_data(ssl, ssl_vc_index, vc);
 }
 
 void
-SSLNetVCDetach(SSL *ssl)
+NetVCDetach(SSL *ssl)
 {
   SSL_set_ex_data(ssl, ssl_vc_index, nullptr);
 }
 
-SSLNetVConnection *
-SSLNetVCAccess(const SSL *ssl)
+NetVConnection *
+NetVCAccess(const SSL *ssl)
 {
-  SSLNetVConnection *netvc;
-  netvc = static_cast<SSLNetVConnection *>(SSL_get_ex_data(ssl, ssl_vc_index));
-
-  ink_assert(dynamic_cast<SSLNetVConnection *>(static_cast<NetVConnection *>(SSL_get_ex_data(ssl, ssl_vc_index))));
-
-  return netvc;
+  return static_cast<NetVConnection *>(SSL_get_ex_data(ssl, ssl_vc_index));
 }
 
 std::string
@@ -3080,7 +3074,7 @@ get_verify_str(SSL *ssl)
 {
   std::string verify_str;
 
-  SSLNetVConnection *netvc = SSLNetVCAccess(ssl);
+  NetVConnection *netvc = NetVCAccess(ssl);
   if (netvc != nullptr) {
     std::string policy_str;
     switch (netvc->options.verifyServerPolicy) {

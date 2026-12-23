@@ -40,7 +40,7 @@
 #include <string>
 #include <utility>
 
-class SSLNetVConnection;
+class NetVConnection;
 
 using ssl_error_t = int;
 
@@ -101,14 +101,15 @@ void SSLInitializeLibrary();
 // Initialize SSL library based on configuration settings
 void SSLPostConfigInitialize();
 
-// Attach a SSL NetVC back pointer to a SSL session.
-void SSLNetVCAttach(SSL *ssl, SSLNetVConnection *vc);
+// Attach a NetVConnection back pointer to an SSL object.
+void NetVCAttach(SSL *ssl, NetVConnection *vc);
 
-// Detach from SSL NetVC back pointer to a SSL session.
-void SSLNetVCDetach(SSL *ssl);
+// Detach the NetVConnection back pointer from an SSL object.
+void NetVCDetach(SSL *ssl);
 
-// Return the SSLNetVConnection (if any) attached to this SSL session.
-SSLNetVConnection *SSLNetVCAccess(const SSL *ssl);
+// Return the NetVConnection attached to this SSL object, or nullptr. It is an SSLNetVConnection or a
+// QUICNetVConnection; use cast_to_derived() only where the type is known.
+NetVConnection *NetVCAccess(const SSL *ssl);
 
 void setClientCertLevel(SSL *ssl, uint8_t certLevel);
 void setClientCertCACerts(SSL *ssl, const char *file, const char *dir);
@@ -151,7 +152,7 @@ bool setClientTrust(SSL *ssl, ClientTrust *trust);
 
     @return false if the handshake must fail.
  */
-bool applySNISettingsAfterCertHooks(SSL *ssl, SSLNetVConnection *sslnetvc);
+bool applySNISettingsAfterCertHooks(SSL *ssl);
 
 /** Digest the client CA scope named by @a file and @a dir, for the session id context.
 
