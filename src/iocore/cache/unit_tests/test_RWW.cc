@@ -389,6 +389,33 @@ private:
   bool _is_read_start = false;
 };
 
+/** A reader that gives up on a writer that has not set its alternate, as while an origin is slow to answer. */
+class CacheRWWNoAlternateTest : public CacheRWWTest
+{
+public:
+  CacheRWWNoAlternateTest(size_t size, const char *url = DEFAULT_URL) : CacheRWWTest(size, url) {}
+
+  void
+  process_write_event(int event, CacheTestBase * /* base ATS_UNUSED */) override
+  {
+    REQUIRE(event == CACHE_EVENT_OPEN_WRITE);
+    this_ethread()->schedule_imm(this->_rt);
+  }
+
+  void
+  process_read_event(int event, CacheTestBase * /* base ATS_UNUSED */) override
+  {
+    if (event == CACHE_EVENT_OPEN_READ_RWW) {
+      return;
+    }
+    CHECK(event == CACHE_EVENT_OPEN_READ_FAILED);
+    // The client goes on to handle its miss from this callback, which must not keep the stripe from everyone else.
+    CHECK(this->_wt->vc->stripe->mutex->thread_holding != this_ethread());
+    this->close_read();
+    this->close_write(100);
+  }
+};
+
 class CacheRWWCacheInit : public CacheInit
 {
 public:
@@ -396,13 +423,15 @@ public:
   int
   cache_init_success_callback(int /* event ATS_UNUSED */, void * /* e ATS_UNUSED */) override
   {
-    CacheRWWTest      *crww     = new CacheRWWTest(LARGE_FILE);
-    CacheRWWErrorTest *crww_l   = new CacheRWWErrorTest(LARGE_FILE, "http://www.scw22.com/");
-    CacheRWWEOSTest   *crww_eos = new CacheRWWEOSTest(LARGE_FILE, "ttp://www.scw44.com/");
-    TerminalTest      *tt       = new TerminalTest();
+    CacheRWWTest            *crww        = new CacheRWWTest(LARGE_FILE);
+    CacheRWWErrorTest       *crww_l      = new CacheRWWErrorTest(LARGE_FILE, "http://www.scw22.com/");
+    CacheRWWEOSTest         *crww_eos    = new CacheRWWEOSTest(LARGE_FILE, "ttp://www.scw44.com/");
+    CacheRWWNoAlternateTest *crww_no_alt = new CacheRWWNoAlternateTest(LARGE_FILE, "http://www.scw66.com/");
+    TerminalTest            *tt          = new TerminalTest();
 
     crww->add(crww_l);
     crww->add(crww_eos);
+    crww->add(crww_no_alt);
     crww->add(tt);
     this_ethread()->schedule_imm(crww);
     delete this;
