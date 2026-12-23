@@ -292,18 +292,24 @@ public:
     return ret;
   }
 
-  // Set scheduled flag
-  int
-  set_schedule(const std::string &commonName, bool flag)
+  /** Take the connections waiting for a certificate that could not be generated.
+   *
+   * The entry stays usable, so the next connection for @a commonName tries again.
+   *
+   * @param[in] commonName The SNI the connections are waiting for.
+   * @return The waiting connections, which the caller must reenable.
+   */
+  std::queue<void *>
+  take_waiting(const std::string &commonName)
   {
-    int              ret = -1;
-    TSMutexLockGuard lock(list_mutex);
-    auto             iter = cnDataMap.find(commonName);
-    if (iter != cnDataMap.end()) {
-      iter->second->scheduled = flag;
-      ret                     = 0;
+    std::queue<void *> waiting;
+    TSMutexLockGuard   lock(list_mutex);
+
+    if (auto iter = cnDataMap.find(commonName); iter != cnDataMap.end()) {
+      std::swap(waiting, iter->second->vconnQ);
+      iter->second->scheduled = false;
     }
-    return ret;
+    return waiting;
   }
 };
 
@@ -392,6 +398,26 @@ addSANExtToCert(X509 *cert, std::string_view dnsName)
   sk_GENERAL_NAME_pop_free(generalNames, GENERAL_NAME_free);
 }
 
+/** Choose the digest for certificate signatures made with @a pkey.
+ *
+ * @param[in] pkey The CA private key.
+ * @return SHA-256 for key types that sign a digest, or @c nullptr for the ones, such as Ed25519 and ML-DSA, that sign
+ * the message itself and reject a digest.
+ */
+static const EVP_MD *
+get_signing_digest(const EVP_PKEY *pkey)
+{
+  switch (EVP_PKEY_id(pkey)) {
+  case EVP_PKEY_RSA:
+  case EVP_PKEY_RSA_PSS:
+  case EVP_PKEY_DSA:
+  case EVP_PKEY_EC:
+    return EVP_sha256();
+  default:
+    return nullptr;
+  }
+}
+
 /// Local helper function that generates a X509 certificate based on SNI
 static scoped_X509
 mkcrt(const std::string &commonName, int serial)
@@ -444,7 +470,11 @@ mkcrt(const std::string &commonName, int serial)
   addSANExtToCert(cert.get(), commonName);
 
   // Sign the certificate
-  X509_sign(cert.get(), ca_pkey_scoped.get(), EVP_sha256());
+  if (X509_sign(cert.get(), ca_pkey_scoped.get(), get_signing_digest(ca_pkey_scoped.get())) <= 0) {
+    TSError("[%s] %s: failed to sign certificate for '%s'", PLUGIN_NAME, __func__, commonName.c_str());
+    ERR_clear_error();
+    return nullptr;
+  }
 
   return cert;
 }
@@ -586,6 +616,22 @@ load_or_create_leaf_key(const std::string &path)
   return pkey;
 }
 
+/** Let the connections waiting for @a commonName continue without a generated certificate.
+ *
+ * @param[in] commonName The SNI for which no certificate could be generated.
+ */
+static void
+reenable_waiting(const std::string &commonName)
+{
+  std::queue<void *> waiting = ssl_list->take_waiting(commonName);
+
+  while (!waiting.empty()) {
+    TSVConn ssl_vc = reinterpret_cast<TSVConn>(waiting.front());
+    waiting.pop();
+    TSVConnReenable(ssl_vc);
+  }
+}
+
 static int
 shadow_cert_generator(TSCont contp, TSEvent /* event ATS_UNUSED */, void * /* edata ATS_UNUSED */)
 {
@@ -671,7 +717,7 @@ shadow_cert_generator(TSCont contp, TSEvent /* event ATS_UNUSED */, void * /* ed
     if (cert == nullptr) {
       Dbg(dbg_ctl, "%s: cert generation failed", __func__);
       TSContDestroy(contp);
-      ssl_list->set_schedule(commonName, false);
+      reenable_waiting(commonName);
       return TS_ERROR;
     }
 
@@ -693,13 +739,13 @@ shadow_cert_generator(TSCont contp, TSEvent /* event ATS_UNUSED */, void * /* ed
   if (SSL_CTX_use_certificate(ref_ctx, cert.get()) < 1) {
     TSError("[%s] %s: failed to use certificate in SSL_CTX", PLUGIN_NAME, __func__);
     TSContDestroy(contp);
-    ssl_list->set_schedule(commonName, false);
+    reenable_waiting(commonName);
     return TS_ERROR;
   }
   if (SSL_CTX_use_PrivateKey(ref_ctx, leaf_pkey_scoped.get()) < 1) {
     TSError("[%s] %s: failed to use private key in SSL_CTX", PLUGIN_NAME, __func__);
     TSContDestroy(contp);
-    ssl_list->set_schedule(commonName, false);
+    reenable_waiting(commonName);
     return TS_ERROR;
   }
   Dbg(dbg_ctl, "%s: cert and context ready, clearing the queue", __func__);
