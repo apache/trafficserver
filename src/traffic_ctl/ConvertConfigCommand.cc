@@ -22,12 +22,14 @@
 */
 
 #include "ConvertConfigCommand.h"
+#include "config/remap.h"
 #include "config/ssl_multicert.h"
 #include "config/storage.h"
 #include "config/plugin_config.h"
 
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 
 ConvertConfigCommand::ConvertConfigCommand(ts::Arguments *args) : CtrlCommand(args)
 {
@@ -60,8 +62,61 @@ ConvertConfigCommand::ConvertConfigCommand(ts::Arguments *args) : CtrlCommand(ar
     _output_file   = convert_args[1];
     _skip_disabled = args->get("skip-disabled");
     _invoked_func  = [this]() { convert_plugin_config(); };
+  } else if (args->get("remap")) {
+    auto const &convert_args = args->get("remap");
+    if (convert_args.size() < 2) {
+      throw std::invalid_argument("remap requires <input_file> <output_file>");
+    }
+    _input_file   = convert_args[0];
+    _output_file  = convert_args[1];
+    _invoked_func = [this]() { convert_remap(); };
   } else {
     throw std::invalid_argument("Unsupported config type for conversion");
+  }
+}
+
+void
+ConvertConfigCommand::convert_remap()
+{
+  config::RemapParser                       parser;
+  config::ConfigResult<config::RemapConfig> result = parser.parse(_input_file);
+
+  // Each failure throws so traffic_ctl exits with an error status, and a script that removes
+  // remap.config after a conversion does not remove it when nothing was written.
+  if (result.file_not_found) {
+    throw std::runtime_error("Failed to parse input file '" + _input_file + "': file not found");
+  }
+
+  if (config::RemapParser::has_error(result.errata)) {
+    std::string error_msg = "Failed to parse input file '" + _input_file + "'";
+    for (auto const &annotation : result.errata) {
+      error_msg += "\n  ";
+      error_msg += std::string(annotation.text());
+    }
+    throw std::runtime_error(error_msg);
+  }
+
+  // Skipped options do not stop the conversion, but the operator should see what was left out.
+  for (auto const &annotation : result.errata) {
+    std::cerr << "Note: " << annotation.text() << '\n';
+  }
+
+  config::RemapMarshaller marshaller;
+  std::string const       yaml_output = marshaller.to_yaml(result.value);
+
+  if (_output_file == "-") {
+    std::cout << yaml_output << '\n';
+  } else {
+    std::ofstream out(_output_file);
+    if (!out) {
+      throw std::runtime_error("Failed to open output file '" + _output_file + "' for writing");
+    }
+    out << yaml_output << '\n';
+    out.close();
+    if (!out) {
+      throw std::runtime_error("Failed to write output file '" + _output_file + "'");
+    }
+    _printer->write_output("Converted " + _input_file + " -> " + _output_file);
   }
 }
 

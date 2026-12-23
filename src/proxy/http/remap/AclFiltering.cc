@@ -96,10 +96,50 @@ acl_filter_rule::add_argv(int _argc, char *_argv[])
   return real_cnt;
 }
 
+namespace
+{
+/// Append @a value, a scalar or a sequence of them, to @a out.
+void
+append_flattened(YAML::Node &out, const YAML::Node &value)
+{
+  if (value.IsSequence()) {
+    for (auto const &item : value) {
+      out.push_back(YAML::Clone(item));
+    }
+  } else {
+    out.push_back(YAML::Clone(value));
+  }
+}
+} // namespace
+
 void
 acl_filter_rule::add_node(const YAML::Node &_node)
 {
-  node = _node;
+  if (!node || !node.IsMap() || !_node.IsMap()) {
+    node = YAML::Clone(_node);
+    return;
+  }
+
+  // A later definition of the same named filter extends it, as repeating .definefilter did in
+  // remap.config: each key collects the values of every definition. Two actions become a sequence,
+  // which the filter parser rejects, since a filter takes only one action.
+  for (auto const &item : _node) {
+    auto const key = item.first.as<std::string>();
+
+    if (key == "internal") {
+      if (item.second.as<bool>(false)) {
+        node["internal"] = true;
+      }
+    } else if (!node[key]) {
+      node[key] = YAML::Clone(item.second);
+    } else {
+      YAML::Node merged{YAML::NodeType::Sequence};
+
+      append_flattened(merged, node[key]);
+      append_flattened(merged, item.second);
+      node[key] = merged;
+    }
+  }
 }
 
 void
