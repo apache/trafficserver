@@ -440,12 +440,14 @@ RamCacheCLFUS::get(CryptoHash *key, Ptr<IOBufferData> *ret_data, uint64_t auxkey
           }
           IOBufferData *data = new_xmalloc_IOBufferData(b, e->len);
           data->_mem_type    = DEFAULT_ALLOC;
-          if (!e->flag_bits.copy) { // don't bother if we have to copy anyway
-            int64_t delta  = (static_cast<int64_t>(e->compressed_len)) - static_cast<int64_t>(e->size);
-            this->_bytes  += delta;
+          // Keeping the decompressed data saves the next hit the work, but only put() makes room, so without room for it the
+          // entry stays compressed. Don't bother if we have to copy anyway.
+          int64_t delta = (static_cast<int64_t>(e->len)) - static_cast<int64_t>(e->size);
+          if (!e->flag_bits.copy && this->_bytes + delta <= this->_max_bytes) {
+            this->_bytes += delta;
             ts::Metrics::Gauge::increment(cache_rsb.ram_cache_bytes, delta);
             ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.ram_cache_bytes, delta);
-            e->size = e->compressed_len;
+            e->size = e->len;
             check_accounting(this);
             e->flag_bits.compressed = 0;
             e->data                 = data;
