@@ -55,6 +55,12 @@ public:
   static int SelectFromAlternates(CacheHTTPInfoVector *cache_vector_data, HTTPHdr *client_request,
                                   const HttpConfigAccessor *cache_lookup_http_config_params);
 
+  /** Whether selecting an alternate can call a plugin.
+
+      A caller that holds a lock the plugin could block, or could need, must release it before selecting.
+   */
+  static bool has_select_alt_hook();
+
   static float calculate_quality_of_match(const HttpConfigAccessor *http_config_params, HTTPHdr *client_request,
                                           HTTPHdr *obj_client_request, HTTPHdr *obj_origin_server_response);
 
