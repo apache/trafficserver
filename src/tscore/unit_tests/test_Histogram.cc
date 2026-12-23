@@ -21,7 +21,9 @@
     limitations under the License.
 */
 
+#include <atomic>
 #include <sstream>
+#include <thread>
 #include <catch2/catch_test_macros.hpp>
 #include "tsutil/Histogram.h"
 
@@ -54,3 +56,31 @@ TEST_CASE("Histogram Basic", "[libts][histogram]")
   REQUIRE(h[12] == 1); // sample 19 should be here.
   REQUIRE(h[14] == 1); // sample 27 should be here.
 };
+
+// The event-loop statistics summary reads a thread's histograms from another
+// thread while that thread samples its event loop.
+TEST_CASE("Histogram concurrent sampling and summing", "[libts][histogram]")
+{
+  ts::Histogram<7, 2> h;
+  constexpr int       samples = 100000;
+  std::atomic<bool>   sampling_done{false};
+
+  std::thread sampler([&] {
+    for (int i = 0; i < samples; ++i) {
+      h(12);
+    }
+    sampling_done.store(true, std::memory_order_relaxed);
+  });
+
+  std::thread reader([&] {
+    while (!sampling_done.load(std::memory_order_relaxed)) {
+      ts::Histogram<7, 2> copy;
+      copy += h;
+    }
+  });
+
+  sampler.join();
+  reader.join();
+
+  REQUIRE(h[10] == samples);
+}

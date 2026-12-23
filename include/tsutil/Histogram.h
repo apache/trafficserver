@@ -25,6 +25,7 @@
 
 #include <cstdint>
 #include <array>
+#include <atomic>
 
 namespace ts
 {
@@ -48,6 +49,9 @@ namespace ts
  * To keep data relevant there is a decay mechanism will divides all of the bucket counts by 2. If done periodically this creates
  * an exponential decay of sample data, which is less susceptible to timing issues. Instances can be summed so that parallel
  * instances can be kept on different threads without locking and then combined.
+ *
+ * Bucket updates are atomic, so a histogram can be sampled on one thread while another thread reads or sums it. Decay is not
+ * safe concurrently with sampling or reading because it updates every bucket.
  *
  * @tparam R Bits for the overall range of the histogram.
  * @tparam S Bits used for spans inside a range.
@@ -76,6 +80,31 @@ public:
   static constexpr raw_type UNDERFLOW_BOUND = static_cast<raw_type>(1) << N_SPAN_BITS;
   /// Sample equal or greater than this  go in the overflow bucket.
   static constexpr raw_type OVERFLOW_BOUND = static_cast<raw_type>(1) << (N_RANGE_BITS + N_SPAN_BITS);
+
+  Histogram() noexcept
+  {
+    for (auto &bucket : _bucket) {
+      bucket.store(0, std::memory_order_relaxed);
+    }
+  }
+
+  Histogram(self_type const &that) noexcept
+  {
+    for (raw_type idx = 0; idx < N_BUCKETS; ++idx) {
+      _bucket[idx].store(that._bucket[idx].load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
+  }
+
+  self_type &
+  operator=(self_type const &that) noexcept
+  {
+    if (this != &that) {
+      for (raw_type idx = 0; idx < N_BUCKETS; ++idx) {
+        _bucket[idx].store(that._bucket[idx].load(std::memory_order_relaxed), std::memory_order_relaxed);
+      }
+    }
+    return *this;
+  }
 
   /** Add @a sample to the histogram.
    *
@@ -115,7 +144,7 @@ public:
 
 protected:
   /// The buckets.
-  std::array<raw_type, N_BUCKETS> _bucket = {0};
+  std::array<std::atomic<raw_type>, N_BUCKETS> _bucket = {};
 };
 
 /// @cond INTERNAL_DETAIL
@@ -123,7 +152,7 @@ template <auto R, auto S>
 auto
 Histogram<R, S>::operator[](unsigned int idx) -> raw_type
 {
-  return _bucket[idx];
+  return _bucket[idx].load(std::memory_order_relaxed);
 }
 
 template <auto R, auto S>
@@ -133,7 +162,9 @@ Histogram<R, S>::operator+=(self_type const &that) -> self_type &
   auto dst = _bucket.data();
   auto src = that._bucket.data();
   for (raw_type idx = 0; idx < N_BUCKETS; ++idx) {
-    *dst++ += *src++;
+    dst->fetch_add(src->load(std::memory_order_relaxed), std::memory_order_relaxed);
+    ++dst;
+    ++src;
   }
   return *this;
 }
@@ -160,7 +191,7 @@ Histogram<R, S>::operator()(raw_type sample) -> self_type &
     }
     idx += (sample >> normalize_shift_count) & SPAN_MASK;
   } // else idx remains the overflow bucket.
-  ++_bucket[idx];
+  _bucket[idx].fetch_add(1, std::memory_order_relaxed);
   return *this;
 }
 
@@ -185,7 +216,8 @@ auto
 Histogram<R, S>::decay() -> self_type &
 {
   for (auto &v : _bucket) {
-    v >>= 1;
+    raw_type value = v.load(std::memory_order_relaxed);
+    while (!v.compare_exchange_weak(value, value >> 1, std::memory_order_relaxed)) {}
   }
   return *this;
 }
