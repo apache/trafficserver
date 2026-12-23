@@ -39,7 +39,7 @@ public:
   int
   handle_event(int event, void *data)
   {
-    called = true;
+    called      = true;
     this->event = event;
     this->data  = data;
     return EVENT_DONE;
@@ -51,7 +51,7 @@ public:
 };
 } // namespace
 
-TEST_CASE("QUICNetProcessor::connect_re delivers NET_EVENT_OPEN_FAILED on socket failure", "[net][quic]")
+TEST_CASE("QUICNetProcessor::connect_re delivers NET_EVENT_OPEN_FAILED", "[net][quic]")
 {
   EThread *t = this_ethread();
   REQUIRE(t != nullptr);
@@ -59,7 +59,7 @@ TEST_CASE("QUICNetProcessor::connect_re delivers NET_EVENT_OPEN_FAILED on socket
   OpenFailedTestCont cont{new_ProxyMutex()};
   SCOPED_MUTEX_LOCK(lock, cont.mutex, t);
 
-  // AF_UNSPEC causes UDPNetProcessor::CreateUDPSocket (and OpenSSLQUICNetProcessor) to fail immediately.
+  // AF_UNSPEC causes UDPNetProcessor::CreateUDPSocket to fail immediately.
   sockaddr invalid_addr{};
   invalid_addr.sa_family = AF_UNSPEC;
 
