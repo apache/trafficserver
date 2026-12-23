@@ -49,6 +49,7 @@ bool reuse_existing_cache = false;
 namespace
 {
 constexpr int         READ            = static_cast<int>(CacheOpType::Read);
+constexpr int         LOOKUP          = static_cast<int>(CacheOpType::Lookup);
 constexpr std::size_t DOC_BUFFER_SIZE = 8192;
 constexpr uint32_t    BODY_LEN        = 100;
 constexpr char const *TEST_URL        = "http://www.example.com/open-read-start-head";
@@ -99,6 +100,14 @@ read_failures()
   return ts::Metrics::Counter::load(cache_rsb.status[READ].failure);
 }
 
+/** The stripe lock contention counters. */
+Gauges
+read_contention(StripeSM *stripe)
+{
+  return {ts::Metrics::Counter::load(cache_rsb.stripe_lock_contention),
+          ts::Metrics::Counter::load(stripe->cache_vol->vol_rsb.stripe_lock_contention)};
+}
+
 /** Whether no thread holds the mutex and no hold is waiting to be adopted. */
 bool
 mutex_free(ProxyMutex *m)
@@ -135,6 +144,9 @@ struct Reader : public Continuation {
       hit_evacuate = vc->f.hit_evacuate;
       from_memory  = vc->f.doc_from_ram_cache;
       vc->do_io_close(close_error);
+    }
+    if (ev == CACHE_EVENT_OPEN_WRITE) {
+      static_cast<CacheVC *>(data)->do_io_close(EINVAL);
     }
     return EVENT_DONE;
   }
@@ -605,6 +617,33 @@ OpenReadStartHeadTest::add_cases()
     });
   }
 
+  // 1b. A lookup that finds its object counts as a success.
+  {
+    auto key     = std::make_shared<CacheKey>();
+    auto reader  = std::make_shared<Reader *>();
+    auto success = std::make_shared<int64_t>();
+    auto failure = std::make_shared<int64_t>();
+    begin("1b lookup hit");
+    then([=, this] {
+      rand_CacheKey(key.get());
+      Entry entry  = insert_entry(_stripe, *key, next_block());
+      *reader      = new_reader(_stripe);
+      *success     = ts::Metrics::Counter::load(cache_rsb.status[LOOKUP].success);
+      *failure     = ts::Metrics::Counter::load(cache_rsb.status[LOOKUP].failure);
+      CacheVC *vc  = new_read_vc(*reader, *key, entry, make_http_doc(*key));
+      vc->f.lookup = 1;
+      SET_CONTINUATION_HANDLER(vc, &CacheVC::openReadStartHead);
+      vc->handleEvent(AIO_EVENT_DONE, nullptr);
+    });
+    wait_for([=] { return (*reader)->calls > 0; }, "the lookup to finish");
+    then([=, this] {
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == CACHE_EVENT_LOOKUP);
+      EXPECT(ts::Metrics::Counter::load(cache_rsb.status[LOOKUP].success) == *success + 1);
+      EXPECT(ts::Metrics::Counter::load(cache_rsb.status[LOOKUP].failure) == *failure);
+    });
+  }
+
   // 2. The header block holds no alternate. The read fails and the entry goes, so a fresh copy can be stored and found.
   // The stripe is free, so the entry is gone before the client is called back, and the client's own write of a fresh
   // copy cannot find it. Case 3d covers a busy stripe, where the client is called back first.
@@ -901,12 +940,14 @@ OpenReadStartHeadTest::add_cases()
       StripeSM *stripe = caches[CACHE_FRAG_TYPE_HTTP]->key_to_stripe(&key.hash, key.hostname);
       *holder          = std::make_unique<StripeLockHolder>(stripe->mutex.get());
       REQUIRE((*holder)->held());
-      *baseline      = read_gauges(stripe);
-      *reader        = new_reader(stripe);
-      Action *action = cacheProcessor.open_read(*reader, &key, _request.request_get(), &_params);
+      *baseline               = read_gauges(stripe);
+      *reader                 = new_reader(stripe);
+      Gauges const contention = read_contention(stripe);
+      Action      *action     = cacheProcessor.open_read(*reader, &key, _request.request_get(), &_params);
       EXPECT(action != ACTION_RESULT_DONE);
       EXPECT((*reader)->calls == 0);
       EXPECT(read_gauges(stripe) == plus(*baseline, 1));
+      EXPECT(read_contention(stripe) == plus(contention, 1));
       (*holder)->release();
     });
     wait_for([=] { return (*reader)->calls > 0; }, "the retried read to miss");
@@ -1002,12 +1043,14 @@ OpenReadStartHeadTest::add_cases()
       StripeSM *stripe = caches[CACHE_FRAG_TYPE_NONE]->key_to_stripe(&key, std::string_view{});
       *holder          = std::make_unique<StripeLockHolder>(stripe->mutex.get());
       REQUIRE((*holder)->held());
-      *baseline      = read_gauges(stripe);
-      *reader        = new_reader(stripe);
-      Action *action = cacheProcessor.open_read(*reader, &key, CACHE_FRAG_TYPE_NONE);
+      *baseline               = read_gauges(stripe);
+      *reader                 = new_reader(stripe);
+      Gauges const contention = read_contention(stripe);
+      Action      *action     = cacheProcessor.open_read(*reader, &key, CACHE_FRAG_TYPE_NONE);
       EXPECT(action != ACTION_RESULT_DONE);
       EXPECT((*reader)->calls == 0);
       EXPECT(read_gauges(stripe) == plus(*baseline, 1));
+      EXPECT(read_contention(stripe) == plus(contention, 1));
       (*holder)->release();
     });
     wait_for([=] { return (*reader)->calls > 0; }, "the retried read to miss");
@@ -1041,6 +1084,34 @@ OpenReadStartHeadTest::add_cases()
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ);
       EXPECT((*reader)->gauges == plus(*baseline, 1));
       EXPECT(read_gauges((*reader)->stripe) == *baseline);
+    });
+  }
+
+  // 6g. The stripe is busy when a write opens, through each open_write. The first miss of the lock counts as contention.
+  for (bool http : {true, false}) {
+    auto reader = std::make_shared<Reader *>();
+    auto holder = std::make_shared<std::unique_ptr<StripeLockHolder>>();
+    begin(http ? "6g write, busy lock retry" : "6h write, busy lock retry, not HTTP");
+    then([=, this] {
+      HttpCacheKey key;
+      rand_CacheKey(&key.hash);
+      CacheFragType const type   = http ? CACHE_FRAG_TYPE_HTTP : CACHE_FRAG_TYPE_NONE;
+      StripeSM           *stripe = caches[type]->key_to_stripe(&key.hash, std::string_view{});
+      *holder                    = std::make_unique<StripeLockHolder>(stripe->mutex.get());
+      REQUIRE((*holder)->held());
+      *reader                 = new_reader(stripe);
+      Gauges const contention = read_contention(stripe);
+      Action      *action     = http ? cacheProcessor.open_write(*reader, &key, nullptr) :
+                                       cacheProcessor.open_write(*reader, &key.hash, CACHE_FRAG_TYPE_NONE);
+      EXPECT(action != ACTION_RESULT_DONE);
+      EXPECT((*reader)->calls == 0);
+      EXPECT(read_contention(stripe) == plus(contention, 1));
+      (*holder)->release();
+    });
+    wait_for([=] { return (*reader)->calls > 0; }, "the retried write to open");
+    then([=, this] {
+      EXPECT((*reader)->event == CACHE_EVENT_OPEN_WRITE);
+      holder->reset();
     });
   }
 
