@@ -37,7 +37,7 @@ Certificates management is done by `SslLRUList` (a Least-Recently-Used (LRU) lis
 When the plugin sees an incoming HTTPS request, it does:
 
 #. Look up the SNI in `SslLRUList` and set up the context if a valid context exists. Otherwise, it will schedule a thread to retrieve such context from disk (or generate). If such a thread is already scheduled, it will put this SSL connection onto the queue.
-#. The retriever thread will first try to load the cert from disk. If no such certs exist and dynamic generation is enabled, the thread will generate a certificate with provided SNI and sign it with root CA passed in from config options. The signed certificate is then written to the disk and all queued up SSL connections are set up with correct context and enabled.
+#. The retriever thread will first try to load the cert from disk. If no such certs exist and dynamic generation is enabled, the thread will generate a certificate with provided SNI and sign it with root CA passed in from config options. The signed certificate is then written to the disk and all queued up SSL connections are set up with correct context and enabled. If the certificate cannot be generated, for example because the root CA key cannot sign, an error is logged and the queued up connections continue with the certificate |TS| would use without the plugin.
 
 Every certificate the plugin serves is issued for a single leaf key pair, kept in ``certifier-leaf.key`` at the root of the
 certificate store. The plugin creates this file, readable only by its owner, the first time it starts with a store that lacks
@@ -49,7 +49,7 @@ the store by hand must therefore be issued for the leaf key.
 Setup
 =====
 * Cert and key:
-   For example, ``openssl req -newkey rsa:2048 -nodes -keyout ca.key -x509 -days 365 -out ca.cert``. Note that the cert/key should be generated without a challenge password.
+   For example, ``openssl req -newkey rsa:2048 -nodes -keyout ca.key -x509 -days 365 -out ca.cert``. Note that the cert/key should be generated without a challenge password. EC, Ed25519 and, if the TLS library supports it, ML-DSA keys can be used as well. Clients must support the CA's signature algorithm to verify the generated certificates.
 * Serial number:
    A text file containing a valid integer with a trailing new line.
 
