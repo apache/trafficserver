@@ -132,9 +132,9 @@ make_vol_map(Stripe *stripe)
   // Scan directories.
   // Copied from dir_entries_used() and modified to fill in the map instead.
   for (int s = 0; s < stripe->directory.segments; s++) {
-    Dir *seg = stripe->directory.get_segment(s);
+    const Dir *seg = stripe->directory.get_segment(s);
     for (int b = 0; b < stripe->directory.buckets; b++) {
-      Dir *e = dir_bucket(b, seg);
+      const Dir *e = dir_bucket(b, seg);
       if (stripe->directory.bucket_loop_fix(e, s, stripe)) {
         break;
       }
@@ -1015,10 +1015,10 @@ CacheVC::scanOpenWrite(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
     // check that the directory entry was not overwritten
     // if so return failure
     Dbg(dbg_ctl_cache_scan, "got writer lock");
-    Dir *l = nullptr;
-    Dir  d;
-    Doc *doc = reinterpret_cast<Doc *>(buf->data() + offset);
-    offset   = reinterpret_cast<char *>(doc) - buf->data() + stripe->round_to_approx_size(doc->len);
+    const Dir *l = nullptr;
+    Dir        d;
+    Doc       *doc = reinterpret_cast<Doc *>(buf->data() + offset);
+    offset         = reinterpret_cast<char *>(doc) - buf->data() + stripe->round_to_approx_size(doc->len);
     // if the doc contains some data, then we need to create
     // a new directory entry for this fragment. Remember the
     // offset and the key in earliest_key
