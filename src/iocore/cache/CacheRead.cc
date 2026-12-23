@@ -612,7 +612,9 @@ CacheVC::openReadReadDone(int event, Event *e)
       } else {
         DDbg(dbg_ctl_cache_read_agg, "%p: key: %X ReadRead retries exhausted, bailing..: %" PRId64, this, first_key.slice32(1),
              vio.ndone);
-        goto Ldone;
+        // Not Ldone: a client that does not know the object's size takes EOS for its end. Not Lerror either: the document is
+        // not bad, only unfinished, so its directory entry stays.
+        goto Lunfinished;
       }
     }
     // fall through for truncated documents
@@ -629,6 +631,7 @@ CacheVC::openReadReadDone(int event, Event *e)
     stripe->directory.remove(&earliest_key, stripe, &earliest_dir);
   }
   }
+Lunfinished:
   return calluser(VC_EVENT_ERROR);
 Ldone:
   return calluser(VC_EVENT_EOS);

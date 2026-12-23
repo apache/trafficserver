@@ -130,6 +130,10 @@ struct Reader : public Continuation {
     if (on_call) {
       on_call();
     }
+    if (ev == CACHE_EVENT_OPEN_WRITE && keep_write) {
+      *keep_write = static_cast<CacheVC *>(data);
+      return EVENT_DONE;
+    }
     if (ev == CACHE_EVENT_OPEN_READ) {
       CacheVC *vc  = static_cast<CacheVC *>(data);
       hit_evacuate = vc->f.hit_evacuate;
@@ -151,6 +155,7 @@ struct Reader : public Continuation {
   Gauges          gauges;
   CacheKey const *watch        = nullptr; ///< if set, the callback probes for this key
   int64_t         watch_offset = -1;      ///< what that probe found, as probe_offset reports it
+  CacheVC       **keep_write   = nullptr; ///< if set, where to leave the VC of an open write, for the test to close
   /// If set, run after the event, result, gauges, lock state and probe are recorded, and before a hit's flags are read
   /// and its VC is closed. Not called for OPEN_READ_RWW.
   std::function<void()> on_call;
@@ -1166,6 +1171,53 @@ OpenReadStartHeadTest::add_cases()
       EXPECT((*reader)->calls == 1);
       EXPECT(!(*reader)->held_here);
       EXPECT(!(*reader)->adopt);
+    });
+  }
+
+  // 10. A reader waiting for a writer's next fragment read another object's fragment in its place, then ran out of retries
+  // with the writer still going. The object is unfinished, so the reader must hear an error: EOS would tell a client that
+  // does not know the object's size that it has all of it. The document is not bad, so its entry stays.
+  {
+    auto key    = std::make_shared<CacheKey>();
+    auto writer = std::make_shared<Reader *>();
+    auto reader = std::make_shared<Reader *>();
+    auto entry  = std::make_shared<Entry>();
+    auto write  = std::make_shared<CacheVC *>(nullptr);
+    begin("10 retries for a writer run out");
+    then([=, this] {
+      HttpCacheKey http_key;
+      rand_CacheKey(&http_key.hash);
+      *key                  = http_key.hash;
+      *writer               = new_reader(_stripe);
+      (*writer)->keep_write = write.get();
+      cacheProcessor.open_write(*writer, &http_key, nullptr);
+    });
+    wait_for([=] { return *write != nullptr; }, "the write to open");
+    then([=, this] {
+      CacheKey earliest;
+      rand_CacheKey(&earliest);
+      *entry  = insert_entry(_stripe, earliest, next_block());
+      *reader = new_reader(_stripe);
+
+      CacheVC *vc = new_read_vc(*reader, *key, *entry, new_doc_buffer());
+      rand_CacheKey(&vc->key);
+      vc->earliest_key      = earliest;
+      vc->earliest_dir      = entry->dir;
+      vc->last_collision    = nullptr;
+      vc->write_vc          = *write;
+      vc->writer_lock_retry = cache_config_read_while_writer_max_retries;
+      vc->vio.cont          = *reader;
+      (*reader)->on_call    = [vc] { vc->do_io_close(EINVAL); };
+      SET_CONTINUATION_HANDLER(vc, &CacheVC::openReadReadDone);
+      vc->handleEvent(AIO_EVENT_DONE, nullptr);
+      EXPECT(probe_offset(_stripe, earliest) == dir_offset(&entry->dir));
+    });
+    wait_for([=] { return (*reader)->calls > 0; }, "the read to give up");
+    then([=, this] {
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == VC_EVENT_ERROR);
+      EXPECT(!(*reader)->held_here);
+      (*write)->do_io_close(EINVAL);
     });
   }
 }
