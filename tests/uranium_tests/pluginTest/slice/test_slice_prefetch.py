@@ -103,13 +103,14 @@ def configure_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
     return ats
 
 
-def request(host: str, *, byte_range: str | None = None, _ats: ATS, _curl: Curl) -> str:
+def request(host: str, *, byte_range: str | None = None, if_range: str | None = None, _ats: ATS, _curl: Curl) -> str:
     """Request a sliced resource and return headers plus body.
 
     :param _ats: Test-local ats configured by the test.
     :param _curl: Test-local curl configured by the test.
     :param host: HTTP host name used for the request.
     :param byte_range: Byte range to request, or whether to send the test range.
+    :param if_range: If-Range request header value.
     """
 
     arguments = [
@@ -123,6 +124,8 @@ def request(host: str, *, byte_range: str | None = None, _ats: ATS, _curl: Curl)
     ]
     if byte_range is not None:
         arguments.extend(("--range", byte_range))
+    if if_range is not None:
+        arguments.extend(("--header", f"If-Range: {if_range}"))
     arguments.append(f"http://{host}/path")
     result = _curl.run_for(
         _ats,
@@ -219,3 +222,21 @@ def test_slice_prefetch(ats_factory: ATSFactory, services: ServiceFactory) -> No
     invalid = request("sliceprefetchbytes1", byte_range="19-26", _ats=_ats, _curl=_curl)
     assert "416 Requested Range Not Satisfiable" in invalid, invalid
     assert_cache_log(_ats=_ats)
+
+
+def test_slice_prefetch_failed_if_range(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Prefetch runs for the whole object sent after a failed If-Range.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+    _origin = configure_server(services)
+    _ats = configure_ats(ats_factory, _origin=_origin)
+    _curl = Curl(ats_factory.run_directory)
+
+    _origin.start()
+    _ats.start()
+    output = request("sliceprefetchbytes2", byte_range="5-", if_range='"previous"', _ats=_ats, _curl=_curl)
+    assert_response(output, "200 OK", SLICE_PREFETCH_BODY, "miss")
+    # Only a prefetched block is looked up twice: by the prefetch and by the client request.
+    wait_for_file_lines(_ats.log_directory / "cache.log", r"^bytes 10-14/18 hit-fresh$", 1, timeout=15)
