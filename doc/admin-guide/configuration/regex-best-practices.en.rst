@@ -134,7 +134,8 @@ Covered call sites
        :file:`splitdns.config`
      - that file's reload
      - The report names the module, directive, file and line, since ``host_regex``
-       and ``url_regex`` match different subjects.
+       and ``url_regex`` match different subjects (:file:`splitdns.config` is
+       deprecated in 11.0.0 with no replacement and will be removed in 12.0.0).
    * - ``url_sig`` ``excl_regex``
      - ``remap.config`` reload
      -
@@ -271,6 +272,11 @@ cache.config — ``url_regex``
 
 splitdns.config — ``url_regex``
 -------------------------------
+
+.. deprecated:: 11.0.0
+
+   :file:`splitdns.config` is deprecated in 11.0.0 with no replacement and will
+   be removed in 12.0.0.
 
 **Subject:** the full request URL — same as ``parent.config``'s
 ``url_regex``.
@@ -491,6 +497,11 @@ Use the same patterns as ``parent.config`` ``url_regex``.
 
 splitdns.config — ``url_regex``
 -------------------------------
+
+.. deprecated:: 11.0.0
+
+   :file:`splitdns.config` is deprecated in 11.0.0 with no replacement and will
+   be removed in 12.0.0.
 
 Subject: full URL.
 
