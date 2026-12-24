@@ -37,11 +37,13 @@ MAX_STREAMS_HELD_AT_CLOSE = 5
 
 # A request stream the application has deleted stays, draining, until the
 # client has acknowledged everything ATS sent on it. The client sends one
-# request at a time, acknowledges each response about a millisecond after it
-# arrives, and closes the connection as soon as the last response is in. So at
-# close only the last response, and the one before it if that acknowledgment
-# has not been processed yet, can still be unacknowledged. A stream that was
-# never released once acknowledged would leave one draining stream per request.
+# request at a time and waits this long after the last response, which is
+# longer than its acknowledgment delay, before it closes the connection. So by
+# close it has acknowledged every response, and none of their streams is
+# expected to be draining; two are allowed for a machine that is slow to
+# process the last acknowledgments. A stream that was never released once
+# acknowledged would leave one draining stream per request.
+SETTLE_BEFORE_CLOSE = 0.2
 MAX_DRAINING_AT_CLOSE = 2
 
 # The free normally follows the client's CONNECTION_CLOSE at once. If that
@@ -112,6 +114,8 @@ def configure_client(services: ServiceFactory, *, _ats: ATS) -> ProcessService:
             "py.example.com",
             "--sequential-requests",
             str(SEQUENTIAL_REQUESTS),
+            "--settle-before-close",
+            str(SETTLE_BEFORE_CLOSE),
         ),
     )
 
