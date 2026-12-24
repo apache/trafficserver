@@ -1,0 +1,100 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+meta:
+  version: "1.0"
+
+# Volume 1's private ram_cache_size takes half of the global ram_cache.size,
+# and volume 2, which has no private allocation, must get the other half from
+# the shared pool. This is the common positive-size configuration, so the
+# shared pool must still be distributed while an empty one gives nothing.
+urtest:
+  description: "The shared RAM cache pool goes to the volumes without a private allocation"
+
+  dns:
+    name: "dns"
+
+  server:
+    name: "server"
+
+  client:
+    name: "client"
+
+  ats:
+    name: "ts"
+
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: "cache_init"
+      proxy.config.cache.ram_cache.size: 64M
+
+    storage_yaml:
+      cache:
+        spans:
+          - name: "disk-1"
+            path: "storage"
+            size: "512M"
+        volumes:
+          - id: 1
+            scheme: "http"
+            size: "128M"
+            ram_cache_size: "32M"
+          - id: 2
+            scheme: "http"
+            size: "128M"
+
+    metric_checks:
+      - metric: "proxy.process.cache.volume_2.stripes"
+        value: 1
+      - metric: "proxy.process.cache.volume_1.ram_cache.total_bytes"
+        value: 33554432
+      - metric: "proxy.process.cache.volume_2.ram_cache.total_bytes"
+        value: 33554432
+      - metric: "proxy.process.cache.ram_cache.total_bytes"
+        value: 67108864
+
+    log_validation:
+      diags_log:
+        excludes:
+          - expression: "gets no RAM cache"
+            description: "No volume is left without RAM cache when the shared pool has room."
+
+    remap_config:
+      - from: "http://volume2.example.com/"
+        to: "http://backend.ex:{SERVER_HTTP_PORT}/"
+        options:
+          - "@volume=2"
+
+sessions:
+- transactions:
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: "/shared-pool-split"
+      headers:
+        fields:
+          - [Host, volume2.example.com]
+          - [uuid, ram-cache-shared-pool-split-request]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+          - [Content-Length, 0]
+
+    proxy-response:
+      status: 200
