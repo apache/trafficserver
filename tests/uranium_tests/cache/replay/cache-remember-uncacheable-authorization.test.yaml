@@ -1,0 +1,273 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# A response that is not stored only because the request carried Authorization
+# says nothing about the next request for the URL, which may well be storable.
+# Like a request Cookie, Authorization must keep the response out of the
+# uncacheable memo, or two authorized requests would make later anonymous
+# misses on the URL skip the write lock, losing request collapsing for them.
+# proxy.config.http.cache.ignore_authentication turns the rule off, as it does
+# for storage: an authorized request's no-store answer is then remembered.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'A response kept out of the cache by request Authorization is not remembered as uncacheable'
+
+  server:
+    name: 'server'
+
+  client:
+    name: 'client'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache'
+      proxy.config.http.cache.remember_uncacheable: 60
+    remap_config:
+      - from: "http://example.com/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+
+  variants:
+    # The two authorized /auth requests are not stored, since their response
+    # has max-age only, and they teach the memo nothing. The anonymous /auth
+    # request after them takes the write lock before the origin, so it is not a
+    # remember_uncacheable hit, and stores the response that the next anonymous
+    # request gets from the cache.
+    # The two authorized no-store /auth-nostore requests are not remembered
+    # either; the anonymous one after them is only the first sighting.
+    - name: auth-honored
+      ats:
+        metric_checks:
+          - metric: proxy.process.http.cache.remember_uncacheable.admits
+            value: 0
+          - metric: proxy.process.http.cache.remember_uncacheable.hits
+            value: 0
+          - metric: proxy.process.http.cache_hit_fresh
+            value: 1
+        log_validation:
+          traffic_out:
+            excludes:
+              - expression: "deferring the cache write until the response arrives"
+                description: "No miss defers its cache write"
+              - expression: "remembering the key as uncacheable"
+                description: "No key is remembered"
+            contains:
+              - expression: "uncacheable key seen once"
+                description: "The anonymous no-store answer is noted, which shows the excludes can match"
+
+    # With Authorization ignored, the first authorized /auth request stores the
+    # response and the other three are fresh hits. The two authorized no-store
+    # /auth-nostore answers remember the URL, so the anonymous request after
+    # them fetches before taking the write lock: one hit.
+    - name: auth-ignored
+      ats:
+        records_config:
+          proxy.config.http.cache.ignore_authentication: 1
+        metric_checks:
+          - metric: proxy.process.http.cache.remember_uncacheable.admits
+            value: 1
+          - metric: proxy.process.http.cache.remember_uncacheable.hits
+            value: 1
+          - metric: proxy.process.http.cache_hit_fresh
+            value: 3
+        log_validation:
+          traffic_out:
+            contains:
+              - expression: "remembering the key as uncacheable"
+                description: "The authorized no-store answers are remembered"
+              - expression: "deferring the cache write until the response arrives"
+                description: "The anonymous no-store miss defers its cache write"
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /auth
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, auth-first]
+        - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        encoding: plain
+        data: xxx
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      delay: 300ms
+      method: GET
+      url: /auth
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, auth-second]
+        - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        encoding: plain
+        data: xxx
+
+    proxy-response:
+      status: 200
+
+  # In auth-honored, takes the write lock and stores the response.
+  - client-request:
+      delay: 100ms
+      method: GET
+      url: /auth
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, anon-first]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        encoding: plain
+        data: xxx
+
+    proxy-response:
+      status: 200
+
+  # Served from the cache in both variants.
+  - client-request:
+      delay: 300ms
+      method: GET
+      url: /auth
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, anon-second]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+      content:
+        encoding: plain
+        data: xxx
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      delay: 100ms
+      method: GET
+      url: /auth-nostore
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, nostore-auth-first]
+        - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+      content:
+        encoding: plain
+        data: xxx
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      delay: 100ms
+      method: GET
+      url: /auth-nostore
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, nostore-auth-second]
+        - [Authorization, "Basic ZGVtbzphdHNAc3Ryb25ncHc="]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+      content:
+        encoding: plain
+        data: xxx
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      delay: 100ms
+      method: GET
+      url: /auth-nostore
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, nostore-anon]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+      content:
+        encoding: plain
+        data: xxx
+
+    proxy-response:
+      status: 200

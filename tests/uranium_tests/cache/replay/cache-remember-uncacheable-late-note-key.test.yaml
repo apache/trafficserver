@@ -1,0 +1,186 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# An uncacheable answer is noted under the key its miss looked up, not under a
+# URL a plugin rewrote in place once the response arrived, since the next miss
+# on the same URL checks that key. The Lua script rewrites /memo/c to /memo/d on
+# its first two answers, both no-store, which remembers /memo/c. /memo/d answers
+# cacheable and is stored as usual. The next two requests for /memo/c skip the
+# write lock. Keyed by the rewritten URL, the first two answers would remember
+# /memo/d instead, so its cacheable request would skip the lock, and /memo/c
+# would take two more answers to be remembered: one hit and two admits.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'An uncacheable answer is noted under the URL the miss looked up'
+  requires: {plugins: [tslua.so]}
+
+  server:
+    name: 'server'
+    process_config:
+      other_args: '--format "{url}{field.uuid}"'
+
+  client:
+    name: 'client'
+    process_config:
+      other_args: '--format "{url}{field.uuid}"'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache|http_cache_write|ts_lua'
+      proxy.config.http.cache.remember_uncacheable: 60
+    copy_to_config_dir: ["remember_uncacheable_late_rewrite.lua"]
+    remap_config:
+      - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/remember_uncacheable_late_rewrite.lua"
+
+    # Only the last two /memo/c requests skip the write lock.
+    metric_checks:
+      - metric: proxy.process.http.cache.remember_uncacheable.hits
+        value: 2
+      - metric: proxy.process.http.cache.remember_uncacheable.admits
+        value: 1
+        delay: 0
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /memo/c
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, -c1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, c1]
+        - [X-Rewrite, /memo/d]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: c1, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/c
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, -c2]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, c2]
+        - [X-Rewrite, /memo/d]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: c2, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/d
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, -d3]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Which, d3]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: d3, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/c
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, -c4]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, c4]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: c4, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/c
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, example.com]
+        - [uuid, -c5]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Which, c5]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Which, {value: c5, as: equal}]

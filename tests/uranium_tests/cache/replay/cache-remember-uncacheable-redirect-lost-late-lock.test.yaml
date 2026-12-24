@@ -1,0 +1,269 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# /lost-late/start answers 302 to /lost-late/target. The first two requests get
+# no-store from the target, which remembers both URLs. The third request skips
+# the write lock on its first leg and gets a cacheable 302, whose late write
+# lock is lost. Its redirect leg skips the lock too and gets a cacheable answer.
+# That leg finds no lock and no saved key, since the first leg dropped its key
+# with its lost lock. Like a leg after a first leg that did not defer and lost
+# its write lock, it locks the target under the target's own key and stores it
+# there. The fourth request, for /lost-late/target, hits what the third stored
+# and never reaches the origin.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'A redirect leg after a lost late write lock stores under its own key'
+
+  server:
+    name: 'server'
+    process_config:
+      other_args: '--format "{url}{field.uuid}"'
+
+  dns: {name: 'dns', process_config: {default: 127.0.0.1}}
+
+  client:
+    name: 'client'
+    process_config:
+      keys: "/lost-late/start-r1 /lost-late/start-r2 /lost-late/start-r3 /lost-late/target-r4"
+      other_args: '--format "{url}{field.uuid}"'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    copy_to_config_dir:
+      - 'cache-write-lock-fail-by-response.conf'
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache|http_cache_write|http_redirect'
+      proxy.config.http.cache.remember_uncacheable: 60
+      proxy.config.http.redirect.actions: self:follow
+      proxy.config.http.number_of_redirections: 1
+    remap_config:
+      - from: "http://oof.com/"
+        to: "http://oof.backend.com:{SERVER_HTTP_PORT}/"
+        plugins:
+          - name: header_rewrite.so
+            args: ['cache-write-lock-fail-by-response.conf']
+
+    # The third request's two legs skip the write lock, the first leg loses
+    # its late lock, and the fourth request hits what the third request's
+    # redirect leg stored.
+    metric_checks:
+      - metric: proxy.process.http.cache.remember_uncacheable.admits
+        value: 2
+      - metric: proxy.process.http.cache.remember_uncacheable.hits
+        value: 2
+        delay: 0
+      - metric: proxy.process.http.cache_open_write_fail_count
+        value: 1
+        delay: 0
+      - metric: proxy.process.http.cache_hit_fresh
+        value: 1
+        delay: 0
+    # The first leg saves the start URL's key and loses its lock; the redirect
+    # leg saves the target's own key instead of keeping the start URL's.
+    file_checks:
+      - path: "{LOG_DIR}/traffic.out"
+        contains: '\[hdcwc\] cache write lock failed, continuing without cache'
+        matches:
+          - expression: 'saved the late write URL \S+/lost-late/start(\s|$)'
+            min: 1
+            max: 1
+          - expression: 'saved the late write URL \S+/lost-late/target(\s|$)'
+            min: 1
+            max: 1
+          - expression: "kept the late write URL"
+            min: 0
+            max: 0
+          - expression: 'writing to cache with URL \S+/lost-late/target(\s|$)'
+            min: 1
+            max: 1
+
+  # Variants replace the base run, so the first one runs the base settings as
+  # they are. With redirect_use_orig_cache_key the redirect leg looks the start
+  # URL up, but a late write of its own still goes under the target, as a lock
+  # of its own would.
+  variants:
+    - name: default
+    - name: orig-key
+      ats:
+        records_config:
+          proxy.config.http.redirect_use_orig_cache_key: 1
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /lost-late/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /lost-late/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r1, as: equal}]
+  - client-request:
+      method: GET
+      url: /lost-late/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /lost-late/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r2, as: equal}]
+  # A cacheable 302 whose late write lock is lost.
+  - client-request:
+      method: GET
+      url: /lost-late/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r3]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /lost-late/target]
+        - [Cache-Control, "max-age=300"]
+        - [X-Fail-Cache-Write, "1"]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r3, as: equal}]
+  # The delay gives the third request's cache write time to close. Must not
+  # reach the origin: the third request stored /lost-late/target.
+  - client-request:
+      delay: 500ms
+      method: GET
+      url: /lost-late/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r4]
+    server-response:
+      status: 400
+      reason: Bad Request
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, target-r4]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r3, as: equal}]
+
+# The redirect legs, as the origin sees them.
+- transactions:
+  - client-request:
+      method: GET
+      url: /lost-late/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, target-r1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+  - client-request:
+      method: GET
+      url: /lost-late/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, target-r2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+  # A cacheable answer whose late write lock is won.
+  - client-request:
+      method: GET
+      url: /lost-late/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r3]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "max-age=300"]
+        - [X-Fail-Cache-Write, "0"]
+        - [X-Response, target-r3]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200

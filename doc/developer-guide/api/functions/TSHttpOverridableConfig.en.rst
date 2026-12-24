@@ -208,6 +208,7 @@ TSOverridableConfigKey Value                                               Confi
 :enumerator:`TS_CONFIG_CACHE_ENABLE_READ_WHILE_WRITER`                   :ts:cv:`proxy.config.cache.enable_read_while_writer`
 :enumerator:`TS_CONFIG_CACHE_READ_WHILE_WRITER_MAX_RETRIES`              :ts:cv:`proxy.config.cache.read_while_writer.max_retries`
 :enumerator:`TS_CONFIG_CACHE_READ_WHILE_WRITER_RETRY_DELAY`              :ts:cv:`proxy.config.cache.read_while_writer_retry.delay`
+:enumerator:`TS_CONFIG_HTTP_CACHE_REMEMBER_UNCACHEABLE`                  :ts:cv:`proxy.config.http.cache.remember_uncacheable`
 ======================================================================== ====================================================================
 
 Examples
