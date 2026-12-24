@@ -79,6 +79,7 @@ int     cache_config_enable_checksum                     = 0;
 int     cache_config_alt_rewrite_max_size                = 4096;
 int     cache_config_read_while_writer                   = 0;
 int     cache_config_mutex_retry_delay                   = 2;
+int     cache_config_mutex_spin_time                     = 10;
 int     cache_read_while_writer_retry_delay              = 50;
 int     cache_config_read_while_writer_max_retries       = 10;
 int     cache_config_persist_bad_disks                   = false;
@@ -110,12 +111,47 @@ DbgCtl dbg_ctl_cache_init{"cache_init"};
 DbgCtl dbg_ctl_cache_hosting{"cache_hosting"};
 DbgCtl dbg_ctl_cache_update{"cache_update"};
 
+/// Tell the processor this thread is spinning, so it saves power and leaves shared resources to its sibling hyperthread.
+inline void
+cpu_pause()
+{
+#if defined(__x86_64__) || defined(__i386__)
+  __builtin_ia32_pause();
+#elif defined(__aarch64__)
+  // Most cores treat YIELD as a no-op; ISB waits long enough to matter.
+  __asm__ __volatile__("isb");
+#endif
+}
+
 } // end anonymous namespace
 
 // Global list of the volumes created
 Queue<CacheVol> cp_list;
 int             cp_list_len = 0;
 ConfigVolumes   config_volumes;
+
+void
+StripeTryLock::spin(
+#ifdef DEBUG
+  const SourceLocation &location, const char *ahandler,
+#endif
+  EThread *t)
+{
+  // Each try takes the mutex's cache line from its holder, so leave a gap between tries.
+  constexpr int PAUSES_PER_TRY = 8;
+
+  ink_hrtime const deadline = ink_get_hrtime() + HRTIME_USECONDS(cache_config_mutex_spin_time);
+  do {
+    for (int i = 0; i < PAUSES_PER_TRY; ++i) {
+      cpu_pause();
+    }
+  } while (!try_again(
+#ifdef DEBUG
+             location, ahandler,
+#endif
+             t) &&
+           ink_get_hrtime() < deadline);
+}
 
 static int
 validate_rww(int new_value)
@@ -939,6 +975,9 @@ ink_cache_init(ts::ModuleVersion v)
 
   RecEstablishStaticConfigInt32(cache_config_mutex_retry_delay, "proxy.config.cache.mutex_retry_delay");
   Dbg(dbg_ctl_cache_init, "proxy.config.cache.mutex_retry_delay = %dms", cache_config_mutex_retry_delay);
+
+  RecEstablishStaticConfigInt32(cache_config_mutex_spin_time, "proxy.config.cache.mutex_spin_time");
+  Dbg(dbg_ctl_cache_init, "proxy.config.cache.mutex_spin_time = %dus", cache_config_mutex_spin_time);
 
   RecEstablishStaticConfigInt32(cache_config_read_while_writer_max_retries, "proxy.config.cache.read_while_writer.max_retries");
   Dbg(dbg_ctl_cache_init, "proxy.config.cache.read_while_writer.max_retries = %d", cache_config_read_while_writer_max_retries);

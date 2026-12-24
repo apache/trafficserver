@@ -412,7 +412,8 @@ Examples
 
 The following example partitions the cache across 5 volumes to decrease single-lock pressure for a
 machine with few drives. The last volume being an example of one that might be composed of purely
-ramdisks so that the ram cache has been disabled.
+ramdisks so that the ram cache has been disabled. See :ref:`admin-performance-stripe-locks` for when
+this helps and what it costs.
 
 .. code-block:: yaml
 
