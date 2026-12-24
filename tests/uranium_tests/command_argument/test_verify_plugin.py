@@ -144,7 +144,6 @@ def test_verify_config_leaves_running_inline_config(ats_factory: ATSFactory) -> 
     # header_rewrite logs an error naming the file it read for an unknown condition.
     checked = "cond %{NO_SUCH_CONDITION}\n  set-header X-Checked yes\n"
     _ats = ats_factory.create("ts")
-    _ats.allow_errors(r"\[header_rewrite\]")
     _ats.write_config_file(
         "plugin.yaml", "plugins:\n  - path: header_rewrite.so\n    config: |\n" + textwrap.indent(running, "      ")
     )
@@ -155,12 +154,15 @@ def test_verify_config_leaves_running_inline_config(ats_factory: ATSFactory) -> 
     (_ats.config_directory / "plugin.yaml").write_text(
         "plugins:\n  - path: header_rewrite.so\n    config: |\n" + textwrap.indent(checked, "      ")
     )
-    result = _ats.run("traffic_server", "-C", "verify_config")
+    # The check logs to a file of its own, so the FATAL line header_rewrite
+    # logs on the invalid config does not fail the running server's diags.log check.
+    check_log = _ats.diags_log.with_name("verify_config_diags.log")
+    result = _ats.run_shell(f"PROXY_CONFIG_DIAGS_LOGFILE_FILENAME={check_log.name} exec traffic_server -C verify_config")
 
     # The check gave header_rewrite the new text, from a file of its own in the config directory.
-    diags = _ats.diags_log.read_text(errors="replace")
+    diags = result.output + (check_log.read_text(errors="replace") if check_log.exists() else "")
     match = re.search(r"ERROR: \[header_rewrite\] .*?(/[^\s',]*/\.header_rewrite_inline_1\.check\.[^\s',/]+\.conf)", diags)
-    assert match, result.output + diags
+    assert match, diags
     assert Path(match.group(1)).parent == _ats.config_directory, match.group(0)
     # It left the running server's file alone and removed its own.
     assert live.read_text() == running

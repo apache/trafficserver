@@ -774,6 +774,18 @@ public:
     return _clause;
   }
 
+  bool
+  section_has_condition() const
+  {
+    return _cur_section ? _cur_section->group.has_conditions() : false;
+  }
+
+  bool
+  section_has_operator() const
+  {
+    return _cur_section ? _cur_section->has_operator() : false;
+  }
+
   CondOpSection *
   cur_section() const
   {

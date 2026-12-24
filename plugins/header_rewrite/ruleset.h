@@ -78,15 +78,13 @@ public:
   bool
   section_has_condition() const
   {
-    auto *sec = _op_if.cur_section();
-    return sec ? sec->group.has_conditions() : false;
+    return _op_if.section_has_condition();
   }
 
   bool
   section_has_operator() const
   {
-    auto *sec = _op_if.cur_section();
-    return sec ? sec->has_operator() : false;
+    return _op_if.section_has_operator();
   }
 
   void
