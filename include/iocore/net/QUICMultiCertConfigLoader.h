@@ -27,7 +27,14 @@
 #include "iocore/eventsystem/ConfigProcessor.h"
 #include "tscore/ink_config.h"
 
+#include <mutex>
+#include <string>
 #include <string_view>
+
+namespace TLSECH
+{
+class Keys;
+}
 
 class QUICCertConfig
 {
@@ -41,8 +48,25 @@ public:
   static unsigned config_id();
   using scoped_config = ConfigProcessor::scoped_config<QUICCertConfig, SSLCertLookup>;
 
+#if TS_HAS_OPENSSL_QUIC
+  /** Record the ECH keys of the configuration an OpenSSL QUIC listener started from.
+
+      OpenSSL copies them from the listener's context into every connection it accepts, and the
+      listener lives until shutdown, so a reload cannot reach them; reconfigure() warns when it
+      loads different keys.
+   */
+  static void set_listener_ech_keys(TLSECH::Keys const *keys);
+#endif
+
 private:
   static int _config_id;
+#if TS_HAS_OPENSSL_QUIC
+  static std::mutex _listener_ech_mutex;
+  static bool       _listener_started;
+  /// TLSECH::Keys::fingerprint() of the listener's keys, empty for none. The fingerprint and not the
+  /// keys, so that no OpenSSL object is freed by static destruction at exit.
+  static std::string _listener_ech_fingerprint;
+#endif
 };
 
 #if TS_HAS_OPENSSL_QUIC
