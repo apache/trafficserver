@@ -293,9 +293,9 @@ public:
   size_t              raw_dir_size{0};     // size of raw_dir allocation (for freeing hugepages)
   bool                raw_dir_huge{false}; // true if raw_dir was allocated with hugepages
 
-  /* Total number of dir entries.
+  /* Total number of dir entries. Not an int: at the default average object size, a stripe of 17 TB passes INT_MAX.
    */
-  int entries() const;
+  int64_t entries() const;
 
   /* Returns the first dir in segment @a s.
    */
@@ -455,7 +455,7 @@ dir_bucket_row(Dir *b, int64_t i)
   return const_cast<Dir *>(dir_bucket_row(static_cast<const Dir *>(b), i));
 }
 
-inline int
+inline int64_t
 Directory::entries() const
 {
   return this->buckets * DIR_DEPTH * this->segments;
