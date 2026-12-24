@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -808,6 +809,88 @@ TEST_CASE("An entry inserted after the shutdown snapshot does not survive the ne
     REQUIRE(stripe.shm_directory_is_valid());
 
     CHECK(count_unflushed_entries(stripe) == 0);
+  }
+
+  unlink_test_segments();
+}
+
+// The turns in which StripeSM cleans the directory start again with each process, so what the last one left has to go first.
+TEST_CASE("Attaching a directory removes its stale entries", "[cache][shm]")
+{
+  unlink_test_segments();
+  if (!enable_shm()) {
+    WARN("shm unavailable in this environment; skipping");
+    unlink_test_segments();
+    return;
+  }
+
+  CacheDisk disk;
+  init_disk(disk);
+  disk.hw_sector_size = 512;
+  CacheVol cache_vol;
+  for (CacheStatsBlock *rsb : {&cache_rsb, &cache_vol.vol_rsb}) {
+    rsb->direntries_used = ts::Metrics::Gauge::createPtr("unit_test.direntries.used");
+  }
+
+  CacheKey live_key, stale_key;
+  live_key.b[0]  = 0x1234;
+  live_key.b[1]  = 0x5678;
+  stale_key.b[0] = 0x4321;
+  stale_key.b[1] = 0x8765;
+
+  // Step 1. a stripe that has just wrapped, with an entry from each of the two passes before
+  {
+    GateStripe stripe{&disk, 10, 0};
+    stripe.cache_vol = &cache_vol;
+    attach_tmpfile_to_stripe(stripe);
+    REQUIRE(CacheShm::is_shm_pointer(stripe.directory.raw_dir));
+    stripe.clear_dir();
+
+    SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
+    Dir dir;
+    dir_clear(&dir);
+    dir_set_head(&dir, true);
+    dir_set_offset(&dir, 1);
+    dir_set_phase(&dir, !stripe.directory.header->phase);
+    REQUIRE(stripe.dir_valid(&dir));
+    REQUIRE(stripe.directory.insert(&live_key, &stripe, &dir) == 1);
+    dir_set_phase(&dir, stripe.directory.header->phase);
+    REQUIRE_FALSE(stripe.dir_valid(&dir));
+    REQUIRE(stripe.directory.insert(&stale_key, &stripe, &dir) == 1);
+    REQUIRE(stripe.directory.entries_used() == 2);
+    CacheShm::mark_clean_shutdown();
+  }
+
+  // Step 2. restart and attach the same segment
+  CacheShm::release_for_test();
+  REQUIRE(enable_shm());
+  REQUIRE(CacheShm::mode() == CacheShm::Mode::AttachExisting);
+  {
+    GateStripe stripe{&disk, 10, 0};
+    stripe.cache_vol = &cache_vol;
+    REQUIRE(CacheShm::is_shm_pointer(stripe.directory.raw_dir));
+
+    // What dir_init_done() needs to register the stripe. One more stripe is expected, so the cache does not open.
+    Cache cache;
+    cache.cache_read_done            = 1;
+    cache.total_nvol                 = 2;
+    stripe.cache                     = &cache;
+    StripeSM        *registered[1]   = {nullptr};
+    StripeSM **const saved_gstripes  = std::exchange(gstripes, registered);
+    int const        saved_gnstripes = gnstripes.exchange(0);
+    ts::PostScript   restore([&]() -> void {
+      gstripes  = saved_gstripes;
+      gnstripes = saved_gnstripes;
+      });
+
+    SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
+    stripe.init(false);
+    REQUIRE(registered[0] == &stripe);
+
+    CHECK(stripe.directory.entries_used() == 1);
+    Dir        found;
+    const Dir *last_collision = nullptr;
+    CHECK(stripe.directory.probe(&live_key, &stripe, &found, &last_collision) == 1);
   }
 
   unlink_test_segments();

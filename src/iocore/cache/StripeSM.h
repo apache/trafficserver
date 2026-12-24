@@ -296,6 +296,22 @@ private:
   /// @internal Clears each directory segment that recovery cannot use safely.
   void _clear_corrupt_dir_segments();
 
+  /** Removes stale directory entries, a share of the segments for each move of the write position.
+
+    An entry goes stale when the write position passes its document. The phase has only two values, so the entry would look
+    valid again when the position passes the same place one pass of the stripe later. Its segment has to be cleaned between
+    the two. The segments take turns, and the turns come round in a little less than a pass, so that this holds wherever in
+    the pass each cleaning happens.
+
+    @param[in] advance How far the write position has moved, in bytes, including any space skipped at the end of the stripe.
+    @note The turns are not stored, so the whole directory has to be cleaned before the first write after a restart.
+    @note The aggregation buffer has to be empty. An entry in its range could be a stale one that looks valid.
+   */
+  void _clean_directory_after(off_t advance);
+
+  int     _next_segment_to_clean{0};
+  int64_t _cleaning_due{0}; ///< Advance not yet paid for by cleaning, in bytes times segments.
+
   int _agg_copy(CacheVC *vc);
   int _copy_writer_to_aggregation(CacheVC *vc);
   int _copy_evacuator_to_aggregation(CacheVC *vc);
