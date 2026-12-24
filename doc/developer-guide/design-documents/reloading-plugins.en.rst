@@ -57,7 +57,7 @@ Design Considerations
 
 
 Currently only loading of "remap" plugins (`remap.config`) is supported but (re)loading of "global" plugins
-(`plugin.config`) could use same ideas and reuse some of the classes below.
+(`plugin.yaml`) could use same ideas and reuse some of the classes below.
 
 
 Consistent (re)loading behavior

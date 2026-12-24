@@ -34,8 +34,8 @@ Installing
 Global
 ******
 
-The |TxB| library, "txn_box.so", must be added to the "plugin.config" file to load as a global
-plugin. It takes two types of arguments, a *key* or a *file*. Key arguments are preceeded by "--key"
+The |TxB| library, "txn_box.so", must be added to the :file:`plugin.yaml` file to load as a global
+plugin. It takes two types of ``params`` arguments, a *key* or a *file*. Key arguments are preceeded by "--key"
 and specify the key in the configuration file to use as the root key for the configuration. This is
 by default "txn_box", which means the configuration file is expected to have an object at the top
 level which contains the key "txn_box". Other keys at that level are ignored. The character "." can
@@ -54,56 +54,128 @@ Although basic usage is simple - simply list the set of configurations to load, 
 can be a bit subtle. Here are some examples to clarify that usage.
 
 Load the file "txn_box/global.yaml" from the |TS| configuration directory using the default root
-key "txn_box" ::
+key "txn_box":
 
-   txn_box.so txn_box/global.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - txn_box/global.yaml
 
 Load the files "global.yaml", "security.yaml", and "ycpi.yaml" from the |TS| configuration directory
-using the default root key "txn_box" ::
+using the default root key "txn_box":
 
-   txn_box.so txn_box/global.yaml txn_box/security.yaml txn_box/ycpi.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - txn_box/global.yaml
+         - txn_box/security.yaml
+         - txn_box/ycpi.yaml
 
 Load the file "txn_box/global.yaml" from the |TS| configuration directory, using the root key
-"global" as the root of the configuration. ::
+"global" as the root of the configuration.
 
-   txn_box.so --key global txn_box/global.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - --key
+         - global
+         - txn_box/global.yaml
 
 Load the file "txn_box/global.yaml" from the |TS| configuration directory, using the top level key
-"txn_box". The ``--key`` argument is useless because no file arguments follow it. ::
+"txn_box". The ``--key`` argument is useless because no file arguments follow it.
 
-   txn_box.so txn_box/global.yaml --key global
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - txn_box/global.yaml
+         - --key
+         - global
 
 Load all the ".yaml" files in the "txn_box" directory under the |TS| configuration directory. The
-default key "txn_box" is used as the root for each file. ::
+default key "txn_box" is used as the root for each file.
 
-   txn_box.so txn_box/*.yaml
+.. code-block:: yaml
 
-As the previous, except use "txb" as the root key for all of the files. ::
+   plugins:
+     - path: txn_box.so
+       params:
+         - txn_box/*.yaml
 
-   txn_box.so --key txb txn_box/*.yaml
+As the previous, except use "txb" as the root key for all of the files.
+
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - --key
+         - txb
+         - txn_box/*.yaml
 
 Load all the ".yaml" files with a prefix of "ycpi" from the "/home/y/conf/ts" directory. This ignores
-the |TS| configuration directory because it is an absolute path. ::
+the |TS| configuration directory because it is an absolute path.
 
-   txn_box.so /home/y/conf/ts/ycpi.*.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - /home/y/conf/ts/ycpi.*.yaml
 
 All of these can be combined. If the goal is to load from "/home/y/conf/ts" and the "txn_box" directory
 under the |TS| configuration directory, using the "ycpi" key for the former, and loading those first,
-it would be ::
+it would be
 
-   txn_box.so --key ycpi /home/y/conf/ts/ycpi.*.yaml --key txn_box txn_box/*.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - --key
+         - ycpi
+         - /home/y/conf/ts/ycpi.*.yaml
+         - --key
+         - txn_box
+         - txn_box/*.yaml
 
 The explicit reversion to the "txn_box" root key is needed because of the preceeding "--key ycpi". If
-the loading order where the other way it would be ::
+the loading order where the other way it would be
 
-   txn_box.so txn_box/*.yaml --key global /home/y/conf/ts/ycpi.*.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - txn_box/*.yaml
+         - --key
+         - global
+         - /home/y/conf/ts/ycpi.*.yaml
 
 Suppose that was wanted, except the "/home/y/conf/ycpi.security.yaml" file should be
-loaded first. Then ::
+loaded first. Then
 
-   txn_box.so --key "global" /home/y/conf/ts/ycpi.security.yaml \
-              --key "txn_box" txn_box/*.yaml \
-              --key "global" /home/y/conf/ts/ycpi.*.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: txn_box.so
+       params:
+         - --key
+         - global
+         - /home/y/conf/ts/ycpi.security.yaml
+         - --key
+         - txn_box
+         - txn_box/*.yaml
+         - --key
+         - global
+         - /home/y/conf/ts/ycpi.*.yaml
 
 The file "ycpi.security.yaml" will only be loaded once. When it is specified again by the third
 configuration argument, it will be noted as having already been loaded and not reloaded. Note: this
@@ -142,7 +214,7 @@ with ``traffic_ctl`` the last argument is required, even though it is ignored. E
 will cause a command error, some text is required.
 
 When the global plugin configuration is reloaded, the original arguments specified in the
-"plugin.config" file are used. The files are reloaded form disk which will bring in any changed
+:file:`plugin.yaml` file are used. The files are reloaded form disk which will bring in any changed
 content. A key point is any file patterns are expanded during reload. This means different files may
 be loaded even though the arguments remain the same. If the reload fails, this is logged and the
 configuration is not changed.

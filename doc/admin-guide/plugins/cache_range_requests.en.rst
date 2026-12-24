@@ -66,7 +66,7 @@ How to run the plugin
 =====================
 
 The plugin can run as a global plugin (a single global instance configured
-using :file:`plugin.config`) or as per-remap plugin (a separate instance
+using :file:`plugin.yaml`) or as per-remap plugin (a separate instance
 configured per remap rule in :file:`remap.config`).
 
 Global instance
@@ -74,8 +74,9 @@ Global instance
 
 .. code::
 
-  $ cat plugin.config
-  cache_range_requests.so
+  $ cat plugin.yaml
+  plugins:
+    - path: cache_range_requests.so
 
 
 Per-remap instance
@@ -243,15 +244,25 @@ Configuration examples
 Global plugin
 -------------
 
-.. code::
+.. code-block:: yaml
 
-    cache_range_requests.so --ps-cachekey --consider-ims --no-modify-cachekey
+   plugins:
+     - path: cache_range_requests.so
+       params:
+         - --ps-cachekey
+         - --consider-ims
+         - --no-modify-cachekey
 
 or
 
-.. code::
+.. code-block:: yaml
 
-    cache_range_requests.so -p -c -n
+   plugins:
+     - path: cache_range_requests.so
+       params:
+         - -p
+         - -c
+         - -n
 
 Remap plugin
 ------------

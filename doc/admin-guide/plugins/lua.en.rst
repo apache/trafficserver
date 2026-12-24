@@ -163,22 +163,29 @@ plugin with Lua states of its own. Those states are not covered by a global
 plugin's ``__shutdown__``, so resources shared between a global script and a
 remap script should not be released from ``__shutdown__``.
 
-We can write this in plugin.config:
+We can write this in :file:`plugin.yaml`:
 
-::
+.. code-block:: yaml
 
-    tslua.so /etc/trafficserver/script/test_global_hdr.lua
+   plugins:
+     - path: tslua.so
+       params:
+         - /etc/trafficserver/script/test_global_hdr.lua
 
 
 Configuration for number of Lua states
 ======================================
 
 We can also define the number of Lua states to be used for the plugin. If it is used as global plugin, we can write the
-following in plugin.config
+following in :file:`plugin.yaml`
 
-::
+.. code-block:: yaml
 
-    tslua.so --states=64 /etc/trafficserver/script/test_global_hdr.lua
+   plugins:
+     - path: tslua.so
+       params:
+         - --states=64
+         - /etc/trafficserver/script/test_global_hdr.lua
 
 If it is used as remap plugin, we can write the following in remap.config to define the number of Lua states
 
@@ -205,7 +212,7 @@ reloadable since it must be applied when all the lua states are first initialize
 For remap instances, the LuaJIT garbage collector can be set to be called automatically whenever a remap instance is created
 or deleted. This happens when the remap.config file has been modified, and the configuration has been reloaded.  This does
 not apply to global plugin instances since these exist for the life-time of the ATS process, i.e., they are not reloadable or
-reconfigurable by modifying plugin.config while ATS is running.
+reconfigurable by modifying :file:`plugin.yaml` while ATS is running.
 
 By default, the LuaJIT garbage collector will run on its own according to its own internal criteria.  However, in some cases,
 the garbage collector should be run in a guaranteed fashion.
@@ -226,11 +233,15 @@ enabled. The default value of '0' means disabled.
 Configuration for JIT mode
 ==========================
 
-We can also turn off JIT mode for LuaJIT for Traffic Server. The default is on (1). We can write this in plugin.config to turn off JIT
+We can also turn off JIT mode for LuaJIT for Traffic Server. The default is on (1). We can write this in :file:`plugin.yaml` to turn off JIT
 
-::
+.. code-block:: yaml
 
-    tslua.so --jit=0 /etc/trafficserver/script/test_global_hdr.lua
+   plugins:
+     - path: tslua.so
+       params:
+         - --jit=0
+         - /etc/trafficserver/script/test_global_hdr.lua
 
 An example when using the plugin in remap.config
 

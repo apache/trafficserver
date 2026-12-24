@@ -88,7 +88,7 @@ opentelemetry-cpp
 Installation
 ============
 
-The `OpenTelemetry Tracer` plugin is a :term:`global plugin`.  Enable it by adding ``otel_tracer.so`` to your :file:`plugin.config`.
+The `OpenTelemetry Tracer` plugin is a :term:`global plugin`.  Enable it by adding ``otel_tracer.so`` to your :file:`plugin.yaml`.
 
 Configuration
 =============

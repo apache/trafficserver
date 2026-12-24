@@ -128,9 +128,14 @@ connections, based on the SNI from the TLS handshake. As a global plugin we
 also have the support of an IP reputation system, see below for configurations.
 
 In addition, the global plugin must be configured via a reloadable YAML
-configuration file. The basic use is as::
+configuration file. The basic use in :file:`plugin.yaml` is as:
 
-    rate_limit.so some_config.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: rate_limit.so
+       params:
+         - some_config.yaml
 
 .. Note::
 

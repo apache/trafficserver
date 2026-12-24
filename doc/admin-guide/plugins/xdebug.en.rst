@@ -36,7 +36,7 @@ decremented by 1.  ``=n`` may be omitted, in which case the ``X-Debug`` header w
 not be modified or deleted.
 
 `XDebug` is a global plugin. It is installed by adding it to the
-:file:`plugin.config` file. It currently takes a single, optional
+:file:`plugin.yaml` file. It currently takes a single, optional
 configuration option, ``--header``. E.g.
 
 ::

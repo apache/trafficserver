@@ -35,7 +35,7 @@ Plugin Configuration
 ====================
 .. program:: cert_reporting_tool.so
 
-* Simply put the name `cert_reporting_tool.so` in plugin.config
+* Simply add a ``path: cert_reporting_tool.so`` entry to :file:`plugin.yaml`
 
 * ``traffic_ctl`` command.
    ``traffic_ctl plugin msg cert_reporting_tool.client 1`` - Triggers reporting/logging for client certs.

@@ -30,9 +30,12 @@ standard ATS build process, and should be available after install.
 Enabling Stats Over HTTP
 ========================
 
-To enable this plugin as a global plugin, add it to the :file:`plugin.config` file::
+To enable this plugin as a global plugin, add it to the :file:`plugin.yaml` file:
 
-    stats_over_http.so
+.. code-block:: yaml
+
+   plugins:
+     - path: stats_over_http.so
 
 After starting Traffic Server, the JSON metrics are now available on the
 default URL::
@@ -83,9 +86,14 @@ requests get a ``503 Service Unavailable`` response. The default is ``10000``.
 ``N`` must be from ``1`` to ``86400000``, one day. See `Rendering`_.
 
 You can optionally modify the path to use, and this is highly
-recommended in a public facing server. For example::
+recommended in a public facing server. For example:
 
-    stats_over_http.so 81c075bc0cca1435ea899ba4ad72766b
+.. code-block:: yaml
+
+   plugins:
+     - path: stats_over_http.so
+       params:
+         - 81c075bc0cca1435ea899ba4ad72766b
 
 and the URL would then be e.g.::
 
@@ -230,7 +238,7 @@ Remap Plugin Usage
 ==================
 
 The plugin can also serve the statistics from a rule in :file:`remap.config`.
-In this mode the plugin needs no :file:`plugin.config` entry and adds no global
+In this mode the plugin needs no :file:`plugin.yaml` entry and adds no global
 hook. The ACL filters of the rule control access, and each rule serves one
 format. For example::
 
