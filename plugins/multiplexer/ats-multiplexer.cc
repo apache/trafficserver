@@ -21,12 +21,17 @@
   limitations under the License.
  */
 #include <algorithm>
-#include <iterator>
 #include <ts/ts.h>
 #include <ts/remap.h>
 
 #include <cinttypes>
+#include <cstdio>
+#include <string>
+#include <vector>
 
+#include "tscore/Random.h"
+
+#include "config.h"
 #include "dispatch.h"
 #include "fetcher.h"
 #include "original-request.h"
@@ -74,22 +79,20 @@ TSRemapInit(TSRemapInterface *, char *, int)
 }
 
 TSReturnCode
-TSRemapNewInstance(int argc, char **argv, void **i, char *, int)
+TSRemapNewInstance(int argc, char **argv, void **i, char *errbuf, int errbuf_size)
 {
   assert(i != nullptr);
-  Instance *instance    = new Instance;
-  instance->skipPostPut = false;
 
-  if (argc > 2) {
-    std::copy_if(argv + 2, argv + argc, std::back_inserter(instance->origins), [&](const std::string &s) {
-      if (s == "proxy.config.multiplexer.skip_post_put=1") {
-        instance->skipPostPut = true;
-        return false;
-      }
-      return true;
-    });
+  multiplexer_ns::Config          config;
+  std::string                     error;
+  std::vector<const char *> const args(argv + std::min(argc, 2), argv + argc);
+  if (!multiplexer_ns::parseConfig(args, config, error)) {
+    snprintf(errbuf, errbuf_size, "[" PLUGIN_TAG "] %s", error.c_str());
+    return TS_ERROR;
   }
-  Dbg(dbg_ctl, "skipPostPut is %s", (instance->skipPostPut ? "true" : "false"));
+
+  Instance *instance = new Instance{std::move(config)};
+  Dbg(dbg_ctl, "skipPostPut is %s, sample is %g%%", (instance->skipPostPut ? "true" : "false"), instance->samplePercent);
 
   *i = static_cast<void *>(instance);
 
@@ -182,10 +185,12 @@ TSRemapDoRemap(void *i, TSHttpTxn t, TSRemapRequestInfo * /* r ATS_UNUSED */)
   assert(t != nullptr);
   const Instance *const instance = static_cast<const Instance *>(i);
 
-  if (!instance->origins.empty() && !TSHttpTxnIsInternal(t)) {
-    DoRemap(*instance, t);
-  } else {
+  if (instance->origins.empty() || TSHttpTxnIsInternal(t)) {
     Dbg(dbg_ctl, "Skipping transaction %p", t);
+  } else if (!multiplexer_ns::isSampled(instance->samplePercent, ts::Random::drandom)) {
+    Dbg(dbg_ctl, "Skipping transaction %p: not sampled", t);
+  } else {
+    DoRemap(*instance, t);
   }
 
   return TSREMAP_NO_REMAP;
