@@ -42,6 +42,7 @@
 #include "iocore/net/TLSBasicSupport.h"
 #include "iocore/net/TLSSNISupport.h"
 #include "iocore/net/TLSSessionResumptionSupport.h"
+#include "records/LegacyConfigFiles.h"
 #include "records/RecHttp.h"
 #include "tsutil/Convert.h"
 #include "tsutil/PostScript.h"
@@ -2883,6 +2884,12 @@ SSLMultiCertConfigLoader::load(SSLCertLookup *lookup, bool firstLoad)
   // Guard against nullptr configFilePath which can happen if records aren't initialized.
   if (params->configFilePath == nullptr) {
     return swoc::Errata(ERRATA_WARN, "No SSL certificate configuration file path configured");
+  }
+
+  // Startup refuses an ambiguous pair of multicert files, but either one can appear after
+  // startup. Keep the active certificates rather than switch to the YAML file.
+  if (std::string const conflict = legacy_config_conflict(ts::filename::SSL_MULTICERT); !conflict.empty()) {
+    return swoc::Errata(ERRATA_ERROR, "Not loading SSL certificates: {}", conflict);
   }
 
   config::SSLMultiCertParser                       parser;

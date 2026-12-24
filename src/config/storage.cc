@@ -174,6 +174,28 @@ next_token(std::string_view &rest)
 }
 
 /**
+ * Read a storage configuration file.
+ *
+ * @param[in] filename Path to the configuration file.
+ * @param[out] content The file's content.
+ * @return Why the file could not be read; empty if it was read.
+ */
+swoc::Errata
+load_storage_file(std::string const &filename, std::string &content)
+{
+  std::error_code ec;
+
+  content = swoc::file::load(filename, ec);
+  if (!ec) {
+    return {};
+  }
+  if (ec.value() == ENOENT) {
+    return swoc::Errata(ERRATA_ERROR_SEV, "Cannot open storage configuration \"{}\" - {}", filename, ec);
+  }
+  return swoc::Errata(ERRATA_ERROR_SEV, "Failed to read storage configuration from \"{}\" - {}", filename, ec);
+}
+
+/**
  * Parse legacy storage.config content.
  *
  * Format per line:  pathname [size_bytes] [id=hash_seed] [volume=N]
@@ -600,18 +622,21 @@ emit_size(YAML::Emitter &out, StorageVolumeEntry::Size const &size)
 ConfigResult<StorageConfig>
 StorageParser::parse(std::string const &filename)
 {
-  std::error_code ec;
-  std::string     content = swoc::file::load(filename, ec);
-  if (ec) {
-    if (ec.value() == ENOENT) {
-      return {{}, swoc::Errata(ERRATA_ERROR_SEV, "Cannot open storage configuration \"{}\" - {}", filename, ec)};
-    }
-    return {{}, swoc::Errata(ERRATA_ERROR_SEV, "Failed to read storage configuration from \"{}\" - {}", filename, ec)};
-  }
+  std::string content;
 
-  bool use_yaml = filename.size() >= 5 && filename.substr(filename.size() - 5) == ".yaml";
-  if (use_yaml) {
-    return parse_content(content);
+  if (auto errata = load_storage_file(filename, content); !errata.empty()) {
+    return {{}, std::move(errata)};
+  }
+  return parse_content(content);
+}
+
+ConfigResult<StorageConfig>
+StorageParser::parse_legacy_file(std::string const &filename)
+{
+  std::string content;
+
+  if (auto errata = load_storage_file(filename, content); !errata.empty()) {
+    return {{}, std::move(errata)};
   }
   return parse_legacy_storage_content(content);
 }

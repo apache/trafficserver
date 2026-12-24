@@ -86,24 +86,31 @@ struct StorageConfig {
 /**
  * Parser for storage.yaml / storage.config configuration files.
  *
- * Supports both the current YAML format (storage.yaml) and the legacy
- * line-based format (storage.config).  The format is auto-detected by
- * file extension when parse() is used: files ending in ".yaml" are
- * parsed as YAML; all others are parsed as legacy storage.config.
+ * parse() reads storage.yaml. parse_legacy_file() reads the deprecated
+ * line-based storage.config, which traffic_server still loads when it is the
+ * only storage file present and which traffic_ctl converts to YAML.
  */
 class StorageParser
 {
 public:
   /**
-   * Parse a storage configuration file.
+   * Parse a storage.yaml file.
    *
-   * Files ending in ".yaml" are parsed as YAML (storage.yaml); all other
-   * files are parsed using the legacy storage.config line-based format.
+   * The file is parsed as YAML whatever its name, so a legacy file is
+   * reported as a parse error rather than silently accepted.
    *
    * @param[in] filename Path to the configuration file.
    * @return ConfigResult containing the parsed configuration or errors.
    */
   ConfigResult<StorageConfig> parse(std::string const &filename);
+
+  /**
+   * Parse a deprecated storage.config file.
+   *
+   * @param[in] filename Path to the legacy configuration file.
+   * @return ConfigResult containing the parsed configuration or errors.
+   */
+  ConfigResult<StorageConfig> parse_legacy_file(std::string const &filename);
 
   /**
    * Parse storage.yaml content from a string (useful for unit tests).

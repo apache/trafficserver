@@ -632,7 +632,7 @@ Composite Configs
 =================
 
 Some config modules coordinate multiple sub-configs. For example, ``SSLClientCoordinator`` owns
-``sni.yaml`` and ``ssl_multicert.config`` as children.
+``sni.yaml`` and ``ssl_multicert.yaml`` as children.
 
 Pattern:
 
@@ -655,7 +655,7 @@ Pattern:
 
        config::ConfigRegistry::Get_Instance().add_file_and_node_dependency(
            "ssl_client_coordinator", "ssl_multicert",
-           "proxy.config.ssl.server.multicert.filename", "ssl_multicert.config", false);
+           "proxy.config.ssl.server.multicert.filename", "ssl_multicert.yaml", false);
    }
 
    void SSLClientCoordinator::reconfigure(ConfigContext ctx) {
