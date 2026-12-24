@@ -20,6 +20,7 @@ set(TSUTIL_PUBLIC_HEADERS
     ${PROJECT_SOURCE_DIR}/include/tsutil/Metrics.h
     ${PROJECT_SOURCE_DIR}/include/tsutil/SourceLocation.h
     ${PROJECT_SOURCE_DIR}/include/tsutil/DbgCtl.h
+    ${PROJECT_SOURCE_DIR}/include/tsutil/Digest.h
     ${PROJECT_SOURCE_DIR}/include/tsutil/ts_bw_format.h
     ${PROJECT_SOURCE_DIR}/include/tsutil/ts_diag_levels.h
     ${PROJECT_SOURCE_DIR}/include/tsutil/ts_errata.h
@@ -49,6 +50,7 @@ add_library(
   Assert.cc
   Metrics.cc
   DbgCtl.cc
+  Digest.cc
   SourceLocation.cc
   ts_diags.cc
   ts_ip.cc
@@ -61,6 +63,7 @@ add_library(
 add_library(ts::tsutil ALIAS tsutil)
 set_target_properties(tsutil PROPERTIES POSITION_INDEPENDENT_CODE TRUE PUBLIC_HEADER "${TSUTIL_PUBLIC_HEADERS}")
 target_link_libraries(tsutil PUBLIC libswoc::libswoc yaml-cpp::yaml-cpp PkgConfig::PCRE2)
+target_link_libraries(tsutil PRIVATE OpenSSL::Crypto)
 
 if(BUILD_SHARED_LIBS)
   install(
@@ -79,6 +82,7 @@ if(BUILD_TESTING)
     unit_tests/test_AtomicSharedPtr.cc
     unit_tests/test_Bravo.cc
     unit_tests/test_DbgCtl.cc
+    unit_tests/test_Digest.cc
     unit_tests/test_LocalBuffer.cc
     unit_tests/test_Metrics.cc
     unit_tests/test_PostScript.cc
@@ -108,6 +112,17 @@ if(BUILD_TESTING)
   target_link_libraries(test_tsutil PRIVATE tsutil Catch2::Catch2WithMain)
 
   add_catch2_test(NAME test_tsutil COMMAND $<TARGET_FILE:test_tsutil>)
+
+  # Separate so it can install the TLS library's allocator hooks before anything else allocates.
+  add_executable(test_Digest_alloc unit_tests/test_Digest_alloc.cc)
+  target_link_libraries(test_Digest_alloc PRIVATE tsutil OpenSSL::Crypto Catch2::Catch2)
+  add_catch2_test(NAME test_Digest_alloc COMMAND $<TARGET_FILE:test_Digest_alloc>)
+
+  # Separate because it switches the whole process to the FIPS provider. The system OpenSSL configuration may
+  # activate the default provider, which would hide the FIPS-only configuration the test sets up.
+  add_executable(test_Digest_fips unit_tests/test_Digest_fips.cc)
+  target_link_libraries(test_Digest_fips PRIVATE tsutil OpenSSL::Crypto Catch2::Catch2WithMain)
+  add_catch2_test(NAME test_Digest_fips COMMAND $<TARGET_FILE:test_Digest_fips> ENVIRONMENT OPENSSL_CONF=/dev/null)
 endif()
 
 clang_tidy_check(tsutil)
