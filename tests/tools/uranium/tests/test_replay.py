@@ -26,6 +26,37 @@ from tools.uranium.replay import ReplayTest
 from tools.uranium.services import ATS, CommandResult
 
 
+CACHE_YAML = {"cache": [{"match": {"dest_domain": "example.com"}, "action": {"cache": "never"}}]}
+CACHE_CONFIG = ["dest_domain=example.com action=never-cache"]
+
+
+@pytest.mark.parametrize(
+    "config, expected_yaml, expected_legacy",
+    [
+        pytest.param({}, {"cache": []}, None, id="default"),
+        pytest.param({"cache_yaml": CACHE_YAML}, CACHE_YAML, None, id="yaml"),
+        pytest.param({"cache_config": CACHE_CONFIG}, None, CACHE_CONFIG[0] + "\n", id="legacy-alone"),
+        pytest.param({"cache_yaml": CACHE_YAML, "cache_config": CACHE_CONFIG}, CACHE_YAML, CACHE_CONFIG[0] + "\n", id="both"),
+    ],
+)
+def test_cache_configuration_files(tmp_path: Path, config: dict, expected_yaml: dict | None, expected_legacy: str | None) -> None:
+    """Write only the cache rule files a test asks for, so a lone cache.config is what ATS reads.
+
+    :param tmp_path: Temporary directory for serialized configurations.
+    :param config: The test's ATS configuration.
+    :param expected_yaml: The cache.yaml document expected, or None if no cache.yaml is written.
+    :param expected_legacy: The cache.config text expected, or None if no cache.config is written.
+    """
+
+    ats = Mock(spec=ATS)
+    ats.replace_placeholders.side_effect = lambda value: value
+    ATS._write_configs(ats, config, {"config": tmp_path})
+    cache_yaml = tmp_path / "cache.yaml"
+    cache_config = tmp_path / "cache.config"
+    assert (yaml.safe_load(cache_yaml.read_text()) if cache_yaml.exists() else None) == expected_yaml
+    assert (cache_config.read_text() if cache_config.exists() else None) == expected_legacy
+
+
 @pytest.mark.parametrize("stop_after_client", [None, False, True])
 def test_origin_shutdown_precedes_metrics_when_requested(tmp_path: Path, stop_after_client: bool | None) -> None:
     """Preserve intentional origin-disconnect checks without changing default teardown.
