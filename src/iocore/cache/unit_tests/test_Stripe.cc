@@ -92,6 +92,10 @@ init_stripe_for_writing(StripeSM &stripe, StripeHeaderFooter &header, CacheVol &
   cache_rsb.gc_frags_evacuated                 = ts::Metrics::Counter::createPtr("unit_test.gc.frags.evacuated");
   stripe.cache_vol->vol_rsb.gc_frags_evacuated = ts::Metrics::Counter::createPtr("unit_test.gc.frags.evacuated");
 
+  std::FILE *file = attach_tmpfile_to_stripe(stripe);
+  // A completed write cleans the directory, so its entries have to be valid.
+  REQUIRE(stripe.clear_dir() == 0);
+  header             = *stripe.directory.header;
   stripe.sector_size = 256;
 
   // This is the minimum value for header.write_pos. Offsets are calculated
@@ -102,7 +106,7 @@ init_stripe_for_writing(StripeSM &stripe, StripeHeaderFooter &header, CacheVol &
   header.agg_pos          = 1;
   header.phase            = 0;
   stripe.directory.header = &header;
-  return attach_tmpfile_to_stripe(stripe);
+  return file;
 }
 
 TEST_CASE("The behavior of StripeSM::add_writer.")
