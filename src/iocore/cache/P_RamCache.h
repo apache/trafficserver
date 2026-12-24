@@ -41,6 +41,16 @@ public:
   virtual int     fixup(const CryptoHash *key, uint64_t old_auxkey, uint64_t new_auxkey)                         = 0;
   virtual int64_t size() const                                                                                   = 0;
 
+  /** Whether entries can be compressed, when proxy.config.cache.ram_cache.compress is set.
+
+    Only then does it pay to store HTTP headers still marshalled, which costs a copy on put and one on every get.
+   */
+  virtual bool
+  can_compress() const
+  {
+    return false;
+  }
+
   virtual void init(int64_t max_bytes, StripeSM *stripe) = 0;
   virtual ~RamCache(){};
 
