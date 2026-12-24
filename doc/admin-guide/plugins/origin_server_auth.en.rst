@@ -70,13 +70,14 @@ Versions
 
 New structure:
 
-  =====  =============================
-  Value  Description
-  =====  =============================
+  ======  =============================
+  Value   Description
+  ======  =============================
   awsv2   AWS S3 version 2 (Default)
   awsv4   AWS S3 version 4
+  awsv4a  AWS S3 version 4A (asymmetric, e.g. S3 Multi-Region Access Points)
   gcpv1   Google Storage
-  =====  =============================
+  ======  =============================
 
 Old structure (Deprecated):
 
@@ -164,6 +165,31 @@ Signing happens at ``TS_HTTP_SEND_REQUEST_HDR_HOOK``, at which point the plugin 
 applies to both. If a deployment relies on another plugin supplying an ``x-amz-*`` header (for example
 ``x-amz-server-side-encryption`` set through :ref:`admin-plugins-header-rewrite`), name that header in
 ``--v4-include-headers`` so that it is preserved and signed.
+
+
+AWS Authentication version 4A
+=============================
+
+``version=awsv4a`` implements AWS Signature Version 4A (``AWS4-ECDSA-P256-SHA256``), used by multi-region
+endpoints such as S3 Multi-Region Access Points (MRAP). It derives a NIST P-256 ECDSA signing key from the
+configured ``access_key`` and ``secret_key``, sets the ``x-amz-region-set`` header, and signs the request
+using the same canonical request and ``--v4-include-headers`` / ``--v4-exclude-headers`` rules as ``awsv4``.
+
+Configuration options::
+
+    # Mandatory options
+    --access_key=<access_id>
+    --secret_key=<key>
+    --version=awsv4a
+
+    # Optional
+    --session_token=<token>
+    --v4a-region-set=<comma-separated-regions-or-*>   # Default: *
+    --v4-include-headers=<comma-separated-list-of-headers-to-be-signed>
+    --v4-exclude-headers=<comma-separated-list-of-headers-not-to-be-signed>
+
+The same options may be set in a ``--config`` file (for example ``version=awsv4a`` and ``v4a-region-set=*``).
+``--v4-region-map`` is not used with ``awsv4a`` because the region set is carried in ``x-amz-region-set``.
 
 
 AWS Authentication version 2
