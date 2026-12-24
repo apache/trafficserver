@@ -346,11 +346,12 @@ getPayloadSha256(bool signPayload)
  * @param includeHeaders headers that must be signed
  * @param excludeHeaders headers that must not be signed
  * @param signedHeaders a reference to a string to which the signed headers names will be appended
+ * @param doubleEncodeUri if true, URI-encode the canonical path a second time, as every AWS service except S3 expects.
  * @return SHA256 hash of the canonical request.
  */
 String
 getCanonicalRequestSha256Hash(TsInterface &api, bool signPayload, const StringSet &includeHeaders, const StringSet &excludeHeaders,
-                              String &signedHeaders)
+                              String &signedHeaders, bool doubleEncodeUri)
 {
   int           length;
   const char   *str = nullptr;
@@ -374,6 +375,9 @@ getCanonicalRequestSha256Hash(TsInterface &api, bool signPayload, const StringSe
   String path("/");
   path.append(str, length);
   String canonicalUri = canonicalEncode(path, /* isObjectName */ true);
+  if (doubleEncodeUri) {
+    canonicalUri = uriEncode(canonicalUri, /* isObjectName */ true);
+  }
   sha256Update(&canonicalRequestSha256Ctx, canonicalUri);
   sha256Update(&canonicalRequestSha256Ctx, "\n");
 
@@ -798,7 +802,8 @@ String
 AwsAuthV4::getAuthorizationHeader()
 {
   String signedHeaders;
-  String canonicalReq = getCanonicalRequestSha256Hash(_api, _signPayload, _includedHeaders, _excludedHeaders, signedHeaders);
+  String canonicalReq =
+    getCanonicalRequestSha256Hash(_api, _signPayload, _includedHeaders, _excludedHeaders, signedHeaders, _doubleEncodeUri);
 
   int         hostLen = 0;
   const char *host    = _api.getHost(&hostLen);
@@ -849,7 +854,8 @@ AwsAuthV4::getAuthorizationHeader()
  */
 AwsAuthV4::AwsAuthV4(TsInterface &api, time_t *now, bool signPayload, const char *awsAccessKeyId, size_t awsAccessKeyIdLen,
                      const char *awsSecretAccessKey, size_t awsSecretAccessKeyLen, const char *awsService, size_t awsServiceLen,
-                     const StringSet &includedHeaders, const StringSet &excludedHeaders, const StringMap &regionMap)
+                     const StringSet &includedHeaders, const StringSet &excludedHeaders, const StringMap &regionMap,
+                     bool doubleEncodeUri)
   : _api(api),
     _signPayload(signPayload),
     _awsAccessKeyId(awsAccessKeyId),
@@ -860,7 +866,8 @@ AwsAuthV4::AwsAuthV4(TsInterface &api, time_t *now, bool signPayload, const char
     _awsServiceLen(awsServiceLen),
     _includedHeaders(includedHeaders.empty() ? defaultIncludeHeaders : includedHeaders),
     _excludedHeaders(excludedHeaders.empty() ? defaultExcludeHeaders : excludedHeaders),
-    _regionMap(regionMap.empty() ? defaultDefaultRegionMap : regionMap)
+    _regionMap(regionMap.empty() ? defaultDefaultRegionMap : regionMap),
+    _doubleEncodeUri(doubleEncodeUri)
 {
   getIso8601Time(now, _dateTime, sizeof(_dateTime));
 }
