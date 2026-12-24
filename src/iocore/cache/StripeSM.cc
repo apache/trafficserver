@@ -1199,10 +1199,23 @@ StripeSM::evacuateDocReadDone(int event, Event *e)
   CacheKey         next_key;
   EvacuationBlock *b      = nullptr;
   auto             bucket = dir_evac_bucket(&doc_evacuator->overwrite_dir);
+  if (!io.ok()) {
+    // The buffer may still hold another document from an earlier use, with a good magic.
+    Dbg(dbg_ctl_cache_disk_error, "Read error evacuating from disk %s offset %" PRIu64, hash_text.get(),
+        static_cast<uint64_t>(io.aiocb.aio_offset));
+    goto Ldone;
+  }
   if (doc->magic != DOC_MAGIC) {
     Dbg(dbg_ctl_cache_evac, "DOC magic: %X %" PRId64, dir_tag(&doc_evacuator->overwrite_dir),
         dir_offset(&doc_evacuator->overwrite_dir));
     ink_assert(doc->magic == DOC_MAGIC);
+    goto Ldone;
+  }
+  // Everything below trusts len and hlen, and len bytes are copied to the aggregation buffer.
+  if (doc->len < sizeof(Doc) || doc->len > io.aiocb.aio_nbytes || doc->hlen > doc->len - sizeof(Doc) ||
+      round_to_approx_size(doc->len) > AGG_SIZE) {
+    Warning("Not evacuating a doc whose length %u (hlen %u) does not fit the %zu bytes read - disk %s offset %" PRIu64, doc->len,
+            doc->hlen, static_cast<size_t>(io.aiocb.aio_nbytes), hash_text.get(), static_cast<uint64_t>(io.aiocb.aio_offset));
     goto Ldone;
   }
   DDbg(dbg_ctl_cache_evac, "evacuateDocReadDone %X offset %" PRId64, doc->key.slice32(0),
