@@ -47,4 +47,4 @@ def test_traffic_ctl_json_null(ats: ATS) -> None:
         document = json.loads(result.stdout)
         assert "error" not in document, document
         if method == "admin_plugin_get_list":
-            assert document["result"] == {"data": {"source": "plugin.config", "plugins": []}}, document
+            assert document["result"] == {"data": {"source": "plugin.yaml", "plugins": []}}, document

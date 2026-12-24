@@ -38,6 +38,7 @@
 #include "tscore/ink_file.h"
 #include "tscore/ParseRules.h"
 #include "records/RecCore.h"
+#include "records/LegacyConfigFiles.h"
 #include "tscore/Layout.h"
 #include "proxy/Plugin.h"
 #include "proxy/http/remap/RemapPluginInfo.h"
@@ -345,18 +346,24 @@ not_found:
   return nullptr;
 }
 
-bool
-plugin_init(bool validateOnly)
+/**
+ * Load the global plugins listed in a legacy-format plugin.config.
+ *
+ * @param[in] path The plugin.config file to read.
+ * @param[in] validateOnly Whether to only check that each plugin loads, without initializing it.
+ * @return Whether the file was read and every plugin in it loaded.
+ */
+static bool
+plugin_init(char const *path, bool validateOnly)
 {
-  ats_scoped_str path;
-  char           line[1024], *p;
-  char          *argv[MAX_PLUGIN_ARGS + 1]; // a full line still leaves room for the terminating nullptr
-  char          *vars[MAX_PLUGIN_ARGS];
-  int            argc;
-  int            fd;
-  int            i;
-  bool           retVal     = true;
-  int            load_index = 0;
+  char  line[1024], *p;
+  char *argv[MAX_PLUGIN_ARGS + 1]; // a full line still leaves room for the terminating nullptr
+  char *vars[MAX_PLUGIN_ARGS];
+  int   argc;
+  int   fd;
+  int   i;
+  bool  retVal     = true;
+  int   load_index = 0;
 
   plugin_dir_init();
 
@@ -364,8 +371,7 @@ plugin_init(bool validateOnly)
   s_plugin_load_summary.entries.clear();
 
   Note("%s loading ...", ts::filename::PLUGIN);
-  path = RecConfigReadConfigPath(nullptr, ts::filename::PLUGIN);
-  fd   = open(path, O_RDONLY);
+  fd = open(path, O_RDONLY);
   if (fd < 0) {
     Warning("%s failed to load: %d, %s", ts::filename::PLUGIN, errno, strerror(errno));
     return false;
@@ -1110,15 +1116,25 @@ plugin_yaml_init(bool validateOnly)
   };
 
   yaml_path = RecConfigReadConfigPath(nullptr, ts::filename::PLUGIN_YAML);
-  // Fall back to plugin.config only when there is no plugin.yaml at all. This
-  // uses lstat() because access() and stat() follow a symbolic link, so a link
-  // whose target is missing would look the same as no plugin.yaml. A plugin.yaml
-  // that is there but cannot be loaded is reported by parse_plugin_yaml().
+  // Read the deprecated plugin.config only when there is no plugin.yaml at all;
+  // startup refuses to run when both are present. This uses lstat() because
+  // access() and stat() follow a symbolic link, so a link whose target is
+  // missing would look the same as no plugin.yaml. A plugin.yaml that is there
+  // but cannot be loaded is reported by parse_plugin_yaml().
   if (struct stat st; lstat(yaml_path, &st) != 0) {
     if (errno != ENOENT) {
       return fail(std::string(ts::filename::PLUGIN_YAML) + ": " + strerror(errno));
     }
-    return plugin_init(validateOnly);
+    // When plugin.config is missing too, plugin_init() reports it, as releases before plugin.yaml did.
+    ats_scoped_str legacy_path{RecConfigReadConfigPath(nullptr, ts::filename::PLUGIN)};
+
+    return plugin_init(legacy_path.get(), validateOnly);
+  }
+
+  // Startup refuses both files before this runs, but verify_config skips that
+  // check because it may be pointed at another configuration directory.
+  if (std::string const conflict = legacy_config_conflict(ts::filename::PLUGIN_YAML); !conflict.empty()) {
+    return fail(conflict);
   }
 
   Note("%s loading ...", ts::filename::PLUGIN_YAML);
