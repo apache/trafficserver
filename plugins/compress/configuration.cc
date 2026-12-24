@@ -109,7 +109,7 @@ HostConfiguration::add_compressible_content_type(swoc::TextView content_type)
 HostConfiguration *
 Configuration::find(const char *host, int host_length)
 {
-  HostConfiguration *host_configuration = host_configurations_[0];
+  HostConfiguration *host_configuration = host_configurations_[0].get();
 
   if (host && host_length > 0 && host_configurations_.size() > 1) {
     swoc::TextView host_view(host, host_length);
@@ -117,7 +117,7 @@ Configuration::find(const char *host, int host_length)
     // Start from index 1 to skip the default configuration at index 0
     for (size_t i = 1; i < host_configurations_.size(); ++i) {
       if (host_configurations_[i]->host() == host_view) {
-        host_configuration = host_configurations_[i];
+        host_configuration = host_configurations_[i].get();
         break;
       }
     }
@@ -302,7 +302,7 @@ HostConfiguration::set_range_request(swoc::TextView token)
   }
 }
 
-Configuration *
+std::shared_ptr<Configuration>
 Configuration::Parse(const char *path)
 {
   swoc::file::path pathstring(path);
@@ -313,8 +313,8 @@ Configuration::Parse(const char *path)
     pathstring = swoc::file::path(TSConfigDirGet()) / pathstring;
   }
 
-  Configuration     *c                          = new Configuration();
-  HostConfiguration *current_host_configuration = new HostConfiguration("");
+  std::shared_ptr<Configuration> c{new Configuration()};
+  HostConfiguration             *current_host_configuration = new HostConfiguration("");
 
   c->add_host_configuration(current_host_configuration);
 
