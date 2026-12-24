@@ -26,7 +26,7 @@ Configuration Files
    :hidden:
 
    cache.config.en
-   hosting.config.en
+   hosting.yaml.en
    ip_allow.yaml.en
    logging.yaml.en
    parent.config.en
@@ -47,7 +47,7 @@ Configuration Files
    Defines if, how, and for what durations |TS| caches objects, based on
    destinations, clients, URL components, and more.
 
-:doc:`hosting.config.en`
+:doc:`hosting.yaml.en`
    Allows |TS| administrators to assign cache volumes to specific origin
    servers or domains.
 

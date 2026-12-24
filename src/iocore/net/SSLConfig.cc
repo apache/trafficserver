@@ -42,8 +42,10 @@
 #include "iocore/net/YamlSNIConfig.h"
 #include "tscore/ink_config.h"
 #include "tscore/Layout.h"
+#include "tscore/Filenames.h"
 #include "records/RecHttp.h"
 #include "records/RecCore.h"
+#include "records/LegacyConfigFiles.h"
 #include "mgmt/config/ConfigContextDiags.h"
 #include "mgmt/config/ConfigRegistry.h"
 
@@ -480,7 +482,7 @@ SSLConfigParams::initialize(ConfigContext ctx)
     set_paths_helper(serverCertRelativePath, nullptr, &serverCertPathOnly, nullptr);
   }
 
-  configFilePath        = ats_stringdup(RecConfigReadConfigPath("proxy.config.ssl.server.multicert.filename"));
+  configFilePath        = ats_stringdup(resolve_legacy_config_path(ts::filename::SSL_MULTICERT));
   configExitOnLoadError = RecGetRecordInt("proxy.config.ssl.server.multicert.exit_on_load_fail").value_or(0);
   configPartialReload   = RecGetRecordInt("proxy.config.ssl.server.multicert.partial_reload").value_or(0);
   configLoadConcurrency = RecGetRecordInt("proxy.config.ssl.server.multicert.concurrency").value_or(1);

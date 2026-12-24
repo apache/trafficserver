@@ -18,7 +18,7 @@ meta:
   version: "1.0"
 
 urtest:
-  description: "Verify metrics for a span assigned exclusively through hosting.config"
+  description: "Verify metrics for a span assigned exclusively through hosting.yaml"
 
   server:
     name: "storage-metrics-exclusive-span-origin"
@@ -47,8 +47,10 @@ urtest:
               - use: disk.0
                 size: 100%
 
-    hosting_config:
-      - "hostname=* volume=1"
+    hosting_yaml:
+      hosting:
+        default:
+          volumes: [1]
 
     metric_checks:
       - metric: "proxy.process.cache.stripes"

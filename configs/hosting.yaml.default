@@ -1,0 +1,30 @@
+#
+# hosting.yaml
+#
+# Documentation:
+#    https://docs.trafficserver.apache.org/en/latest/admin-guide/files/hosting.yaml.en.html
+#
+# Assigns the cache volumes defined in storage.yaml to origin servers.
+#
+# hosting:
+#   default:              # optional, volumes for origins no rule matches
+#     volumes: [3, 4]
+#   rules:                # optional
+#     - hostname:         # exact origin host name, or
+#       domain:           # an origin domain and its subdomains (one of the two)
+#       volumes:          # storage.yaml volume ids, a list or a single id
+#
+# With no rules and no default, every volume serves every origin. With rules
+# but no default, origins that no rule matches are not cached.
+#
+# For example, to store www.example.com objects in volume 2 and send all
+# other requests to volumes 3 and 4:
+#
+# hosting:
+#   default:
+#     volumes: [3, 4]
+#   rules:
+#     - hostname: www.example.com
+#       volumes: [2]
+
+hosting: {}
