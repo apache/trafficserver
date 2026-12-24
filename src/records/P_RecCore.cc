@@ -311,12 +311,11 @@ CheckSnapFileVersion(const char *path)
   std::ifstream f(path, std::ios::binary);
   if (f.good()) {
     // get version, compare and remove
-    char data[VERSION_HDR_SIZE];
-    if (!f.read(data, VERSION_HDR_SIZE)) {
+    std::array<char, VERSION_HDR_SIZE> header;
+    if (!f.read(header.data(), header.size())) {
       return;
     }
-    if (data[0] != 'V' || data[1] != PACKAGE_VERSION[0] || data[2] != PACKAGE_VERSION[2] || data[3] != PACKAGE_VERSION[4] ||
-        data[4] != '\0') {
+    if (header != REC_SNAPSHOT_HEADER) {
       // not the right version found
       if (remove(path) != 0) {
         ink_warning("unable to remove incompatible snap file '%s'", path);
