@@ -37,6 +37,7 @@
 #include "tscore/Layout.h"
 
 #include <atomic>
+#include <chrono>
 #include <unordered_set>
 #include <fstream>
 #include <string>
@@ -140,7 +141,8 @@ StripeTryLock::spin(
   // Each try takes the mutex's cache line from its holder, so leave a gap between tries.
   constexpr int PAUSES_PER_TRY = 8;
 
-  ink_hrtime const deadline = ink_get_hrtime() + HRTIME_USECONDS(cache_config_mutex_spin_time);
+  // Not ink_get_hrtime(), which reads the wall clock by default. If that were set back, the spin would outlast its limit.
+  auto const deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(cache_config_mutex_spin_time);
   do {
     for (int i = 0; i < PAUSES_PER_TRY; ++i) {
       cpu_pause();
@@ -150,7 +152,7 @@ StripeTryLock::spin(
              location, ahandler,
 #endif
              t) &&
-           ink_get_hrtime() < deadline);
+           std::chrono::steady_clock::now() < deadline);
 }
 
 static int
