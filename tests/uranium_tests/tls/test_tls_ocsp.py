@@ -15,6 +15,7 @@
 #  limitations under the License.
 
 from pathlib import Path
+import subprocess
 
 from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceFactory
 
@@ -35,6 +36,59 @@ def configure_origin(services: ServiceFactory) -> OriginServer:
     return origin
 
 
+def run_openssl(*arguments: str) -> str:
+    """Run the openssl command line tool and return its standard output.
+
+    :param arguments: Arguments following the executable name.
+    :return: Standard output of the command.
+    :raises AssertionError: If the command fails. The message includes the standard error output that a bare
+        :class:`subprocess.CalledProcessError` would hide.
+    """
+
+    result = subprocess.run(("openssl", *arguments), capture_output=True, text=True, check=False)
+    assert result.returncode == 0, f"openssl {' '.join(arguments)} failed: {result.stderr}"
+    return result.stdout
+
+
+def generate_ocsp_response(directory: Path) -> Path:
+    """Sign a fresh "good" OCSP response for the server certificate.
+
+    Recent curl versions reject a stapled response whose update time is too old, so the response is signed at test time
+    instead of being a checked-in file.
+
+    :param directory: Existing directory that receives the request, index, and response files.
+    :return: Path of the DER-encoded response, valid for seven days.
+    """
+
+    ssl_directory = TEST_DIRECTORY / "ssl"
+    certificate = ssl_directory / "server.ocsp.pem"
+    ca = ssl_directory / "ca.ocsp.pem"
+    serial = run_openssl("x509", "-in", str(certificate), "-noout", "-serial").strip().removeprefix("serial=")
+    index = directory / "ocsp_index.txt"
+    index.write_text(f"V\t491231000000Z\t\t{serial}\tunknown\t/CN=server.example.com\n")
+    request = directory / "ocsp_request.der"
+    response = directory / "ocsp_response.der"
+    run_openssl("ocsp", "-issuer", str(ca), "-cert", str(certificate), "-no_nonce", "-reqout", str(request))
+    run_openssl(
+        "ocsp",
+        "-index",
+        str(index),
+        "-CA",
+        str(ca),
+        "-rsigner",
+        str(ssl_directory / "responder.ocsp.pem"),
+        "-rkey",
+        str(ssl_directory / "responder.ocsp.key"),
+        "-reqin",
+        str(request),
+        "-respout",
+        str(response),
+        "-ndays",
+        "7",
+    )
+    return response
+
+
 def configure_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
     """Install the certificate, key, chain, and prefetched OCSP response.
 
@@ -47,7 +101,7 @@ def configure_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
         "ssl/ca.ocsp.pem",
         "ssl/server.ocsp.pem",
         "ssl/server.ocsp.key",
-        "ssl/ocsp_response.der",
+        generate_ocsp_response(ats_factory.run_directory),
     )
     ats.ssl_multicert_config.add_lines(
         [
