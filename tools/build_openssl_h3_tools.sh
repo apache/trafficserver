@@ -29,7 +29,6 @@ cd "${WORKDIR}"
 
 # OPENSSL_BRANCH is kept for compatibility with older local invocations.
 OPENSSL_TAG=${OPENSSL_TAG:-${OPENSSL_BRANCH:-"openssl-3.5.6"}}
-QUICHE_TAG=${QUICHE_TAG:-"0.28.0"}
 CURL_TAG=${CURL_TAG:-"curl-8_20_0"}
 NGHTTP3_TAG=${NGHTTP3_TAG:-"v1.15.0"}
 NGTCP2_TAG=${NGTCP2_TAG:-"v1.22.1"}
@@ -121,6 +120,12 @@ LDFLAGS=${LDFLAGS:-"-Wl,-rpath,${OPENSSL_LIB}"}
 
 # Build quiche
 # Steps borrowed from: https://github.com/apache/trafficserver-ci/blob/main/docker/rockylinux8/Dockerfile
+# Unless QUICHE_TAG is set, build the newest numbered quiche release.
+QUICHE_TAG=${QUICHE_TAG:-$(git ls-remote --tags --refs https://github.com/cloudflare/quiche.git | sed 's|.*refs/tags/||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)}
+if [ -z "${QUICHE_TAG}" ]; then
+  echo "Could not determine the latest quiche release. Set QUICHE_TAG explicitly."
+  exit 1
+fi
 echo "Building quiche"
 QUICHE_BASE="${BASE:-/opt}/quiche"
 [ ! -d quiche ] && git clone https://github.com/cloudflare/quiche.git
