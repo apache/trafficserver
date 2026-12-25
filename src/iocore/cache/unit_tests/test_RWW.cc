@@ -28,6 +28,16 @@
 
 #include "main.h"
 #include "../P_CacheInternal.h"
+#include "api/HttpAPIHooks.h"
+#include "api/InkAPIInternal.h"
+#include "tscore/InkErrno.h"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <functional>
+#include <string_view>
+#include <utility>
 
 int  cache_vols           = 1;
 bool reuse_existing_cache = false;
@@ -389,6 +399,334 @@ private:
   bool _is_read_start = false;
 };
 
+namespace
+{
+constexpr float ACCEPT_ALTERNATE = 1.0;
+constexpr float REJECT_ALTERNATE = 0.0;
+
+int   select_alt_calls   = 0;
+float select_alt_quality = ACCEPT_ALTERNATE;
+
+/// Names an alternate, so that select_alt_hook() can choose it and a test can tell which one a read got.
+constexpr std::string_view ALTERNATE_NAME_FIELD = "X-Test-Alternate";
+
+/// The name of the alternate to accept. The hook rejects the others. Empty to treat all of them alike.
+std::string_view select_alt_name;
+
+/// What else happens to the cache while a plugin selects. Runs once, in the next call of the hook.
+std::function<void()> during_select_alt;
+
+/// A plugin's alternate selection hook. It checks that this thread, which reads the cache, holds no stripe lock.
+int
+select_alt_hook(TSCont /* contp ATS_UNUSED */, TSEvent /* event ATS_UNUSED */, void *edata)
+{
+  ++select_alt_calls;
+  for (int i = 0; i < gnstripes; ++i) {
+    CHECK(gstripes[i]->mutex->thread_holding != this_ethread());
+  }
+  if (during_select_alt) {
+    std::exchange(during_select_alt, nullptr)();
+  }
+  auto *alternate     = static_cast<HttpAltInfo *>(edata);
+  alternate->m_qvalue = select_alt_quality;
+  if (!select_alt_name.empty() && alternate->m_cached_resp.value_get(ALTERNATE_NAME_FIELD) != select_alt_name) {
+    alternate->m_qvalue = REJECT_ALTERNATE;
+  }
+  return 0;
+}
+
+/// Installs select_alt_hook() for the tests that follow it in the chain.
+class InstallSelectAltHook : public TestContChain
+{
+public:
+  InstallSelectAltHook() { SET_HANDLER(&InstallSelectAltHook::install); }
+
+  int
+  install(int /* event ATS_UNUSED */, void * /* data ATS_UNUSED */)
+  {
+    http_global_hooks->append(TS_HTTP_SELECT_ALT_HOOK, new INKContInternal(select_alt_hook, nullptr));
+    delete this;
+    return EVENT_DONE;
+  }
+};
+} // namespace
+
+/// Reads from a writer with a selection hook installed.
+class CacheRWWHookTest : public CacheRWWTest
+{
+public:
+  CacheRWWHookTest(size_t size, const char *url) : CacheRWWTest(size, url) {}
+  ~CacheRWWHookTest() override { CHECK(select_alt_calls > _calls_before); }
+
+private:
+  int _calls_before = select_alt_calls;
+};
+
+/// Reads from a writer whose alternate the selection hook rejects. The read misses and the write goes on.
+class CacheRWWRejectTest : public CacheRWWTest
+{
+public:
+  CacheRWWRejectTest(size_t size, const char *url) : CacheRWWTest(size, url) {}
+  ~CacheRWWRejectTest() override { CHECK(_has_missed); }
+
+  void
+  process_write_event(int event, CacheTestBase *base) override
+  {
+    if (event != VC_EVENT_WRITE_READY) {
+      CacheRWWTest::process_write_event(event, base);
+    } else if (_has_missed || !_wt->vc->fragment) {
+      base->reenable();
+    } else if (!_read_event) {
+      select_alt_quality = REJECT_ALTERNATE;
+      _read_event        = this_ethread()->schedule_imm(_rt);
+    }
+  }
+
+  void
+  process_read_event(int event, CacheTestBase * /* base ATS_UNUSED */) override
+  {
+    if (event == CACHE_EVENT_OPEN_READ_RWW) {
+      return;
+    }
+    CHECK(event == CACHE_EVENT_OPEN_READ_FAILED);
+    select_alt_quality = ACCEPT_ALTERNATE;
+    _has_missed        = true;
+    close_read();
+    _wt->reenable();
+  }
+
+private:
+  bool _has_missed = false;
+};
+
+/** The writer aborts while the selection hook is choosing its alternate, so the reader is left with a pointer to a freed
+    writer. The read has to miss.
+ */
+class CacheRWWWriterGoneTest : public CacheRWWTest
+{
+public:
+  enum class Reuse {
+    NO,  ///< Nothing writes the object after the abort.
+    YES, ///< A second writer of the object opens at once, in the memory of the first.
+  };
+
+  CacheRWWWriterGoneTest(size_t size, const char *url, Reuse reuse) : CacheRWWTest(size, url), _url(url), _reuse(reuse) {}
+  ~CacheRWWWriterGoneTest() override { CHECK(_has_missed); }
+
+  void
+  process_write_event(int event, CacheTestBase *base) override
+  {
+    if (event != VC_EVENT_WRITE_READY) {
+      CacheRWWTest::process_write_event(event, base);
+    } else if (_has_missed) {
+      close_write(ECANCELED);
+    } else if (_has_aborted || !_wt->vc->fragment) {
+      base->reenable();
+    } else if (!_read_event) {
+      during_select_alt = [this] { this->replace_writer(); };
+      _read_event       = this_ethread()->schedule_imm(_rt);
+    }
+  }
+
+  void
+  process_read_event(int event, CacheTestBase * /* base ATS_UNUSED */) override
+  {
+    if (event == CACHE_EVENT_OPEN_READ_RWW) {
+      return;
+    }
+    CHECK(event == CACHE_EVENT_OPEN_READ_FAILED);
+    CHECK(_has_aborted);
+    _has_missed = true;
+    close_read();
+  }
+
+private:
+  void
+  replace_writer()
+  {
+    CacheVC       *writer = _wt->vc;
+    StripeSM      *stripe = writer->stripe;
+    CacheKey const key    = writer->first_key;
+    {
+      // With the lock held already, the abort cannot miss it and put the rest off.
+      SCOPED_MUTEX_LOCK(lock, stripe->mutex, this_ethread());
+      close_write(ECANCELED);
+      REQUIRE(stripe->open_read(&key) == nullptr);
+    }
+    _has_aborted = true;
+
+    if (_reuse == Reuse::YES) {
+      _wt        = new CacheWriteTest(_size, this, _url);
+      _wt->mutex = mutex;
+      _wt->handleEvent(EVENT_IMMEDIATE);
+      REQUIRE(_wt->vc == writer);
+    }
+  }
+
+  const char *_url;
+  Reuse       _reuse;
+  bool        _has_aborted = false;
+  bool        _has_missed  = false;
+};
+
+/** Reads an object with one alternate in the cache and two more being written, and chooses each of them in turn. The read has
+    to get the alternate the selection hook chose, from its own writer, or from the cache if it has none.
+ */
+class CacheRWWChooseTest : public CacheTestHandler
+{
+public:
+  explicit CacheRWWChooseTest(const char *url) : _url(url) { SET_HANDLER(&CacheRWWChooseTest::start_test); }
+  ~CacheRWWChooseTest() override
+  {
+    CHECK(_reads_done == NAMES.size());
+    select_alt_name = {};
+  }
+
+  int
+  start_test(int /* event ATS_UNUSED */, void * /* e ATS_UNUSED */)
+  {
+    this->open_writer(CACHED);
+    SET_HANDLER(&CacheRWWChooseTest::wait_until_cached);
+    return EVENT_DONE;
+  }
+
+  /// Open the writers that stay open once the first one has left the open directory.
+  int
+  wait_until_cached(int /* event ATS_UNUSED */, void * /* e ATS_UNUSED */)
+  {
+    {
+      SCOPED_MUTEX_LOCK(lock, _stripe->mutex, this_ethread());
+      if (_stripe->open_read(&_key) != nullptr) {
+        this_ethread()->schedule_in(this, HRTIME_MSECONDS(5));
+        return EVENT_CONT;
+      }
+    }
+    this->open_writer(CACHED + 1);
+    return EVENT_DONE;
+  }
+
+  void
+  handle_cache_event(int event, CacheTestBase *base) override
+  {
+    if (base == _reader) {
+      this->handle_read_event(event);
+    } else {
+      this->handle_write_event(event, base);
+    }
+  }
+
+private:
+  /// A writer that lets others write the object at the same time.
+  class SharedWriter : public CacheWriteTest
+  {
+  public:
+    using CacheWriteTest::CacheWriteTest;
+
+    int
+    start_test(int /* event ATS_UNUSED */, void * /* e ATS_UNUSED */) override
+    {
+      HttpCacheKey key = generate_key(info);
+      SET_HANDLER(&CacheWriteTest::write_event);
+      cacheProcessor.open_write(this, &key, reinterpret_cast<CacheHTTPInfo *>(CACHE_ALLOW_MULTIPLE_WRITES));
+      return EVENT_DONE;
+    }
+  };
+
+  static constexpr std::array<std::string_view, 3> NAMES{"cached", "first writer", "second writer"};
+  static constexpr size_t                          CACHED = 0; ///< The alternate that is in the cache.
+
+  void
+  open_writer(size_t i)
+  {
+    _writers[i]        = new SharedWriter(LARGE_FILE, this, _url);
+    _writers[i]->mutex = mutex;
+    _writers[i]->info.response_get()->value_set(ALTERNATE_NAME_FIELD, NAMES[i]);
+    this_ethread()->schedule_imm(_writers[i]);
+  }
+
+  void
+  handle_write_event(int event, CacheTestBase *base)
+  {
+    size_t const i = std::find(_writers.begin(), _writers.end(), base) - _writers.begin();
+    REQUIRE(i < _writers.size());
+
+    if (event == CACHE_EVENT_OPEN_WRITE) {
+      _stripe = base->vc->stripe;
+      _key    = base->vc->first_key;
+      base->do_io_write();
+    } else if (event == VC_EVENT_WRITE_COMPLETE) {
+      REQUIRE(i == CACHED);
+      base->close();
+      _writers[i] = nullptr;
+      this_ethread()->schedule_imm(this);
+    } else {
+      REQUIRE(event == VC_EVENT_WRITE_READY);
+      if (i == CACHED || !base->vc->fragment) {
+        base->reenable();
+      } else if (i + 1 < _writers.size()) {
+        // With a fragment written, this one is ready to be read from and waits.
+        this->open_writer(i + 1);
+      } else {
+        this->open_reader();
+      }
+    }
+  }
+
+  void
+  open_reader()
+  {
+    select_alt_name = NAMES[_reads_done];
+    _reader         = new CacheReadTest(LARGE_FILE, this, _url);
+    _reader->mutex  = mutex;
+    this_ethread()->schedule_imm(_reader);
+  }
+
+  void
+  handle_read_event(int event)
+  {
+    CAPTURE(select_alt_name);
+    if (event == CACHE_EVENT_OPEN_READ_RWW) {
+      return;
+    }
+    if (event == CACHE_EVENT_OPEN_READ) {
+      CacheHTTPInfo *info   = nullptr;
+      CacheVC       *writer = _writers[_reads_done] ? _writers[_reads_done]->vc : nullptr;
+      _reader->vc->get_http_info(&info);
+      CHECK(info->response_get()->value_get(ALTERNATE_NAME_FIELD) == select_alt_name);
+      CHECK(_reader->vc->write_vc == writer);
+      if (_reads_done == CACHED) {
+        _reader->do_io_read();
+        return;
+      }
+    } else if (event == VC_EVENT_READ_READY) {
+      return;
+    } else {
+      CHECK(_reads_done == CACHED);
+      CHECK(event == VC_EVENT_READ_COMPLETE);
+    }
+
+    _reader->close();
+    _reader = nullptr;
+    if (++_reads_done < NAMES.size()) {
+      this->open_reader();
+      return;
+    }
+    for (auto *writer : _writers) {
+      if (writer) {
+        writer->close(ECANCELED);
+      }
+    }
+    delete this;
+  }
+
+  const char                              *_url;
+  std::array<SharedWriter *, NAMES.size()> _writers{}; ///< The writer of each alternate, or nullptr if it is not open.
+  CacheReadTest                           *_reader = nullptr;
+  StripeSM                                *_stripe = nullptr;
+  CacheKey                                 _key;
+  size_t                                   _reads_done = 0; ///< Also the index of the alternate to choose next.
+};
+
 class CacheRWWCacheInit : public CacheInit
 {
 public:
@@ -403,6 +741,12 @@ public:
 
     crww->add(crww_l);
     crww->add(crww_eos);
+    crww->add(new InstallSelectAltHook);
+    crww->add(new CacheRWWHookTest(LARGE_FILE, "http://www.scw55.com/"));
+    crww->add(new CacheRWWRejectTest(LARGE_FILE, "http://www.scw66.com/"));
+    crww->add(new CacheRWWWriterGoneTest(LARGE_FILE, "http://www.scw77.com/", CacheRWWWriterGoneTest::Reuse::NO));
+    crww->add(new CacheRWWWriterGoneTest(LARGE_FILE, "http://www.scw88.com/", CacheRWWWriterGoneTest::Reuse::YES));
+    crww->add(new CacheRWWChooseTest("http://www.scw99.com/"));
     crww->add(tt);
     this_ethread()->schedule_imm(crww);
     delete this;

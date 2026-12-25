@@ -124,8 +124,43 @@ CacheVC::openReadFromWriterFailure(int event, Event *e)
   return EVENT_DONE;
 }
 
+/** The alternates a reader can choose from while an object is being written, and the writer of each.
+
+    The alternates are copies, so a reader can select from them without the stripe lock and the writers' locks, which keep
+    the originals alive.
+ */
+struct WriterCandidates {
+  CacheHTTPInfoVector    alternates;
+  std::vector<CacheVC *> writers; ///< The writer of each alternate, or nullptr if it is already in the cache. Not to be
+                                  ///< dereferenced until writer_done() has found it still writing.
+
+  void
+  add(CacheHTTPInfo *info, CacheVC *writer)
+  {
+    CacheHTTPInfo copy;
+    copy.copy(info);
+    alternates.insert(&copy);
+    writers.push_back(writer);
+  }
+};
+
 namespace
 {
+/// The writer openReadChooseWriter() left the choice of to openReadSelectWriter().
+constexpr int EVENT_SELECT_WRITER = EVENT_RESTART_DELAYED + 1;
+
+/// The writer, no newer than a reader that started at @a start_time, of the alternate @a info, or nullptr.
+CacheVC *
+find_writer(OpenDirEntry *od, CacheHTTPInfo *info, ink_hrtime start_time)
+{
+  for (CacheVC *w = od->writers.head; w; w = w->opendir_link.next) {
+    if (w->start_time <= start_time && info->m_alt == w->alternate.m_alt) {
+      return w;
+    }
+  }
+  return nullptr;
+}
+
 // Holds the mutex of each writer whose state a reader examines. A writer changes that state under its own mutex only.
 class WriterLocks
 {
@@ -157,7 +192,7 @@ private:
 } // namespace
 
 int
-CacheVC::openReadChooseWriter(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
+CacheVC::openReadChooseWriter(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */, WriterCandidates &candidates)
 {
   intptr_t    err = ECACHE_DOC_BUSY;
   CacheVC    *w   = nullptr;
@@ -250,6 +285,15 @@ CacheVC::openReadChooseWriter(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSE
       return -ECACHE_NO_DOC;
     }
     if (cache_config_select_alternate) {
+      // A plugin must not run under the stripe lock. Copying the alternates is only worth it when there is one to run.
+      if (HttpTransactCache::has_select_alt_hook()) {
+        for (int i = 0; i < vector.count(); ++i) {
+          candidates.add(vector.get(i), find_writer(od, vector.get(i), start_time));
+        }
+        vector.clear(false);
+        od = nullptr;
+        return EVENT_SELECT_WRITER;
+      }
       alternate_index = HttpTransactCache::SelectFromAlternates(&vector, &request, params);
       if (alternate_index < 0) {
         return -ECACHE_ALT_MISS;
@@ -257,13 +301,7 @@ CacheVC::openReadChooseWriter(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSE
     } else {
       alternate_index = 0;
     }
-    CacheHTTPInfo *obj = vector.get(alternate_index);
-    for (w = static_cast<CacheVC *>(od->writers.head); w; w = static_cast<CacheVC *>(w->opendir_link.next)) {
-      if (w->start_time <= start_time && obj->m_alt == w->alternate.m_alt) {
-        write_vc = w;
-        break;
-      }
-    }
+    write_vc = find_writer(od, vector.get(alternate_index), start_time);
     vector.clear(false);
     if (!write_vc) {
       DDbg(dbg_ctl_cache_read_agg, "%p: key: %X writer alternate different: %d", this, first_key.slice32(1), alternate_index);
@@ -275,6 +313,30 @@ CacheVC::openReadChooseWriter(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSE
          write_vc->earliest_key.slice32(1), vector.count(), alternate_index, od->num_writers, write_vc);
   }
   return EVENT_NONE;
+}
+
+/** Select from the alternates openReadChooseWriter() collected, once the stripe lock is released.
+
+    The writer chosen may finish while this runs, so openReadFromWriter() starts over with write_vc set, as it does after a
+    retry, and checks that the writer is still there.
+ */
+int
+CacheVC::openReadSelectWriter(WriterCandidates &candidates)
+{
+  ink_assert(stripe->mutex->thread_holding != this_ethread());
+
+  alternate_index = HttpTransactCache::SelectFromAlternates(&candidates.alternates, &request, params);
+  if (alternate_index < 0) {
+    SET_HANDLER(&CacheVC::openReadFromWriterFailure);
+    return openReadFromWriterFailure(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<Event *>(-ECACHE_ALT_MISS));
+  }
+  write_vc = candidates.writers[alternate_index];
+  if (!write_vc) {
+    DDbg(dbg_ctl_cache_read_agg, "%p: key: %X writer alternate different: %d", this, first_key.slice32(1), alternate_index);
+    SET_HANDLER(&CacheVC::openReadStartHead);
+    return openReadStartHead(EVENT_IMMEDIATE, nullptr);
+  }
+  return openReadFromWriter(EVENT_IMMEDIATE, nullptr);
 }
 
 int
@@ -313,8 +375,12 @@ CacheVC::openReadFromWriter(int event, Event *e)
     ink_assert(od == stripe->open_read(&first_key));
   }
   if (!write_vc) {
-    int ret = openReadChooseWriter(event, e);
-    if (ret < 0) {
+    WriterCandidates candidates;
+    int              ret = openReadChooseWriter(event, e, candidates);
+    if (ret == EVENT_SELECT_WRITER) {
+      MUTEX_RELEASE(lock);
+      return openReadSelectWriter(candidates);
+    } else if (ret < 0) {
       MUTEX_RELEASE(lock);
       SET_HANDLER(&CacheVC::openReadFromWriterFailure);
       return openReadFromWriterFailure(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<Event *>(ret));
@@ -1057,15 +1123,11 @@ CacheVC::openReadVecWrite(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */
       if (od->move_resident_alt) {
         stripe->directory.insert(&od->single_doc_key, stripe, &od->single_doc_dir);
       }
-      int alt_ndx = HttpTransactCache::SelectFromAlternates(write_vector, &request, params);
       stripe->close_write(this);
-      if (alt_ndx >= 0) {
-        vector.clear();
-        // we don't need to start all over again, since we already
-        // have the vector in memory. But this is simpler and this
-        // case is rare.
-        goto Lrestart;
-      }
+      vector.clear();
+      // Start over rather than select from the vector in memory: selecting can call a plugin, which must not run under the
+      // stripe lock, and this case is rare.
+      goto Lrestart;
     } else {
       stripe->close_write(this);
     }
