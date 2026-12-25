@@ -32,6 +32,10 @@
 #include "api/InkAPIInternal.h"
 #include "tscore/InkErrno.h"
 
+#include <cerrno>
+#include <functional>
+#include <utility>
+
 int  cache_vols           = 1;
 bool reuse_existing_cache = false;
 
@@ -400,6 +404,9 @@ constexpr float REJECT_ALTERNATE = 0.0;
 int   select_alt_calls   = 0;
 float select_alt_quality = ACCEPT_ALTERNATE;
 
+/// What else happens to the cache while a plugin selects. Runs once, in the next call of the hook.
+std::function<void()> during_select_alt;
+
 /// A plugin's alternate selection hook. It checks that this thread, which reads the cache, holds no stripe lock.
 int
 select_alt_hook(TSCont /* contp ATS_UNUSED */, TSEvent /* event ATS_UNUSED */, void *edata)
@@ -407,6 +414,9 @@ select_alt_hook(TSCont /* contp ATS_UNUSED */, TSEvent /* event ATS_UNUSED */, v
   ++select_alt_calls;
   for (int i = 0; i < gnstripes; ++i) {
     CHECK(gstripes[i]->mutex->thread_holding != this_ethread());
+  }
+  if (during_select_alt) {
+    std::exchange(during_select_alt, nullptr)();
   }
   static_cast<HttpAltInfo *>(edata)->m_qvalue = select_alt_quality;
   return 0;
@@ -476,6 +486,76 @@ private:
   bool _has_missed = false;
 };
 
+/** The writer aborts while the selection hook is choosing its alternate, so the reader is left with a pointer to a freed
+    writer. The read has to miss.
+ */
+class CacheRWWWriterGoneTest : public CacheRWWTest
+{
+public:
+  enum class Reuse {
+    NO,  ///< Nothing writes the object after the abort.
+    YES, ///< A second writer of the object opens at once, in the memory of the first.
+  };
+
+  CacheRWWWriterGoneTest(size_t size, const char *url, Reuse reuse) : CacheRWWTest(size, url), _url(url), _reuse(reuse) {}
+  ~CacheRWWWriterGoneTest() override { CHECK(_has_missed); }
+
+  void
+  process_write_event(int event, CacheTestBase *base) override
+  {
+    if (event != VC_EVENT_WRITE_READY) {
+      CacheRWWTest::process_write_event(event, base);
+    } else if (_has_missed) {
+      close_write(ECANCELED);
+    } else if (_has_aborted || !_wt->vc->fragment) {
+      base->reenable();
+    } else if (!_read_event) {
+      during_select_alt = [this] { this->replace_writer(); };
+      _read_event       = this_ethread()->schedule_imm(_rt);
+    }
+  }
+
+  void
+  process_read_event(int event, CacheTestBase * /* base ATS_UNUSED */) override
+  {
+    if (event == CACHE_EVENT_OPEN_READ_RWW) {
+      return;
+    }
+    CHECK(event == CACHE_EVENT_OPEN_READ_FAILED);
+    CHECK(_has_aborted);
+    _has_missed = true;
+    close_read();
+  }
+
+private:
+  void
+  replace_writer()
+  {
+    CacheVC       *writer = _wt->vc;
+    StripeSM      *stripe = writer->stripe;
+    CacheKey const key    = writer->first_key;
+    {
+      // With the lock held already, the abort cannot miss it and put the rest off.
+      SCOPED_MUTEX_LOCK(lock, stripe->mutex, this_ethread());
+      close_write(ECANCELED);
+      REQUIRE(stripe->open_read(&key) == nullptr);
+    }
+    _has_aborted = true;
+
+    if (_reuse == Reuse::YES) {
+      _wt        = new CacheWriteTest(_size, this, _url);
+      _wt->mutex = mutex;
+      _wt->handleEvent(EVENT_IMMEDIATE);
+      REQUIRE(_wt->vc == writer);
+    }
+  }
+
+  const char *_url;
+  Reuse       _reuse;
+  bool        _has_aborted = false;
+  bool        _has_missed  = false;
+};
+
 class CacheRWWCacheInit : public CacheInit
 {
 public:
@@ -493,6 +573,8 @@ public:
     crww->add(new InstallSelectAltHook);
     crww->add(new CacheRWWHookTest(LARGE_FILE, "http://www.scw55.com/"));
     crww->add(new CacheRWWRejectTest(LARGE_FILE, "http://www.scw66.com/"));
+    crww->add(new CacheRWWWriterGoneTest(LARGE_FILE, "http://www.scw77.com/", CacheRWWWriterGoneTest::Reuse::NO));
+    crww->add(new CacheRWWWriterGoneTest(LARGE_FILE, "http://www.scw88.com/", CacheRWWWriterGoneTest::Reuse::YES));
     crww->add(tt);
     this_ethread()->schedule_imm(crww);
     delete this;
