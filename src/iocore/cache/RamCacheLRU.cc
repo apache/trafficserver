@@ -29,6 +29,7 @@
 #include "tscore/List.h"
 #include <vector>
 #include <iterator>
+#include <mutex>
 
 struct RamCacheLRUEntry {
   CryptoHash key;
@@ -56,7 +57,8 @@ struct RamCacheLRU : public RamCache {
   void init(int64_t max_bytes, StripeSM *stripe) override;
 
   // private
-  std::vector<bool> seen;
+  mutable std::mutex mutex; ///< Guards everything below.
+  std::vector<bool>  seen;
   Que(RamCacheLRUEntry, lru_link) lru;
   DList(RamCacheLRUEntry, hash_link) *bucket = nullptr;
   int       nbuckets                         = 0;
@@ -81,7 +83,8 @@ DbgCtl dbg_ctl_ram_cache{"ram_cache"};
 int64_t
 RamCacheLRU::size() const
 {
-  int64_t s = 0;
+  std::lock_guard lock{mutex};
+  int64_t         s = 0;
   forl_LL(RamCacheLRUEntry, e, lru)
   {
     s += sizeof(*e);
@@ -143,6 +146,7 @@ RamCacheLRU::get(CryptoHash *key, Ptr<IOBufferData> *ret_data, uint64_t auxkey)
   if (!max_bytes) {
     return 0;
   }
+  std::lock_guard   lock{mutex};
   uint32_t          i = key->slice32(3) % nbuckets;
   RamCacheLRUEntry *e = bucket[i].head;
   while (e) {
@@ -193,6 +197,7 @@ RamCacheLRU::put(CryptoHash *key, IOBufferData *data, uint32_t len, bool copy, u
   if (!max_bytes) {
     return 0;
   }
+  std::lock_guard   lock{mutex};
   uint32_t          i        = key->slice32(3) % nbuckets;
   bool              replaced = false;
   RamCacheLRUEntry *e        = bucket[i].head;
@@ -297,6 +302,7 @@ RamCacheLRU::fixup(const CryptoHash *key, uint64_t old_auxkey, uint64_t new_auxk
   if (!max_bytes) {
     return 0;
   }
+  std::lock_guard   lock{mutex};
   uint32_t          i = key->slice32(3) % nbuckets;
   RamCacheLRUEntry *e = bucket[i].head;
   while (e) {

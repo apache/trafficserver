@@ -1526,13 +1526,13 @@ CacheProcessor::cacheInitialized()
         switch (cache_config_ram_cache_algorithm) {
         default:
         case RAM_CACHE_ALGORITHM_CLFUS:
-          gstripes[i]->ram_cache = new_RamCacheCLFUS();
+          gstripes[i]->ram_cache = new_RamCacheSplit(new_RamCacheCLFUS);
           break;
         case RAM_CACHE_ALGORITHM_LRU:
-          gstripes[i]->ram_cache = new_RamCacheLRU();
+          gstripes[i]->ram_cache = new_RamCacheSplit(new_RamCacheLRU);
           break;
         case RAM_CACHE_ALGORITHM_S3FIFO:
-          gstripes[i]->ram_cache = new_RamCacheS3FIFO();
+          gstripes[i]->ram_cache = new_RamCacheSplit(new_RamCacheS3FIFO);
           break;
         }
       }

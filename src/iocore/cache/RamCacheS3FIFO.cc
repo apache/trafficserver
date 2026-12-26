@@ -45,6 +45,8 @@
 #include "tscore/CryptoHash.h"
 #include "tscore/List.h"
 
+#include <mutex>
+
 #define ENTRY_OVERHEAD 128 // per-entry metadata counted against ram_cache.size
 #define FREQ_MAX       3   // 2-bit saturating frequency counter; keep ram_cache.s3fifo.promote_threshold's range in sync
 
@@ -75,6 +77,8 @@ struct RamCacheS3FIFO : public RamCache {
   void    init(int64_t max_bytes, StripeSM *stripe) override;
 
 private:
+  mutable std::mutex _mutex; ///< Guards everything below, once @c init() is done.
+
   int     _main_percent      = 90; // main queue target size, percent of the resident budget (configurable)
   int     _promote_threshold = 2;  // reuse count in the small queue that promotes an object to main (configurable)
   int64_t _max_bytes         = 0;
@@ -167,6 +171,7 @@ RamCacheS3FIFO::init(int64_t abytes, StripeSM *astripe)
 int64_t
 RamCacheS3FIFO::size() const
 {
+  std::lock_guard lock{_mutex};
   // Memory accounted against ram_cache.size: resident data plus per-entry overhead, plus the
   // ghost's per-key overhead. This matches the budget enforced in put(), and is O(1).
   return _s_bytes + _m_bytes + _g_count * ENTRY_OVERHEAD;
@@ -324,6 +329,7 @@ RamCacheS3FIFO::get(CryptoHash *key, Ptr<IOBufferData> *ret_data, uint64_t auxke
   if (!_max_bytes) {
     return 0;
   }
+  std::lock_guard      lock{_mutex};
   RamCacheS3FIFOEntry *e = _lookup(key, auxkey);
   if (e && e->seg != SEG_GHOST) {
     if (e->freq < FREQ_MAX) {
@@ -351,8 +357,9 @@ RamCacheS3FIFO::put(CryptoHash *key, IOBufferData *data, uint32_t len, bool copy
   if (!_max_bytes) {
     return 0;
   }
-  uint32_t size = copy ? len : data->block_size();
-  uint32_t i    = key->slice32(3) % _nbuckets;
+  std::lock_guard lock{_mutex};
+  uint32_t        size = copy ? len : data->block_size();
+  uint32_t        i    = key->slice32(3) % _nbuckets;
 
   // Walk the hash chain. A resident hit just counts the reference; a ghost hit is admitted fresh to
   // the main queue; an entry with the same key but a different aux key is stale and is discarded --
@@ -464,6 +471,7 @@ RamCacheS3FIFO::fixup(const CryptoHash *key, uint64_t old_auxkey, uint64_t new_a
   if (!_max_bytes) {
     return 0;
   }
+  std::lock_guard      lock{_mutex};
   RamCacheS3FIFOEntry *e = _lookup(key, old_auxkey);
   if (e && e->seg != SEG_GHOST) {
     e->auxkey = new_auxkey;

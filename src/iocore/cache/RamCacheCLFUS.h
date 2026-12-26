@@ -34,6 +34,7 @@
 
 #include <climits>
 #include <cstdint>
+#include <mutex>
 
 class EThread;
 class StripeSM;
@@ -89,6 +90,8 @@ public:
   // TODO move it to private.
   StripeSM *stripe = nullptr; // for stats
 private:
+  mutable std::mutex _mutex; ///< Guards everything below, once @c init() is done.
+
   int64_t _max_bytes = 0;
   int64_t _bytes     = 0;
   int64_t _objects   = 0;

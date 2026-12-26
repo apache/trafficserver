@@ -126,7 +126,8 @@ requeue_hits(const uint64_t hits)
 int64_t
 RamCacheCLFUS::size() const
 {
-  int64_t s = 0;
+  std::lock_guard lock{this->_mutex};
+  int64_t         s = 0;
   for (int i = 0; i < 2; i++) {
     forl_LL(RamCacheCLFUSEntry, e, this->_lru[i])
     {
@@ -173,10 +174,7 @@ static const int bucket_sizes[] = {127,      251,      509,       1021,      203
 // continuation carries no mutex, so EventProcessor::schedule leaves the event
 // with none and it can be running compress_entries() on an ET_TASK thread
 // while this destructor runs. Making that safe means giving the compressor its
-// own ProxyMutex and cancelling the retained Event under it -- not the stripe
-// mutex, because Mutex_unlock() only decrements nthread_holding, so a
-// continuation dispatched holding stripe->mutex would keep the stripe locked
-// across the codec call and defeat the lock drop in compress_entries(). Not
+// own ProxyMutex and cancelling the retained Event under it. Not
 // worth doing while production never destroys a RamCacheCLFUS -- these live
 // for the lifetime of their StripeSM. Unit tests that construct one directly
 // must init() with compression off and drive compress_entries() synchronously.
@@ -334,6 +332,7 @@ RamCacheCLFUS::get(CryptoHash *key, Ptr<IOBufferData> *ret_data, uint64_t auxkey
   if (!this->_max_bytes) {
     return 0;
   }
+  std::lock_guard lock{this->_mutex};
   this->_decay_epochs();
   int64_t             i = key->slice32(3) % this->_nbuckets;
   RamCacheCLFUSEntry *e = this->_bucket[i].head;
@@ -569,7 +568,7 @@ RamCacheCLFUS::_destroy(RamCacheCLFUSEntry *e)
 }
 
 void
-RamCacheCLFUS::compress_entries(EThread *thread, int do_at_most)
+RamCacheCLFUS::compress_entries(EThread * /* thread ATS_UNUSED */, int do_at_most)
 {
   if (!cache_config_ram_cache_compress) {
     return;
@@ -580,7 +579,7 @@ RamCacheCLFUS::compress_entries(EThread *thread, int do_at_most)
     // The per-thread context failed to allocate, and that failure is sticky
     // for the life of the thread this cache's compressor is pinned to, so no
     // entry can be compressed on this pass or any later one. Skip the pass
-    // rather than walking every entry -- dropping and retaking the stripe lock
+    // rather than walking every entry -- dropping and retaking the lock
     // and allocating a compressBound()-sized buffer for each -- only to fail
     // every time. The entries are left untouched: this says nothing about the
     // data, so they stay eligible. Deliberately not counted in
@@ -591,7 +590,7 @@ RamCacheCLFUS::compress_entries(EThread *thread, int do_at_most)
     return;
   }
 #endif
-  MUTEX_TAKE_LOCK(stripe->mutex, thread);
+  std::unique_lock lock{this->_mutex};
   if (!this->_compressed) {
     this->_compressed  = this->_lru[0].head;
     this->_ncompressed = 0;
@@ -647,7 +646,7 @@ RamCacheCLFUS::compress_entries(EThread *thread, int do_at_most)
       Ptr<IOBufferData> edata = e->data;
       uint32_t          elen  = e->len;
       CryptoHash        key   = e->key;
-      MUTEX_UNTAKE_LOCK(stripe->mutex, thread);
+      lock.unlock();
       b           = static_cast<char *>(ats_malloc(l));
       bool failed = false;
       // Distinguishes a transient, data-independent failure (the codec could
@@ -716,7 +715,7 @@ RamCacheCLFUS::compress_entries(EThread *thread, int do_at_most)
       }
 #endif
       }
-      MUTEX_TAKE_LOCK(stripe->mutex, thread);
+      lock.lock();
       // See if the entry is still around; it may have been freed while the
       // lock was dropped, so this must be checked before anything writes to
       // it (including the failure marking below).
@@ -797,8 +796,6 @@ RamCacheCLFUS::compress_entries(EThread *thread, int do_at_most)
     this->_compressed = e->lru_link.next;
     this->_ncompressed++;
   }
-  MUTEX_UNTAKE_LOCK(stripe->mutex, thread);
-  return;
 }
 
 void
@@ -820,6 +817,7 @@ RamCacheCLFUS::put(CryptoHash *key, IOBufferData *data, uint32_t len, bool copy,
   if (!this->_max_bytes) {
     return 0;
   }
+  std::lock_guard lock{this->_mutex};
   this->_decay_epochs();
   uint32_t            i            = key->slice32(3) % this->_nbuckets;
   RamCacheCLFUSEntry *e            = this->_bucket[i].head;
@@ -1023,6 +1021,7 @@ RamCacheCLFUS::fixup(const CryptoHash *key, uint64_t old_auxkey, uint64_t new_au
   if (!this->_max_bytes) {
     return 0;
   }
+  std::lock_guard     lock{this->_mutex};
   uint32_t            i = key->slice32(3) % this->_nbuckets;
   RamCacheCLFUSEntry *e = this->_bucket[i].head;
   while (e) {
