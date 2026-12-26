@@ -15,8 +15,16 @@
 #
 #######################
 
-add_atsplugin(webp_transform ImageTransform.cc)
-target_link_libraries(webp_transform PRIVATE ImageMagick::Magick++ tscppapi)
+add_atsplugin(webp_transform ImageTransform.cc imagemagick_policy.cc)
+if(NOT TARGET ImageMagick::MagickCore)
+  find_package(ImageMagick COMPONENTS MagickCore REQUIRED)
+endif()
+include(magick_target)
+target_link_libraries(webp_transform PRIVATE ImageMagick::Magick++ ImageMagick::MagickCore tscppapi)
+
+if(BUILD_TESTING)
+  add_subdirectory(unit_tests)
+endif()
 
 # There is a periodic issue with asan errors and imagemagick so disable this test for asan builds to reduce noise
 if(NOT ENABLE_ASAN)

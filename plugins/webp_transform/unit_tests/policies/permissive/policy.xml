@@ -1,0 +1,7 @@
+<policymap>
+  <policy domain="coder" rights="read|write" pattern="*" />
+  <policy domain="module" rights="read|write" pattern="*" />
+  <policy domain="delegate" rights="read|write|execute" pattern="*" />
+  <policy domain="filter" rights="execute" pattern="*" />
+  <policy domain="path" rights="read|write" pattern="*" />
+</policymap>

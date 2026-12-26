@@ -1,0 +1,12 @@
+<policymap>
+  <policy domain="resource" name="width" value="64" />
+  <policy domain="resource" name="height" value="64" />
+  <policy domain="resource" name="area" value="4096" />
+  <policy domain="resource" name="memory" value="1MiB" />
+  <policy domain="resource" name="map" value="1MiB" />
+  <policy domain="resource" name="list-length" value="1" />
+  <policy domain="resource" name="time" value="10" />
+  <policy domain="resource" name="throttle" value="5" />
+  <policy domain="system" name="max-memory-request" value="1MiB" />
+  <policy domain="resource" name="dynamic-throttle" value="1" />
+</policymap>

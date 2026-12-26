@@ -84,6 +84,30 @@ small image declaring very large dimensions cannot decode into an oversized
 pixel buffer. An image that exceeds those limits is passed through in its
 original format rather than converted.
 
+At startup, the plugin also installs a restrictive ImageMagick security policy
+with ``SetMagickSecurityPolicy()``:
+
+* Allows only the coders and modules it uses: read ``JPEG``, ``PNG``, and
+  ``WEBP``, and write ``JPEG`` and ``WEBP``. All other coders (including
+  ``MNG``, ``JNG``, ``GIF``, ``SVG``, ``MSL``, ``TIFF``, and ``BMP``) and
+  modules are denied.
+* Denies external delegates, filters, and file path access.
+* Caps ``list-length`` at ``2`` so single-frame conversions succeed while
+  multi-frame animated inputs are rejected instead of decoded in full.
+* Intersects allowed rights with the host ``policy.xml`` and never re-allows
+  rights that the host denies. If the host denies a format required by the
+  enabled conversion directions, or if post-install verification fails, the
+  plugin logs an error and disables itself.
+* Logs warnings at startup if the host ``policy.xml`` sets lower decode
+  limits (including ``list-length`` below ``2``), a ``time`` limit,
+  ``throttle``, ``dynamic-throttle``, or a ``max-memory-request`` smaller than
+  the plugin's pixel-cache budget.
+
+Because ``SetMagickSecurityPolicy()`` modifies ImageMagick's process-wide
+policy, loading ``webp_transform`` also restricts any other ImageMagick user
+in the same ``traffic_server`` process, such as the experimental ``magick``
+plugin.
+
 Responses that are passed through are not cached. The plugin labels a response
 with the conversion target before the body is available, so a response that
 ends up passed through carries a body in the original encoding. Correcting the
