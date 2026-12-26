@@ -137,6 +137,7 @@ private:
   void                _decay_epochs();
   void                _apply_decay(RamCacheCLFUSEntry *e);
   void                _resize_hashtable();
+  RamCacheCLFUSEntry *_find(const CryptoHash *key, uint64_t auxkey) const;
   void                _victimize(RamCacheCLFUSEntry *e);
   void                _move_compressed(RamCacheCLFUSEntry *e);
   RamCacheCLFUSEntry *_destroy(RamCacheCLFUSEntry *e);

@@ -329,26 +329,35 @@ RamCacheS3FIFO::get(CryptoHash *key, Ptr<IOBufferData> *ret_data, uint64_t auxke
   if (!_max_bytes) {
     return 0;
   }
-  std::lock_guard      lock{_mutex};
-  RamCacheS3FIFOEntry *e = _lookup(key, auxkey);
-  if (e && e->seg != SEG_GHOST) {
+  // A buffer with a copy in it does not change, so it can be copied from without the lock, by a reference to it.
+  Ptr<IOBufferData> stored;
+  uint32_t          len = 0;
+  {
+    std::lock_guard      lock{_mutex};
+    RamCacheS3FIFOEntry *e = _lookup(key, auxkey);
+    if (!e || e->seg == SEG_GHOST) {
+      ts::Metrics::Counter::increment(cache_rsb.ram_cache_misses);
+      ts::Metrics::Counter::increment(_stripe->cache_vol->vol_rsb.ram_cache_misses);
+      return 0;
+    }
     if (e->freq < FREQ_MAX) {
       e->freq++;
     }
     if (e->copy) {
       // For copy entries the stored buffer is an exact-size allocation, so
       // e->size is the data length.
-      (*ret_data) = copy_data_out(e->data.get(), e->size);
+      stored = e->data;
+      len    = e->size;
     } else {
       (*ret_data) = e->data;
     }
-    ts::Metrics::Counter::increment(cache_rsb.ram_cache_hits);
-    ts::Metrics::Counter::increment(_stripe->cache_vol->vol_rsb.ram_cache_hits);
-    return 1;
   }
-  ts::Metrics::Counter::increment(cache_rsb.ram_cache_misses);
-  ts::Metrics::Counter::increment(_stripe->cache_vol->vol_rsb.ram_cache_misses);
-  return 0;
+  if (stored) {
+    (*ret_data) = copy_data_out(stored.get(), len);
+  }
+  ts::Metrics::Counter::increment(cache_rsb.ram_cache_hits);
+  ts::Metrics::Counter::increment(_stripe->cache_vol->vol_rsb.ram_cache_hits);
+  return 1;
 }
 
 int
