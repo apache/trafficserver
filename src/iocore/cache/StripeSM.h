@@ -296,7 +296,7 @@ private:
   /// @internal Clears each directory segment that recovery cannot use safely.
   void _clear_corrupt_dir_segments();
 
-  /** Removes stale directory entries, a share of the segments for each move of the write position.
+  /** @internal Removes stale directory entries, a share of the segments for each move of the write position.
 
     An entry goes stale when the write position passes its document. The phase has only two values, so the entry would look
     valid again when the position passes the same place one pass of the stripe later. Its segment has to be cleaned between
