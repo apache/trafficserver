@@ -990,7 +990,8 @@ CacheVC::openReadStartEarliest(int /* event ATS_UNUSED */, Event * /* e ATS_UNUS
           if (doc1->total_len > 0) {
             od->move_resident_alt = true;
             od->single_doc_key    = doc1->key;
-            dir_assign(&od->single_doc_dir, &dir);
+            // Its body is in the old head. After a collision dir is what the search for the earliest fragment read last.
+            dir_assign(&od->single_doc_dir, &first_dir);
             dir_set_tag(&od->single_doc_dir, od->single_doc_key.slice32(2));
           }
           SET_HANDLER(&CacheVC::openReadVecWrite);
