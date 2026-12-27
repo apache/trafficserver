@@ -237,7 +237,7 @@ struct OpenDirEntry {
   void head_moved(Dir const &from, Dir const &to);
 
   /// Where a head that was read is now, as it can be moved before the writer that read it has the stripe lock again.
-  Dir const &current(Dir const &dir) const;
+  Dir current(Dir const &dir) const;
 };
 
 struct OpenDir {

@@ -697,11 +697,16 @@ TEST_CASE("A writer follows the head that it read", "[cache][evacuation]")
   od.single_doc_dir = from;
   dir_set_tag(&od.single_doc_dir, 7);
 
-  CHECK(dir_offset(&od.current(from)) == dir_offset(&from));
+  auto const offset_now = [&od](Dir const &dir) {
+    Dir const now = od.current(dir);
+    return dir_offset(&now);
+  };
+
+  CHECK(offset_now(from) == dir_offset(&from));
   od.head_moved(from, to);
-  CHECK(dir_offset(&od.current(from)) == dir_offset(&to));
-  CHECK(dir_offset(&od.current(to)) == dir_offset(&to));
-  CHECK(dir_offset(&od.current(other)) == dir_offset(&other));
+  CHECK(offset_now(from) == dir_offset(&to));
+  CHECK(offset_now(to) == dir_offset(&to));
+  CHECK(offset_now(other) == dir_offset(&other));
   CHECK(dir_offset(&od.first_dir) == dir_offset(&other));
   CHECK(dir_offset(&od.single_doc_dir) == dir_offset(&to));
   CHECK(dir_tag(&od.single_doc_dir) == 7);

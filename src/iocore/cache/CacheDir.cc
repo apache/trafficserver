@@ -141,7 +141,7 @@ OpenDirEntry::head_moved(Dir const &from, Dir const &to)
   dir_assign(&moved_to, &to);
 }
 
-Dir const &
+Dir
 OpenDirEntry::current(Dir const &dir) const
 {
   return !dir_is_empty(&moved_from) && dir_is_same_place(&dir, &moved_from) ? moved_to : dir;
