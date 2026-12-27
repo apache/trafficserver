@@ -46,3 +46,32 @@ sessions:
     proxy-response:
       status: 406
       reason: "Transcoding Not Available"
+
+- transactions:
+  - client-request:
+      method: "GET"
+      # The method does not change which versions can frame a chunked body, so
+      # the same HTTP/1.0 rejection has to apply to a GET.
+      version: "1.0"
+      url: /unexpected/chunk/header/get
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Transfer-Encoding, chunked ]
+        - [ uuid, 52 ]
+      content:
+        size: 32
+
+    # This request should not make it to the server, but if it does reply with
+    # a 200 response so that we detect the non-4xx response we expect.
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 16 ]
+        - [ X-Response, "Unexpected origin response." ]
+
+    proxy-response:
+      status: 406
+      reason: "Transcoding Not Available"
