@@ -101,6 +101,9 @@ OpenDir::open_write(CacheVC *cont, int allow_if_writers, int max_writers)
   od->reading_vec           = false;
   od->writing_vec           = false;
   dir_clear(&od->first_dir);
+  dir_clear(&od->single_doc_dir);
+  dir_clear(&od->moved_from);
+  dir_clear(&od->moved_to);
   cont->od           = od;
   cont->write_vector = &od->vector;
   bucket[b].push(od);
@@ -122,6 +125,26 @@ OpenDir::close_write(CacheVC *cont)
   }
   cont->od = nullptr;
   return 0;
+}
+
+void
+OpenDirEntry::head_moved(Dir const &from, Dir const &to)
+{
+  for (Dir *dir : {&first_dir, &single_doc_dir}) {
+    if (!dir_is_empty(dir) && dir_is_same_place(dir, &from)) {
+      auto const tag = dir_tag(dir); // The two are entries for different keys.
+      dir_assign(dir, &to);
+      dir_set_tag(dir, tag);
+    }
+  }
+  dir_assign(&moved_from, &from);
+  dir_assign(&moved_to, &to);
+}
+
+Dir
+OpenDirEntry::current(Dir const &dir) const
+{
+  return !dir_is_empty(&moved_from) && dir_is_same_place(&dir, &moved_from) ? moved_to : dir;
 }
 
 OpenDirEntry *

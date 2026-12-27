@@ -648,6 +648,7 @@ CacheVC::openWriteOverwrite(int event, Event *e)
       goto Lcollision;
     }
     // Still overwrite a corrupt doc in place, but keep get_header and get_single_data from trusting its lengths.
+    dir           = od->current(dir);
     od->first_dir = dir;
     if (doc->magic == DOC_MAGIC) {
       first_buf = buf;
@@ -724,6 +725,7 @@ CacheVC::openWriteStartDone(int event, Event *e)
         goto Lfailure;
       }
       ink_assert(write_vector->count() > 0);
+      dir           = od->current(dir);
       od->first_dir = dir;
       first_dir     = dir;
       if (doc->single_fragment()) {

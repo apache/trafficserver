@@ -1220,6 +1220,9 @@ StripeSM::evacuateDocReadDone(int event, Event *e)
   if (!b) {
     goto Ldone;
   }
+  // Not always the block that the read was started for. That goes when its last reader does, and if the fragment is to be kept
+  // after that it gets another. This moves it for that one too.
+  b->f.done = 1;
   // coverity[Y2K38_SAFETY:FALSE]
   if ((b->f.pinned && !b->readers) && doc->pinned < static_cast<uint32_t>(ink_get_hrtime() / HRTIME_SECOND)) {
     goto Ldone;
@@ -1259,8 +1262,9 @@ StripeSM::evacuateDocReadDone(int event, Event *e)
       b->f.unused = 77;
       goto Ldone;
     }
-    doc_evacuator->key          = ek->key;
-    doc_evacuator->earliest_key = ek->earliest_key;
+    doc_evacuator->key = ek->key;
+    // The first fragment of a body that is only held may yet be kept, and then the rest has to be known to follow it.
+    doc_evacuator->earliest_key = dir_head(&b->dir) ? doc->key : ek->earliest_key;
     DDbg(dbg_ctl_cache_evac, "evacuateDocReadDone key: %X earliest: %X", ek->key.slice32(0), ek->earliest_key.slice32(0));
     b->f.unused = 87;
   }
@@ -1325,10 +1329,11 @@ StripeSM::evacuateWrite(CacheEvacuateDocVC *evacuator, int event, Event *e)
 
   evacuator->agg_len = round_to_approx_size((reinterpret_cast<Doc *>(evacuator->buf->data()))->len);
   this->_write_buffer.add_bytes_pending_aggregation(evacuator->agg_len);
-  /* insert the evacuator after all the other evacuators */
+  // After all the other evacuators, but heads go first. The first fragment of a body needs the head, and what is in the write
+  // buffer now can go over where that was.
   CacheVC *cur   = static_cast<CacheVC *>(this->_write_buffer.get_pending_writers().head);
   CacheVC *after = nullptr;
-  for (; cur && cur->f.evacuator; cur = static_cast<CacheVC *>(cur->link.next)) {
+  for (; cur && cur->f.evacuator && !evacuator->earliest_key.is_zero(); cur = static_cast<CacheVC *>(cur->link.next)) {
     after = cur;
   }
   ink_assert(evacuator->agg_len <= AGG_SIZE);

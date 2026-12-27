@@ -193,6 +193,13 @@ struct Dir {
 #define dir_prev(_e)         (_e)->w[2]
 #define dir_set_prev(_e, _o) (_e)->w[2] = (uint16_t)(_o)
 
+/// Whether two entries name the same place in the stripe, in the same cycle.
+inline bool
+dir_is_same_place(Dir const *a, Dir const *b)
+{
+  return dir_offset(a) == dir_offset(b) && dir_phase(a) == dir_phase(b);
+}
+
 // INKqa11166 - Cache can not store 2 HTTP alternates simultaneously.
 // To allow this, move the vector from the CacheVC to the OpenDirEntry.
 // Each CacheVC now maintains a pointer to this vector. Adding/Deleting
@@ -209,6 +216,8 @@ struct OpenDirEntry {
   Dir      single_doc_dir;                         // Directory for the resident alternate
   Dir      first_dir;                              // Dir for the vector. If empty, a new dir is
                                                    // inserted, otherwise this dir is overwritten
+  Dir      moved_from;                             // Where the head was that was moved last, if any was since
+  Dir      moved_to;                               // there are writers, and where it is now.
   uint16_t num_writers;                            // num of current writers
   uint16_t max_writers;                            // max number of simultaneous writers allowed
   bool     dont_update_directory;                  // if set, the first_dir is not updated.
@@ -223,6 +232,12 @@ struct OpenDirEntry {
   {
     return num_writers > 1;
   }
+
+  /// Follow a head that evacuation has moved. A writer can already have replaced that one, or have yet to read it.
+  void head_moved(Dir const &from, Dir const &to);
+
+  /// Where a head that was read is now, as it can be moved before the writer that read it has the stripe lock again.
+  Dir current(Dir const &dir) const;
 };
 
 struct OpenDir {
