@@ -106,7 +106,7 @@ CacheEvacuateDocVC::evacuateDocDone(int /* event ATS_UNUSED */, Event * /* e ATS
           // writer  exists
           DDbg(dbg_ctl_cache_evac, "overwriting the open directory %X %" PRId64 " %" PRId64, doc->first_key.slice32(0),
                dir_offset(&cod->first_dir), dir_offset(&this->dir));
-          cod->first_dir = this->dir;
+          cod->head_moved(this->overwrite_dir, this->dir);
         }
         if (this->stripe->directory.overwrite(&doc->first_key, this->stripe, &this->dir, &this->overwrite_dir)) {
           int64_t o = dir_offset(&this->overwrite_dir), n = dir_offset(&this->dir);
@@ -115,10 +115,20 @@ CacheEvacuateDocVC::evacuateDocDone(int /* event ATS_UNUSED */, Event * /* e ATS
       } else {
         DDbg(dbg_ctl_cache_evac, "evacuating earliest: %X %" PRId64, doc->key.slice32(0), dir_offset(&this->overwrite_dir));
         ink_assert(dir_compare_tag(&this->overwrite_dir, &doc->key));
-        ink_assert(b->earliest_evacuator == this);
-        this->total_len    += doc->data_len();
-        this->first_key     = doc->first_key;
-        this->earliest_dir  = this->dir;
+        if (b->f.moved) {
+          return free_CacheEvacuateDocVC(this);
+        }
+        // This is not always the block that the fragment was read for. If the last reader left while this waited for room in the
+        // write buffer, and the fragment was to be kept after that, it has another, and maybe another evacuator. The rest of the
+        // body follows the first that gets here, so that takes the block.
+        b->f.moved                  = 1;
+        b->f.done                   = 1;
+        b->evac_frags.key           = this->earliest_key;
+        b->evac_frags.earliest_key  = this->earliest_key;
+        b->earliest_evacuator       = this;
+        this->total_len            += doc->data_len();
+        this->first_key             = doc->first_key;
+        this->earliest_dir          = this->dir;
         if (this->stripe->directory.probe(&this->first_key, this->stripe, &this->dir, &last_collision) > 0) {
           dir_lookaside_insert(b, this->stripe, &this->earliest_dir);
           // read the vector

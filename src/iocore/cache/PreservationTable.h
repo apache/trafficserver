@@ -61,7 +61,8 @@ struct EvacuationBlock {
       unsigned int done          : 1; // has been evacuated
       unsigned int pinned        : 1; // check pinning timeout
       unsigned int evacuate_head : 1; // check pinning timeout
-      unsigned int unused        : 29;
+      unsigned int moved         : 1; // the rest of the body follows earliest_evacuator
+      unsigned int unused        : 28;
     } f;
   };
 
