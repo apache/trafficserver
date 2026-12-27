@@ -387,6 +387,7 @@ Cache::open_read(Continuation *cont, const CacheKey *key, CacheFragType type, st
       goto Lmiss;
     }
     if (!lock.is_locked()) {
+      count_stripe_lock_contention(stripe);
       CONT_SCHED_LOCK_RETRY(c);
       return &c->_action;
     }
@@ -475,6 +476,7 @@ Cache::open_write(Continuation *cont, const CacheKey *key, CacheFragType frag_ty
   }
   if (res < 0) {
     SET_CONTINUATION_HANDLER(c, &CacheVC::openWriteStartBegin);
+    count_stripe_lock_contention(stripe);
     c->trigger = CONT_SCHED_LOCK_RETRY(c);
     return &c->_action;
   }
@@ -595,6 +597,7 @@ Cache::open_read(Continuation *cont, const CacheKey *key, CacheHTTPHdr *request,
     }
     if (!lock.is_locked()) {
       SET_CONTINUATION_HANDLER(c, &CacheVC::openReadStartHead);
+      count_stripe_lock_contention(stripe);
       CONT_SCHED_LOCK_RETRY(c);
       return &c->_action;
     }
@@ -758,6 +761,7 @@ Cache::open_write(Continuation *cont, const CacheKey *key, CacheHTTPInfo *old_in
     }
     // missed lock
     SET_CONTINUATION_HANDLER(c, &CacheVC::openWriteStartDone);
+    count_stripe_lock_contention(stripe);
     CONT_SCHED_LOCK_RETRY(c);
     return &c->_action;
   }

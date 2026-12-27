@@ -194,6 +194,16 @@ extern int cache_config_read_while_writer_max_retries;
     ink_assert(!handler.is<&CacheVC::dead>()); \
   } while (0)
 
+/// Counts a try for the lock of @a stripe that another thread's hold defeated.
+inline void
+count_stripe_lock_contention(StripeSM const *stripe)
+{
+  ts::Metrics::Counter::increment(cache_rsb.stripe_lock_contention);
+  if (stripe->cache_vol) {
+    ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.stripe_lock_contention);
+  }
+}
+
 struct CacheRemoveCont : public Continuation {
   int event_handler(int event, void *data);
 
