@@ -107,6 +107,11 @@ CacheVC::updateVector(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
           SET_HANDLER(&CacheVC::openWriteCloseDir);
           return openWriteCloseDir(EVENT_IMMEDIATE, nullptr);
         }
+      } else if (alternate_index < 0 && !total_len && !f.allow_empty_doc) {
+        // These headers are for a body that has been replaced or evicted, or whose writer aborted. An alternate made of them
+        // would name a body that is not part of this object.
+        SET_HANDLER(&CacheVC::openWriteCloseDir);
+        return openWriteCloseDir(EVENT_IMMEDIATE, nullptr);
       }
       if (update_key == od->single_doc_key && (total_len || f.allow_empty_doc || !vec)) {
         od->move_resident_alt = false;
@@ -724,6 +729,12 @@ CacheVC::openWriteStartDone(int event, Event *e)
         goto Lfailure;
       }
       ink_assert(write_vector->count() > 0);
+      if (f.update) {
+        // A reader that attached to the writer of this body may have got the alternate before the length was known.
+        if (int const index = get_alternate_index(write_vector, update_key); index >= 0) {
+          update_len = write_vector->get(index)->object_size_get();
+        }
+      }
       od->first_dir = dir;
       first_dir     = dir;
       if (doc->single_fragment()) {
