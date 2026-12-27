@@ -53,9 +53,11 @@ struct PolicyInstallResult {
   std::vector<std::string> warnings;
 };
 
-// Build the XML policy string denying coders, modules, delegates, filters, and
-// file paths by default and re-allowing only the intersection of what the
-// plugin uses and what the host policy already permits.
+// Build the XML policy string denying coders, modules (when supported),
+// delegates, filters, and file paths by default and re-allowing only the
+// intersection of what the plugin uses and what the host policy already permits.
+// If max_list_length is 0, the list-length policy element is omitted so an
+// already-stricter host limit is never raised.
 std::string build_security_policy_xml(const PolicyRightsSnapshot &allowed, size_t max_list_length);
 
 // Parse a byte-limit string such as "1MiB", "512MB", or "65536".

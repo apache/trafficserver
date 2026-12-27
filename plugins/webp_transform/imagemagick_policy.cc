@@ -43,6 +43,14 @@
 #pragma GCC diagnostic pop
 #endif
 
+#ifndef ATS_WEBP_HAVE_MODULE_POLICY_DOMAIN
+#if defined(MagickLibVersion) && MagickLibVersion >= 0x69B
+#define ATS_WEBP_HAVE_MODULE_POLICY_DOMAIN 1
+#else
+#define ATS_WEBP_HAVE_MODULE_POLICY_DOMAIN 0
+#endif
+#endif
+
 namespace webp_transform
 {
 namespace
@@ -55,10 +63,23 @@ namespace
   }
 
   bool
+  is_module_authorized(const char *format)
+  {
+#if ATS_WEBP_HAVE_MODULE_POLICY_DOMAIN
+    // RegisterStaticModule() and OpenModule() check ReadPolicyRights | WritePolicyRights,
+    // and IM6/older IsRightsAuthorized() overwrites its result across sequential bit checks.
+    return is_authorized(MagickCore::ModulePolicyDomain, MagickCore::ReadPolicyRights, format) &&
+           is_authorized(MagickCore::ModulePolicyDomain, MagickCore::WritePolicyRights, format);
+#else
+    (void)format;
+    return true;
+#endif
+  }
+
+  bool
   is_coder_and_module_authorized(MagickCore::PolicyRights rights, const char *format)
   {
-    return is_authorized(MagickCore::CoderPolicyDomain, rights, format) &&
-           is_authorized(MagickCore::ModulePolicyDomain, rights, format);
+    return is_authorized(MagickCore::CoderPolicyDomain, rights, format) && is_module_authorized(format);
   }
 
   void
@@ -158,14 +179,23 @@ build_security_policy_xml(const PolicyRightsSnapshot &allowed, size_t max_list_l
   append_format_policy(xml, "coder", "JPEG", allowed.jpeg_read, allowed.jpeg_write);
   append_format_policy(xml, "coder", "PNG", allowed.png_read, false);
   append_format_policy(xml, "coder", "WEBP", allowed.webp_read, allowed.webp_write);
+#if ATS_WEBP_HAVE_MODULE_POLICY_DOMAIN
+  const bool allow_jpeg_module = allowed.jpeg_read || allowed.jpeg_write;
+  const bool allow_png_module  = allowed.png_read;
+  const bool allow_webp_module = allowed.webp_read || allowed.webp_write;
+  // ImageMagick requires read|write on domain="module" to load a module;
+  // coder rules above enforce per-direction read/write restrictions.
   xml << "  <policy domain=\"module\" rights=\"none\" pattern=\"*\" />\n";
-  append_format_policy(xml, "module", "JPEG", allowed.jpeg_read, allowed.jpeg_write);
-  append_format_policy(xml, "module", "PNG", allowed.png_read, false);
-  append_format_policy(xml, "module", "WEBP", allowed.webp_read, allowed.webp_write);
+  append_format_policy(xml, "module", "JPEG", allow_jpeg_module, allow_jpeg_module);
+  append_format_policy(xml, "module", "PNG", allow_png_module, allow_png_module);
+  append_format_policy(xml, "module", "WEBP", allow_webp_module, allow_webp_module);
+#endif
   xml << "  <policy domain=\"delegate\" rights=\"none\" pattern=\"*\" />\n";
   xml << "  <policy domain=\"filter\" rights=\"none\" pattern=\"*\" />\n";
   xml << "  <policy domain=\"path\" rights=\"none\" pattern=\"*\" />\n";
-  xml << "  <policy domain=\"resource\" name=\"list-length\" value=\"" << max_list_length << "\" />\n";
+  if (max_list_length > 0) {
+    xml << "  <policy domain=\"resource\" name=\"list-length\" value=\"" << max_list_length << "\" />\n";
+  }
   xml << "</policymap>\n";
   return xml.str();
 }
@@ -326,17 +356,28 @@ verify_security_policy(const PolicyInstallOptions &opts, const PolicyRightsSnaps
     return false;
   }
 
-  for (MagickCore::PolicyDomain domain : {MagickCore::CoderPolicyDomain, MagickCore::ModulePolicyDomain}) {
-    const char *dname = (domain == MagickCore::CoderPolicyDomain) ? "coder" : "module";
-    if (!check_state(dname, domain, MagickCore::ReadPolicyRights, "JPEG", effective_allowed.jpeg_read) ||
-        !check_state(dname, domain, MagickCore::WritePolicyRights, "JPEG", effective_allowed.jpeg_write) ||
-        !check_state(dname, domain, MagickCore::ReadPolicyRights, "PNG", effective_allowed.png_read) ||
-        !check_state(dname, domain, MagickCore::WritePolicyRights, "PNG", false) ||
-        !check_state(dname, domain, MagickCore::ReadPolicyRights, "WEBP", effective_allowed.webp_read) ||
-        !check_state(dname, domain, MagickCore::WritePolicyRights, "WEBP", effective_allowed.webp_write)) {
-      return false;
-    }
+  if (!check_state("coder", MagickCore::CoderPolicyDomain, MagickCore::ReadPolicyRights, "JPEG", effective_allowed.jpeg_read) ||
+      !check_state("coder", MagickCore::CoderPolicyDomain, MagickCore::WritePolicyRights, "JPEG", effective_allowed.jpeg_write) ||
+      !check_state("coder", MagickCore::CoderPolicyDomain, MagickCore::ReadPolicyRights, "PNG", effective_allowed.png_read) ||
+      !check_state("coder", MagickCore::CoderPolicyDomain, MagickCore::WritePolicyRights, "PNG", false) ||
+      !check_state("coder", MagickCore::CoderPolicyDomain, MagickCore::ReadPolicyRights, "WEBP", effective_allowed.webp_read) ||
+      !check_state("coder", MagickCore::CoderPolicyDomain, MagickCore::WritePolicyRights, "WEBP", effective_allowed.webp_write)) {
+    return false;
   }
+
+#if ATS_WEBP_HAVE_MODULE_POLICY_DOMAIN
+  const bool allow_jpeg_module = effective_allowed.jpeg_read || effective_allowed.jpeg_write;
+  const bool allow_png_module  = effective_allowed.png_read;
+  const bool allow_webp_module = effective_allowed.webp_read || effective_allowed.webp_write;
+  if (!check_state("module", MagickCore::ModulePolicyDomain, MagickCore::ReadPolicyRights, "JPEG", allow_jpeg_module) ||
+      !check_state("module", MagickCore::ModulePolicyDomain, MagickCore::WritePolicyRights, "JPEG", allow_jpeg_module) ||
+      !check_state("module", MagickCore::ModulePolicyDomain, MagickCore::ReadPolicyRights, "PNG", allow_png_module) ||
+      !check_state("module", MagickCore::ModulePolicyDomain, MagickCore::WritePolicyRights, "PNG", allow_png_module) ||
+      !check_state("module", MagickCore::ModulePolicyDomain, MagickCore::ReadPolicyRights, "WEBP", allow_webp_module) ||
+      !check_state("module", MagickCore::ModulePolicyDomain, MagickCore::WritePolicyRights, "WEBP", allow_webp_module)) {
+    return false;
+  }
+#endif
 
   static constexpr const char *DENIED_CODERS[] = {
     "MNG", "JNG", "GIF",  "SVG",   "MSL", "TIFF", "BMP",   "EPHEMERAL", "XC",
@@ -349,6 +390,7 @@ verify_security_policy(const PolicyInstallOptions &opts, const PolicyRightsSnaps
     }
   }
 
+#if ATS_WEBP_HAVE_MODULE_POLICY_DOMAIN
   static constexpr const char *DENIED_MODULES[] = {"GIF", "SVG", "TIFF"};
   for (const char *module : DENIED_MODULES) {
     if (!check_state("module read", MagickCore::ModulePolicyDomain, MagickCore::ReadPolicyRights, module, false) ||
@@ -356,6 +398,7 @@ verify_security_policy(const PolicyInstallOptions &opts, const PolicyRightsSnaps
       return false;
     }
   }
+#endif
 
   if (!check_state("delegate execute", MagickCore::DelegatePolicyDomain, MagickCore::ExecutePolicyRights, "*", false) ||
       !check_state("delegate read", MagickCore::DelegatePolicyDomain, MagickCore::ReadPolicyRights, "*", false) ||
@@ -397,7 +440,14 @@ install_and_verify_security_policy(const PolicyInstallOptions &opts)
   // Inspect host resource limits before applying plugin limits or policy.
   result.warnings = collect_host_policy_warnings(opts);
 
-  std::string                xml       = build_security_policy_xml(host_rights, opts.max_list_length);
+  // Never raise an already-stricter host list-length limit.
+  MagickCore::MagickSizeType host_list_length = MagickCore::GetMagickResourceLimit(MagickCore::ListLengthResource);
+  size_t                     xml_list_length  = (host_list_length > opts.max_list_length) ? opts.max_list_length : 0;
+  PolicyInstallOptions       verify_opts      = opts;
+  verify_opts.max_list_length =
+    (host_list_length < opts.max_list_length) ? static_cast<size_t>(host_list_length) : opts.max_list_length;
+
+  std::string                xml       = build_security_policy_xml(host_rights, xml_list_length);
   MagickCore::ExceptionInfo *exception = MagickCore::AcquireExceptionInfo();
   if (exception == nullptr) {
     result.error = "failed to allocate ImageMagick ExceptionInfo";
@@ -410,11 +460,13 @@ install_and_verify_security_policy(const PolicyInstallOptions &opts)
   MagickCore::DestroyExceptionInfo(exception);
 
   if (had_error) {
-    result.error = reason.empty() ? "SetMagickSecurityPolicy() failed" : ("SetMagickSecurityPolicy() failed: " + reason);
+    result.error = reason.empty() ? "SetMagickSecurityPolicy() failed (ImageMagick < 6.9.13-0 / < 7.1.1-21 rejects runtime "
+                                    "policies when a host policy.xml already defines rules)" :
+                                    ("SetMagickSecurityPolicy() failed: " + reason);
     return result;
   }
 
-  if (!verify_security_policy(opts, host_rights, result.error)) {
+  if (!verify_security_policy(verify_opts, host_rights, result.error)) {
     return result;
   }
 

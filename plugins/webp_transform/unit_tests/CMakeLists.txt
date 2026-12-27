@@ -18,6 +18,11 @@
 add_executable(test_imagemagick_policy test_imagemagick_policy.cc ${CMAKE_CURRENT_SOURCE_DIR}/../imagemagick_policy.cc)
 target_include_directories(test_imagemagick_policy PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(test_imagemagick_policy PRIVATE ImageMagick::Magick++ ImageMagick::MagickCore Catch2::Catch2WithMain)
+if(HAVE_IMAGEMAGICK_MODULE_POLICY_DOMAIN)
+  target_compile_definitions(test_imagemagick_policy PRIVATE ATS_WEBP_HAVE_MODULE_POLICY_DOMAIN=1)
+else()
+  target_compile_definitions(test_imagemagick_policy PRIVATE ATS_WEBP_HAVE_MODULE_POLICY_DOMAIN=0)
+endif()
 
 add_test(
   NAME test_imagemagick_policy_default
@@ -55,14 +60,16 @@ set_tests_properties(
   PROPERTIES ENVIRONMENT "MAGICK_CONFIGURE_PATH=${CMAKE_CURRENT_SOURCE_DIR}/policies/deny_webp_read"
 )
 
-add_test(
-  NAME test_webp_transform_policy_host_denies_module_png
-  COMMAND test_imagemagick_policy "[host-deny-module-png]"
-)
-set_tests_properties(
-  test_webp_transform_policy_host_denies_module_png
-  PROPERTIES ENVIRONMENT "MAGICK_CONFIGURE_PATH=${CMAKE_CURRENT_SOURCE_DIR}/policies/deny_module_png"
-)
+if(HAVE_IMAGEMAGICK_MODULE_POLICY_DOMAIN)
+  add_test(
+    NAME test_webp_transform_policy_host_denies_module_png
+    COMMAND test_imagemagick_policy "[host-deny-module-png]"
+  )
+  set_tests_properties(
+    test_webp_transform_policy_host_denies_module_png
+    PROPERTIES ENVIRONMENT "MAGICK_CONFIGURE_PATH=${CMAKE_CURRENT_SOURCE_DIR}/policies/deny_module_png"
+  )
+endif()
 
 add_test(
   NAME test_webp_transform_policy_host_denies_webp_write
@@ -70,5 +77,14 @@ add_test(
 )
 set_tests_properties(
   test_webp_transform_policy_host_denies_webp_write
+  PROPERTIES ENVIRONMENT "MAGICK_CONFIGURE_PATH=${CMAKE_CURRENT_SOURCE_DIR}/policies/deny_webp_write"
+)
+
+add_test(
+  NAME test_webp_transform_policy_host_denies_webp_write_jpeg_only
+  COMMAND test_imagemagick_policy "[host-deny-webp-write-jpeg-only]"
+)
+set_tests_properties(
+  test_webp_transform_policy_host_denies_webp_write_jpeg_only
   PROPERTIES ENVIRONMENT "MAGICK_CONFIGURE_PATH=${CMAKE_CURRENT_SOURCE_DIR}/policies/deny_webp_write"
 )

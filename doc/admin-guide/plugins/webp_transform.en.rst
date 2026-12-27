@@ -103,6 +103,18 @@ with ``SetMagickSecurityPolicy()``:
   ``throttle``, ``dynamic-throttle``, or a ``max-memory-request`` smaller than
   the plugin's pixel-cache budget.
 
+Supported ImageMagick versions:
+
+* ``SetMagickSecurityPolicy()`` requires ImageMagick 6 >= 6.9.10 or
+  ImageMagick 7 >= 7.0.10 (checked at build time).
+* ``module`` domain rules require ImageMagick 6 >= 6.9.10-11 or
+  ImageMagick 7 >= 7.0.8-11 (automatically omitted on older releases that lack
+  ``ModulePolicyDomain``).
+* Layering a runtime policy over a non-empty host ``policy.xml`` requires
+  ImageMagick 6 >= 6.9.13-0 or ImageMagick 7 >= 7.1.1-21; older releases reject
+  runtime policies when a host ``policy.xml`` already defines rules, causing
+  the plugin to fail closed and disable itself.
+
 Because ``SetMagickSecurityPolicy()`` modifies ImageMagick's process-wide
 policy, loading ``webp_transform`` also restricts any other ImageMagick user
 in the same ``traffic_server`` process, such as the experimental ``magick``
