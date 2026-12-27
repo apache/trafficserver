@@ -81,7 +81,7 @@ constexpr char SSL_OP_HANDSHAKE = 0x16;
 // All in all: 1500 - 40 (IP) - 20 (TCP) - 40 (TCP options) - TLS overhead (60-100)
 // For larger records, the size is determined by TLS protocol record size
 constexpr uint32_t SSL_DEF_TLS_RECORD_SIZE           = 1300; // 1500 - 40 (IP) - 20 (TCP) - 40 (TCP options) - TLS overhead (60-100)
-constexpr uint32_t SSL_MAX_TLS_RECORD_SIZE           = 16383; // 2^14 - 1
+constexpr uint32_t SSL_MAX_TLS_RECORD_SIZE           = SSL3_RT_MAX_PLAIN_LENGTH; // 2^14, RFC 8446 section 5.1
 constexpr int64_t  SSL_DEF_TLS_RECORD_BYTE_THRESHOLD = 1000000;
 constexpr int      SSL_DEF_TLS_RECORD_MSEC_THRESHOLD = 1000;
 
