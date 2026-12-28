@@ -85,7 +85,7 @@ DbgCtl dbg_ctl_cache_agg{"cache_agg"};
 
 static void init_document(CacheVC const *vc, Doc *doc, int const len);
 static void update_document_key(CacheVC *vc, Doc *doc);
-static void update_header_info(CacheVC *vc, Doc *doc);
+static void write_header(CacheVC *vc, char *to);
 static int  evacuate_fragments(CacheKey *key, CacheKey *earliest_key, int force, StripeSM *stripe);
 
 struct StripeInitInfo {
@@ -755,18 +755,48 @@ StripeSM::dir_init_done(int /* event ATS_UNUSED */, void * /* data ATS_UNUSED */
    eventProcessor.schedule_xxx().
    */
 int
-StripeSM::aggWriteDone(int event, Event *e)
+StripeSM::aggWriteDone(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
 {
-  cancel_trigger();
+  Queue<CacheVC, Continuation::Link_link> tocall;
+  {
+    SCOPED_MUTEX_LOCK(stripe_lock, mutex, this_ethread());
+    cancel_trigger();
 
-  // ensure we have the waiting_dir_sync lock if we intend to call it later
-  // retaking the current mutex recursively is a NOOP
-  // Not STRIPE_TRY_LOCK: while a dir sync waits, the mutex taken is the sync's, not this stripe's.
-  CACHE_TRY_LOCK(lock, dir_sync_waiting ? waiting_dir_sync->mutex : mutex, mutex->thread_holding);
-  if (!lock.is_locked()) {
-    eventProcessor.schedule_in(this, HRTIME_MSECONDS(cache_config_mutex_retry_delay));
-    return EVENT_CONT;
+    // ensure we have the waiting_dir_sync lock if we intend to call it later
+    // retaking the current mutex recursively is a NOOP
+    // Not STRIPE_TRY_LOCK: while a dir sync waits, the mutex taken is the sync's, not this stripe's.
+    CACHE_TRY_LOCK(lock, dir_sync_waiting ? waiting_dir_sync->mutex : mutex, mutex->thread_holding);
+    if (!lock.is_locked()) {
+      eventProcessor.schedule_in(&_write_finisher, HRTIME_MSECONDS(cache_config_mutex_retry_delay));
+      return EVENT_CONT;
+    }
+    this->_finish_write();
+    if (!is_io_in_progress() && (this->_write_buffer.get_pending_writers().head || sync.head)) {
+      this->_fill_and_write(tocall);
+    }
+    _unfinished_copies.fetch_add(1); // So that none of the copies below is the last, and this starts the next write itself.
   }
+
+  while (true) {
+    while (CacheVC *c = tocall.dequeue()) {
+      c->copy_to_write_buffer();
+      eventProcessor.schedule_imm(c, ET_CALL, AIO_EVENT_DONE);
+    }
+    if (!this->_is_last_copy()) {
+      return EVENT_CONT;
+    }
+    SCOPED_MUTEX_LOCK(stripe_lock, mutex, this_ethread());
+    if (is_io_in_progress()) {
+      return EVENT_CONT;
+    }
+    this->_fill_and_write(tocall);
+    _unfinished_copies.fetch_add(1);
+  }
+}
+
+void
+StripeSM::_finish_write()
+{
   if (io.ok()) {
     directory.header->last_write_pos  = directory.header->write_pos;
     directory.header->write_pos      += io.aiocb.aio_nbytes;
@@ -816,10 +846,6 @@ StripeSM::aggWriteDone(int event, Event *e)
     waiting_dir_sync->handleEvent(EVENT_IMMEDIATE, nullptr);
     waiting_dir_sync = nullptr;
   }
-  if (this->_write_buffer.get_pending_writers().head || sync.head) {
-    return aggWrite(event, e);
-  }
-  return EVENT_CONT;
 }
 
 /* NOTE: This state can be called by an AIO thread, so DON'T DON'T
@@ -832,9 +858,27 @@ StripeSM::aggWriteDone(int event, Event *e)
 int
 StripeSM::aggWrite(int event, void * /* e ATS_UNUSED */)
 {
+  Queue<CacheVC, Continuation::Link_link> tocall;
+  int                                     ret = EVENT_CONT;
+
+  this->_fill_and_write(tocall);
+  while (CacheVC *c = tocall.dequeue()) {
+    if (event == EVENT_CALL && c->mutex->thread_holding == mutex->thread_holding) {
+      ret = EVENT_RETURN; // This copies its document as soon as it has given back the lock.
+    } else {
+      // There are seldom others, and to leave the copy to one whose thread is busy would hold up the stripe.
+      c->copy_to_write_buffer();
+      eventProcessor.schedule_imm(c, ET_CALL, AIO_EVENT_DONE);
+    }
+  }
+  return ret;
+}
+
+void
+StripeSM::_fill_and_write(Queue<CacheVC, Continuation::Link_link> &tocall)
+{
   ink_assert(!is_io_in_progress());
 
-  Que(CacheVC, link) tocall;
   CacheVC *c;
 
   cancel_trigger();
@@ -845,7 +889,7 @@ Lagain:
   // if we got nothing...
   if (this->_write_buffer.is_empty()) {
     if (!this->_write_buffer.get_pending_writers().head && !sync.head) { // nothing to get
-      return EVENT_CONT;
+      return;
     }
     if (directory.header->write_pos == start) {
       // write aggregation too long, bad bad, punt on everything.
@@ -856,7 +900,7 @@ Lagain:
         this->_write_buffer.add_bytes_pending_aggregation(-c->agg_len);
         eventProcessor.schedule_imm(c, ET_CALL, AIO_EVENT_DONE);
       }
-      return EVENT_CONT;
+      return;
     }
     // start back
     if (this->get_pending_writers().head) {
@@ -868,11 +912,11 @@ Lagain:
   // evacuate space
   off_t end = directory.header->write_pos + this->_write_buffer.get_buffer_pos() + EVACUATION_SIZE;
   if (evac_range(directory.header->write_pos, end, !directory.header->phase) < 0) {
-    goto Lwait;
+    return;
   }
   if (end > skip + len) {
     if (evac_range(start, start + (end - (skip + len)), directory.header->phase) < 0) {
-      goto Lwait;
+      return;
     }
   }
 
@@ -880,7 +924,11 @@ Lagain:
   // write down the aggregation in whatever size it is.
   if (this->_write_buffer.get_buffer_pos() < AGG_HIGH_WATER && !this->_write_buffer.get_pending_writers().head && !sync.head &&
       !dir_sync_waiting) {
-    goto Lwait;
+    return;
+  }
+
+  if (this->_must_wait_for_copies()) {
+    return;
   }
 
   // write sync marker
@@ -903,26 +951,14 @@ Lagain:
   io.aiocb.aio_offset = directory.header->write_pos;
   io.aiocb.aio_buf    = this->_write_buffer.get_buffer();
   io.aiocb.aio_nbytes = this->_write_buffer.get_buffer_pos();
-  io.action           = this;
+  io.action           = &_write_finisher;
   /*
     Callback on AIO thread so that we can issue a new write ASAP
     as all writes are serialized in the volume.  This is not necessary
     for reads proceed independently.
    */
   io.thread = AIO_CALLBACK_THREAD_AIO;
-  SET_HANDLER(&StripeSM::aggWriteDone);
   ink_aio_write(&io);
-
-Lwait:
-  int ret = EVENT_CONT;
-  while ((c = tocall.dequeue())) {
-    if (event == EVENT_CALL && c->mutex->thread_holding == mutex->thread_holding) {
-      ret = EVENT_RETURN;
-    } else {
-      eventProcessor.schedule_imm(c, ET_CALL, AIO_EVENT_DONE);
-    }
-  }
-  return ret;
 }
 
 void
@@ -943,6 +979,7 @@ StripeSM::aggregate_pending_writes(Queue<CacheVC, Continuation::Link_link> &toca
     CacheVC *n = static_cast<CacheVC *>(c->link.next);
     this->_write_buffer.get_pending_writers().dequeue();
     if (c->f.sync && c->f.use_first_key) {
+      c->copy_to_write_buffer(); // It is not called before this is on disk.
       CacheVC *last = this->sync.tail;
       while (last && UINT_WRAP_LT(c->write_serial, last->write_serial)) {
         last = static_cast<CacheVC *>(last->link.prev);
@@ -1028,7 +1065,9 @@ StripeSM::_copy_writer_to_aggregation(CacheVC *vc)
   // update the new_info object_key, and total_len and dirinfo
   if (vc->header_len) {
     ink_assert(vc->f.use_first_key);
-    update_header_info(vc, doc);
+    if (!vc->header_buf) {
+      write_header(vc, doc->hdr());
+    }
     // the single fragment flag is not used in the write call.
     // putting it in for completeness.
     vc->f.single_fragment = doc->single_fragment();
@@ -1042,11 +1081,13 @@ StripeSM::_copy_writer_to_aggregation(CacheVC *vc)
 
     if (vc->f.rewrite_resident_alt) {
       doc->set_data(vc->write_len, res_alt_blk, 0);
-    } else {
-      doc->set_data(vc->write_len, vc->blocks.get(), vc->offset);
     }
   }
-  if (cache_config_enable_checksum) {
+  if (vc->header_buf || (vc->write_len && !vc->f.rewrite_resident_alt)) {
+    vc->agg_doc = doc;
+    _unfinished_copies.fetch_add(1);
+  }
+  if (cache_config_enable_checksum && !vc->agg_doc) {
     doc->calculate_checksum();
   }
   if (vc->frag_type == CACHE_FRAG_TYPE_HTTP && vc->f.single_fragment) {
@@ -1098,7 +1139,7 @@ update_document_key(CacheVC *vc, Doc *doc)
 }
 
 static void
-update_header_info(CacheVC *vc, Doc *doc)
+write_header(CacheVC *vc, char *to)
 {
   if (vc->frag_type == CACHE_FRAG_TYPE_HTTP) {
     ink_assert(vc->write_vector->count() > 0);
@@ -1113,11 +1154,69 @@ update_header_info(CacheVC *vc, Doc *doc)
       CacheHTTPInfo *http_info = vc->write_vector->get(vc->alternate_index);
       http_info->object_size_set(vc->total_len);
     }
-    ink_assert(!(((uintptr_t)&doc->hdr()[0]) & HDR_PTR_ALIGNMENT_MASK));
-    ink_assert(vc->header_len == vc->write_vector->marshal(doc->hdr(), vc->header_len));
+    ink_assert(!(reinterpret_cast<uintptr_t>(to) & HDR_PTR_ALIGNMENT_MASK));
+    ink_assert(vc->header_len == vc->write_vector->marshal(to, vc->header_len));
   } else {
-    memcpy(doc->hdr(), vc->header_to_write, vc->header_len);
+    memcpy(to, vc->header_to_write, vc->header_len);
   }
+}
+
+bool
+StripeSM::_must_wait_for_copies()
+{
+  // Say so before the count is looked at: whichever of this and _is_last_copy() is later sees what the other did.
+  _is_write_waiting.store(true);
+  if (_unfinished_copies.load() != 0) {
+    return true;
+  }
+  _is_write_waiting.store(false);
+  return false;
+}
+
+bool
+StripeSM::_is_last_copy()
+{
+  return _unfinished_copies.fetch_sub(1) == 1 && _is_write_waiting.exchange(false);
+}
+
+void
+StripeSM::finish_copy()
+{
+  if (this->_is_last_copy()) {
+    _write_starter.start(EVENT_NONE, nullptr);
+  }
+}
+
+StripeSM::WriteFinisher::WriteFinisher(StripeSM *stripe) : Continuation(new_ProxyMutex()), _stripe(stripe)
+{
+  SET_HANDLER(&WriteFinisher::finish);
+}
+
+int
+StripeSM::WriteFinisher::finish(int event, void *data)
+{
+  return _stripe->aggWriteDone(event, static_cast<Event *>(data));
+}
+
+StripeSM::WriteStarter::WriteStarter(StripeSM *stripe) : Continuation(new_ProxyMutex()), _stripe(stripe)
+{
+  SET_HANDLER(&WriteStarter::start);
+}
+
+int
+StripeSM::WriteStarter::start(int /* event ATS_UNUSED */, void * /* data ATS_UNUSED */)
+{
+  STRIPE_TRY_LOCK(lock, _stripe, this_ethread());
+  if (!lock.is_locked()) {
+    // The disk is idle until this has the lock, so do not wait for long as others do.
+    count_stripe_lock_contention(_stripe);
+    this_ethread()->schedule_imm_local(this);
+    return EVENT_CONT;
+  }
+  if (!_stripe->is_io_in_progress()) {
+    _stripe->aggWrite(EVENT_NONE, nullptr);
+  }
+  return EVENT_DONE;
 }
 
 void
@@ -1366,6 +1465,11 @@ StripeSM::add_writer(CacheVC *vc)
       this->get_pending_writers().push(vc);
     } else {
       this->get_pending_writers().enqueue(vc);
+      // Many can wait for a disk write, and marshalling takes long. So this does it in the hold of its own that it has now.
+      if (vc->header_len && vc->frag_type == CACHE_FRAG_TYPE_HTTP && this->is_io_in_progress()) {
+        vc->header_buf = new_IOBufferData(iobuffer_size_to_index(vc->header_len, MAX_BUFFER_SIZE_INDEX), MEMALIGNED);
+        write_header(vc, vc->header_buf->data());
+      }
     }
   }
 

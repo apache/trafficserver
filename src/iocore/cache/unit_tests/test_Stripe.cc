@@ -27,9 +27,11 @@
 #include "../P_CacheInternal.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 // Required by main.h
 int  cache_vols           = 1;
@@ -267,6 +269,236 @@ TEST_CASE("aggWrite behavior with f.evacuator unset")
 
     cache_config_enable_checksum = false;
   }
+}
+
+namespace
+{
+/// Makes the copy of a writer on an event thread, as the event loop is needed to try again for a busy stripe lock.
+class Copier : public Continuation
+{
+public:
+  explicit Copier(CacheVC &vc) : Continuation(new_ProxyMutex()), _vc(vc) { SET_HANDLER(&Copier::copy); }
+
+  void
+  run_and_wait()
+  {
+    eventProcessor.schedule_imm(this, ET_CALL);
+    _is_done.wait(false);
+  }
+
+private:
+  int
+  copy(int /* event ATS_UNUSED */, void * /* data ATS_UNUSED */)
+  {
+    _vc.copy_to_write_buffer();
+    _is_done = true;
+    _is_done.notify_one();
+    return EVENT_DONE;
+  }
+
+  CacheVC          &_vc;
+  std::atomic<bool> _is_done{false};
+};
+
+constexpr bool LOCK_IS_BUSY    = true;  ///< Another thread has the stripe lock when the last copy is finished.
+constexpr bool LOCK_IS_FREE    = false; ///< Nothing has the stripe lock then.
+constexpr bool HAS_CHECKSUM    = true;  ///< Checksums are enabled.
+constexpr bool HAS_NO_CHECKSUM = false; ///< Checksums are not enabled.
+
+constexpr bool WAITS         = true;  ///< A disk write is in progress when the writer comes.
+constexpr bool DOES_NOT_WAIT = false; ///< No disk write is in progress then.
+
+struct CopyCase {
+  char const *description;  ///< What the case exercises.
+  int         last;         ///< The writer that is the last to copy its data.
+  bool        is_lock_busy; ///< Whether the stripe lock is busy when it has.
+  bool        has_checksum; ///< Whether checksums are enabled.
+};
+} // namespace
+
+TEST_CASE("The disk write starts once the last writer has copied its data")
+{
+  auto const test = GENERATE(values<CopyCase>({
+    {"in the order of the documents", 1, LOCK_IS_FREE, HAS_NO_CHECKSUM},
+    {"in another order",              0, LOCK_IS_FREE, HAS_NO_CHECKSUM},
+    {"with checksums",                1, LOCK_IS_FREE, HAS_CHECKSUM   },
+    {"while the stripe is busy",      1, LOCK_IS_BUSY, HAS_NO_CHECKSUM},
+  }));
+  CAPTURE(test.description);
+
+  CacheDisk disk;
+  init_disk(disk);
+  StripeSM           stripe{&disk, 10, 0};
+  StripeHeaderFooter header;
+  CacheVol           cache_vol;
+  auto              *file{init_stripe_for_writing(stripe, header, cache_vol)};
+  cache_rsb.stripe_lock_contention         = ts::Metrics::Counter::createPtr("unit_test.stripe.lock_contention");
+  cache_vol.vol_rsb.stripe_lock_contention = cache_rsb.stripe_lock_contention;
+  cache_config_enable_checksum             = test.has_checksum;
+  header.sync_serial = header.write_serial = 10;
+
+  constexpr int         WRITERS       = 3;
+  constexpr int         SYNC_WRITER   = 2; // Makes a buffer that is not full go to disk.
+  constexpr char const *DATA[WRITERS] = {"one", "two", "syn"};
+  WaitingVC             vcs[WRITERS]  = {&stripe, &stripe, &stripe};
+  off_t const           position      = header.write_pos;
+  for (int i = 0; i < WRITERS; ++i) {
+    vcs[i].set_test_data(DATA[i], 4);
+    vcs[i].set_write_len(4);
+    vcs[i].set_agg_len(stripe.round_to_approx_size(4 + sizeof(Doc)));
+    vcs[i].f.sync = vcs[i].f.use_first_key = i == SYNC_WRITER;
+    vcs[i].mutex                           = stripe.mutex; // So that aggWrite() takes each for its caller, which copies its own.
+    REQUIRE(stripe.add_writer(&vcs[i]));
+  }
+  {
+    SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
+    CHECK(stripe.aggWrite(EVENT_CALL, nullptr) == EVENT_RETURN);
+    CHECK(!stripe.is_io_in_progress());
+  }
+  CHECK(vcs[0].agg_doc != nullptr);
+  CHECK(vcs[1].agg_doc != nullptr);
+  CHECK(vcs[SYNC_WRITER].agg_doc == nullptr);
+
+  Copier{vcs[1 - test.last]}.run_and_wait();
+  {
+    SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
+    CHECK(!stripe.is_io_in_progress());
+    CHECK(header.write_pos == position);
+    if (test.is_lock_busy) {
+      Copier{vcs[test.last]}.run_and_wait();
+      CHECK(!stripe.is_io_in_progress());
+    }
+  }
+  if (!test.is_lock_busy) {
+    Copier{vcs[test.last]}.run_and_wait();
+  }
+  vcs[SYNC_WRITER].wait_for_callback(); // It is called when its document is on disk.
+
+  SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
+  for (int i = 0; i < WRITERS; ++i) {
+    CAPTURE(i);
+    struct {
+      Doc  doc;
+      char data[4];
+    } found{};
+    REQUIRE(pread(fileno(file), static_cast<void *>(&found), sizeof(Doc) + 4, position + i * vcs[i].agg_len) == sizeof(Doc) + 4);
+    CHECK(found.doc.magic == DOC_MAGIC);
+    CHECK(std::strncmp(found.data, DATA[i], 4) == 0);
+    CHECK(found.doc.checksum == (test.has_checksum ? DATA[i][0] + DATA[i][1] + DATA[i][2] : DOC_NO_CHECKSUM));
+  }
+  cache_config_enable_checksum = false;
+}
+
+TEST_CASE("The end of a disk write starts the next one once it has copied what waited")
+{
+  CacheDisk disk;
+  init_disk(disk);
+  StripeSM           stripe{&disk, 10, 0};
+  StripeHeaderFooter header;
+  CacheVol           cache_vol;
+  auto              *file{init_stripe_for_writing(stripe, header, cache_vol)};
+  header.agg_pos = header.write_pos;
+
+  constexpr int         WRITERS       = 2;
+  constexpr int         SYNC_WRITER   = 1; // Makes a buffer that is not full go to disk.
+  constexpr char const *DATA[WRITERS] = {"one", "syn"};
+  WaitingVC             vcs[WRITERS]  = {&stripe, &stripe};
+  off_t const           position      = header.write_pos;
+  {
+    SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
+    stripe.io.aiocb.aio_fildes = stripe.fd;
+    stripe.io.aiocb.aio_nbytes = stripe.io.aio_result = 0;
+    for (int i = 0; i < WRITERS; ++i) {
+      vcs[i].set_test_data(DATA[i], 4);
+      vcs[i].set_write_len(4);
+      vcs[i].set_agg_len(stripe.round_to_approx_size(4 + sizeof(Doc)));
+      vcs[i].f.sync = vcs[i].f.use_first_key = i == SYNC_WRITER;
+      REQUIRE(stripe.add_writer(&vcs[i]));
+    }
+  }
+  stripe.aggWriteDone(AIO_EVENT_DONE, nullptr);
+  {
+    SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
+    REQUIRE(header.agg_pos == position + vcs[0].agg_len + vcs[1].agg_len);
+  }
+  for (auto &vc : vcs) {
+    vc.wait_for_callback();
+  }
+
+  SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
+  for (int i = 0; i < WRITERS; ++i) {
+    char found[4] = {};
+    REQUIRE(pread(fileno(file), found, 4, position + i * vcs[0].agg_len + sizeof(Doc)) == 4);
+    CHECK(std::strncmp(found, DATA[i], 4) == 0);
+  }
+}
+
+TEST_CASE("The headers of a document are the same whether or not it waits for a disk write")
+{
+  bool const waits = GENERATE(WAITS, DOES_NOT_WAIT);
+  CAPTURE(waits);
+
+  CacheDisk disk;
+  init_disk(disk);
+  StripeSM           stripe{&disk, 10, 0};
+  StripeHeaderFooter header;
+  CacheVol           cache_vol;
+  init_stripe_for_writing(stripe, header, cache_vol);
+  header.agg_pos = header.write_pos;
+
+  cache_rsb.hdr_vector_marshal = ts::Metrics::Counter::createPtr("unit_test.hdr.vector_marshal");
+  cache_rsb.hdr_marshal        = ts::Metrics::Counter::createPtr("unit_test.hdr.marshal");
+  cache_rsb.hdr_marshal_bytes  = ts::Metrics::Counter::createPtr("unit_test.hdr.marshal_bytes");
+
+  HTTPInfo info;
+  info.create();
+  build_hdrs(info, "http://www.example.com/headers");
+  CacheHTTPInfoVector vector;
+  vector.insert(&info);
+
+  WaitingVC vc{&stripe};
+  vc.set_test_data("yay", 4);
+  vc.set_write_len(4);
+  vc.set_header_len(vector.marshal_length());
+  vc.set_agg_len(stripe.round_to_approx_size(vc.header_len + 4 + sizeof(Doc)));
+  vc.frag_type       = CACHE_FRAG_TYPE_HTTP;
+  vc.write_vector    = &vector;
+  vc.alternate_index = 0;
+  vc.f.use_first_key = 1;
+  rand_CacheKey(&vc.first_key);
+  rand_CacheKey(&vc.earliest_key);
+  {
+    SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
+    if (waits) {
+      stripe.io.aiocb.aio_fildes = stripe.fd;
+      stripe.io.aiocb.aio_nbytes = stripe.io.aio_result = 0;
+    }
+    REQUIRE(stripe.add_writer(&vc));
+    CHECK((vc.header_buf != nullptr) == waits);
+    if (!waits) {
+      stripe.aggWrite(EVENT_NONE, nullptr);
+    }
+  }
+  if (waits) {
+    stripe.aggWriteDone(AIO_EVENT_DONE, nullptr);
+  }
+  vc.wait_for_callback();
+  CHECK(vc.agg_doc == nullptr);
+  CHECK(!vc.header_buf);
+
+  // There is padding that is never set. It is where these differ.
+  std::vector<char> expected(vc.header_len, '\0'), other(vc.header_len, '\xff'), found(sizeof(Doc) + vc.header_len + 4);
+  REQUIRE(vector.marshal(expected.data(), vc.header_len) == vc.header_len);
+  REQUIRE(vector.marshal(other.data(), vc.header_len) == vc.header_len);
+  SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
+  REQUIRE(stripe.copy_from_aggregate_write_buffer(found.data(), vc.dir, found.size()));
+  int differences = 0;
+  for (int i = 0; i < vc.header_len; ++i) {
+    differences += expected[i] == other[i] && found[sizeof(Doc) + i] != expected[i];
+  }
+  CHECK(differences == 0);
+  CHECK(std::strncmp(found.data() + sizeof(Doc) + vc.header_len, "yay", 4) == 0);
+  vector.clear();
 }
 
 // When f.evacuator is set, vc.buf must contain a Doc object including headers

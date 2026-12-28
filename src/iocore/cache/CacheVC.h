@@ -208,6 +208,14 @@ struct CacheVC : public CacheVConnection {
     io.aiocb.aio_fildes = AIO_AGG_WRITE_IN_PROGRESS;
   }
 
+  /** Copy a fragment to the space that it has in the write buffer of the stripe.
+
+      The stripe only makes the space with its lock, as a copy takes far longer than all else that the lock is held for. So this
+      must be called before the fragment gets a directory entry, and where possible without that lock. It does nothing if there
+      is no copy to make. Another thread can call it for a writer that waits for its write.
+   */
+  void copy_to_write_buffer();
+
   void    cancel_trigger();
   int64_t get_object_size() override;
   void    set_http_info(CacheHTTPInfo *info) override;
@@ -252,6 +260,7 @@ struct CacheVC : public CacheVConnection {
   Ptr<IOBufferData>   first_buf;
   Ptr<IOBufferBlock>  blocks; // data available to write
   Ptr<IOBufferBlock>  writer_buf;
+  Ptr<IOBufferData>   header_buf; ///< The marshalled headers of a fragment that waits for space in the write buffer.
 
   OpenDirEntry *od = nullptr;
   AIOCallback   io;
@@ -269,11 +278,12 @@ struct CacheVC : public CacheVConnection {
   CacheHTTPInfo            *info           = nullptr;
   CacheHTTPInfoVector      *write_vector   = nullptr;
   const HttpConfigAccessor *params         = nullptr;
-  int                       header_len     = 0; // for communicating with agg_copy
-  int                       frag_len       = 0; // for communicating with agg_copy
-  uint32_t                  write_len      = 0; // for communicating with agg_copy
-  uint32_t                  agg_len        = 0; // for communicating with aggWrite
-  uint32_t                  write_serial   = 0; // serial of the final write for SYNC
+  int                       header_len     = 0;       // for communicating with agg_copy
+  int                       frag_len       = 0;       // for communicating with agg_copy
+  uint32_t                  write_len      = 0;       // for communicating with agg_copy
+  uint32_t                  agg_len        = 0;       // for communicating with aggWrite
+  uint32_t                  write_serial   = 0;       // serial of the final write for SYNC
+  Doc                      *agg_doc        = nullptr; ///< What copy_to_write_buffer() has yet to fill in, if it has to.
   StripeSM                 *stripe         = nullptr;
   const Dir                *last_collision = nullptr;
   Event                    *trigger        = nullptr;
