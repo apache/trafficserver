@@ -115,9 +115,12 @@ make_self_signed(EVP_PKEY *pkey)
   REQUIRE(X509_gmtime_adj(X509_getm_notBefore(cert.get()), 0) != nullptr);
   REQUIRE(X509_gmtime_adj(X509_getm_notAfter(cert.get()), cert_lifetime_s) != nullptr);
   REQUIRE(X509_set_pubkey(cert.get(), pkey) == 1);
-  X509_NAME *name = X509_get_subject_name(cert.get());
+  X509_NAME *name = X509_NAME_new();
+  REQUIRE(name != nullptr);
   REQUIRE(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("test"), -1, -1, 0) == 1);
+  REQUIRE(X509_set_subject_name(cert.get(), name) == 1);
   REQUIRE(X509_set_issuer_name(cert.get(), name) == 1);
+  X509_NAME_free(name);
   REQUIRE(X509_sign(cert.get(), pkey, EVP_sha256()) > 0);
   return cert;
 }
