@@ -152,9 +152,47 @@ TEST_CASE("redirect.actions address classes", "[HttpConfig]")
     // Addresses that are not mapped are unchanged.
     CHECK(action_for(swoc::IPAddr{"::1"}) == Action::REJECT);
     CHECK(action_for(swoc::IPAddr{"fc00::1"}) == Action::FOLLOW);
-    CHECK(action_for(swoc::IPAddr{"2001:db8::1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"2001:db8::1"}) == Action::FOLLOW); // documentation range is private
     // Other IPv6 forms that carry an IPv4 address are not IPv4-mapped and keep their own class.
     CHECK(action_for(swoc::IPAddr{"::7f00:1"}) == Action::RETURN);
     CHECK(action_for(swoc::IPAddr{"::ffff:0:7f00:1"}) == Action::RETURN);
+  }
+
+  SECTION("a NAT64 address is classified by the IPv4 address it embeds")
+  {
+    load("routable:follow");
+    // 64:ff9b::/96 embedding link-local metadata, loopback, and private.
+    CHECK(action_for(swoc::IPAddr{"64:ff9b::a9fe:a9fe"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"64:ff9b::7f00:1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"64:ff9b::a00:1"}) == Action::RETURN);
+    // An embedded routable address is still followed.
+    CHECK(action_for(swoc::IPAddr{"64:ff9b::808:808"}) == Action::FOLLOW);
+  }
+
+  SECTION("special-purpose ranges are not routable")
+  {
+    load("routable:follow");
+    // IPv4 special-purpose ranges, mirroring the ESI include validator.
+    CHECK(action_for(swoc::IPAddr{"192.0.0.1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"192.0.2.1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"192.88.99.1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"198.18.0.1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"198.51.100.1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"203.0.113.1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"240.0.0.1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"255.255.255.255"}) == Action::RETURN);
+    // IPv6 transition, deprecated, and special-purpose ranges.
+    CHECK(action_for(swoc::IPAddr{"::"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"64:ff9b:1::1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"100::1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"2001::1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"2001:2::1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"2001:20::1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"2001:db8::1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"2002:a9fe:a9fe::1"}) == Action::RETURN);
+    CHECK(action_for(swoc::IPAddr{"fec0::1"}) == Action::RETURN);
+    // Public addresses are still followed.
+    CHECK(action_for(swoc::IPAddr{"8.8.8.8"}) == Action::FOLLOW);
+    CHECK(action_for(swoc::IPAddr{"2001:4860:4860::8888"}) == Action::FOLLOW);
   }
 }

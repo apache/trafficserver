@@ -88,6 +88,9 @@ TEST_CASE("isPrivateHost recognizes private ranges")
   REQUIRE(IncludeUrlValidator::isPrivateHost("64:ff9b::a00:1"));         // NAT64 wrapping 10.0.0.1
   REQUIRE(IncludeUrlValidator::isPrivateHost("64:ff9b::a9fe:a9fe"));     // NAT64 wrapping 169.254.169.254
   REQUIRE_FALSE(IncludeUrlValidator::isPrivateHost("64:ff9b::808:808")); // NAT64 wrapping 8.8.8.8
+  REQUIRE(IncludeUrlValidator::isPrivateHost("fec0::1"));                // site-local (deprecated)
+  REQUIRE(IncludeUrlValidator::isPrivateHost("2002:a9fe:a9fe::1"));      // 6to4 embedding 169.254.169.254
+  REQUIRE(IncludeUrlValidator::isPrivateHost("2001::1"));                // Teredo
   // RFC 6874 IPv6 scope id: stripped before parsing, and the very
   // presence of a zone id means scoped/local — deny outright.
   REQUIRE(IncludeUrlValidator::isPrivateHost("fe80::1%eth0"));
