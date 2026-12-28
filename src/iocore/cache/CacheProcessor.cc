@@ -673,11 +673,17 @@ cmprtable(const void *aa, const void *bb)
   return 0;
 }
 
+std::filesystem::path
+known_bad_disks_path()
+{
+  // The user that the server switches to cannot write to the directory above this in a normal installation.
+  return std::filesystem::path{Layout::get()->cachedir} / ts::filename::BAD_DISKS;
+}
+
 void
 persist_bad_disks()
 {
-  std::filesystem::path localstatedir{Layout::get()->localstatedir};
-  std::filesystem::path bad_disks_path{localstatedir / ts::filename::BAD_DISKS};
+  std::filesystem::path bad_disks_path{known_bad_disks_path()};
   std::error_code       ec;
   std::filesystem::create_directories(bad_disks_path.parent_path(), ec);
   if (ec) {

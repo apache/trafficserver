@@ -995,8 +995,7 @@ ink_cache_init(ts::ModuleVersion v)
   RecEstablishStaticConfigInt32(cache_config_persist_bad_disks, "proxy.config.cache.persist_bad_disks");
   Dbg(dbg_ctl_cache_init, "proxy.config.cache.persist_bad_disks = %d", cache_config_persist_bad_disks);
   if (cache_config_persist_bad_disks) {
-    std::filesystem::path localstatedir{Layout::get()->localstatedir};
-    std::filesystem::path bad_disks_path{localstatedir / ts::filename::BAD_DISKS};
+    std::filesystem::path bad_disks_path{known_bad_disks_path()};
     std::fstream          bad_disks_file{bad_disks_path.c_str(), bad_disks_file.in};
     if (bad_disks_file.good()) {
       for (std::string line; std::getline(bad_disks_file, line);) {
