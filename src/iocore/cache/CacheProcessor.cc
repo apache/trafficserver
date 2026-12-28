@@ -781,7 +781,8 @@ CacheProcessor::diskInitialized()
 
   /* Practically just took all bad_disks offline so update the stats. */
   // ToDo: These don't get update on the per-volume metrics :-/
-  ts::Metrics::Gauge::store(cache_rsb.span_offline, bad_disks);
+  // Those that are known to be bad were not tried, and are counted already.
+  ts::Metrics::Gauge::increment(cache_rsb.span_offline, bad_disks);
   ts::Metrics::Gauge::decrement(cache_rsb.span_failing, bad_disks);
   ts::Metrics::Gauge::store(cache_rsb.span_online, gndisks);
 

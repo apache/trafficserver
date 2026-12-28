@@ -44,6 +44,8 @@ extern int                                     gndisks;
 
 namespace
 {
+constexpr bool IS_ADMIN = true; ///< The disk goes from online to offline, without the errors that make it a failing one.
+
 /// @return The paths in a list of bad disks.
 std::set<std::string>
 read_list(std::filesystem::path const &path)
@@ -70,7 +72,13 @@ public:
     CHECK(gdisks[0]->path == failing);
     CHECK(gdisks[1]->path == _disk("good"));
 
-    cacheProcessor.mark_storage_offline(gdisks[0].get());
+    // Each span is in one of the counts, also if it was left out.
+    CHECK(ts::Metrics::Gauge::load(cache_rsb.span_offline) == 1);
+    CHECK(ts::Metrics::Gauge::load(cache_rsb.span_online) == 2);
+
+    cacheProcessor.mark_storage_offline(gdisks[0].get(), IS_ADMIN);
+    CHECK(ts::Metrics::Gauge::load(cache_rsb.span_offline) == 2);
+    CHECK(ts::Metrics::Gauge::load(cache_rsb.span_online) == 1);
     CHECK(read_list(_dir / "cache" / ts::filename::BAD_DISKS) == std::set{known, failing});
 
     TEST_DONE();
