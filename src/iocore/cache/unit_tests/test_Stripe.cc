@@ -28,9 +28,11 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 // Required by main.h
@@ -284,7 +286,9 @@ public:
   run_and_wait()
   {
     eventProcessor.schedule_imm(this, ET_CALL);
-    _is_done.wait(false);
+    while (!_is_done) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
   }
 
 private:
@@ -293,7 +297,6 @@ private:
   {
     _vc.copy_to_write_buffer();
     _is_done = true;
-    _is_done.notify_one();
     return EVENT_DONE;
   }
 
