@@ -175,6 +175,7 @@ TEST_CASE("aggWrite behavior with f.evacuator unset")
   CacheVol           cache_vol;
   auto              *file{init_stripe_for_writing(stripe, header, cache_vol)};
   WaitingVC          vc{&stripe};
+  DiskWritesGuard    guard{stripe};
   char const        *source = "yay";
   vc.set_test_data(source, 4);
   vc.set_write_len(4);
@@ -341,7 +342,8 @@ TEST_CASE("The disk write starts once the last writer has copied its data")
   constexpr int         SYNC_WRITER   = 2; // Makes a buffer that is not full go to disk.
   constexpr char const *DATA[WRITERS] = {"one", "two", "syn"};
   WaitingVC             vcs[WRITERS]  = {&stripe, &stripe, &stripe};
-  off_t const           position      = header.write_pos;
+  DiskWritesGuard       guard{stripe};
+  off_t const           position = header.write_pos;
   for (int i = 0; i < WRITERS; ++i) {
     vcs[i].set_test_data(DATA[i], 4);
     vcs[i].set_write_len(4);
@@ -403,7 +405,8 @@ TEST_CASE("The end of a disk write starts the next one once it has copied what w
   constexpr int         SYNC_WRITER   = 1; // Makes a buffer that is not full go to disk.
   constexpr char const *DATA[WRITERS] = {"one", "syn"};
   WaitingVC             vcs[WRITERS]  = {&stripe, &stripe};
-  off_t const           position      = header.write_pos;
+  DiskWritesGuard       guard{stripe};
+  off_t const           position = header.write_pos;
   {
     SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
     stripe.io.aiocb.aio_fildes = stripe.fd;
@@ -419,7 +422,7 @@ TEST_CASE("The end of a disk write starts the next one once it has copied what w
   stripe.aggWriteDone(AIO_EVENT_DONE, nullptr);
   {
     SCOPED_MUTEX_LOCK(lock, stripe.mutex, this_ethread());
-    REQUIRE(header.agg_pos == position + vcs[0].agg_len + vcs[1].agg_len);
+    REQUIRE(header.agg_pos >= position + vcs[0].agg_len + vcs[1].agg_len); // More if the write that follows has started too.
   }
   for (auto &vc : vcs) {
     vc.wait_for_callback();
@@ -456,7 +459,8 @@ TEST_CASE("The headers of a document are the same whether or not it waits for a 
   CacheHTTPInfoVector vector;
   vector.insert(&info);
 
-  WaitingVC vc{&stripe};
+  WaitingVC       vc{&stripe};
+  DiskWritesGuard guard{stripe};
   vc.set_test_data("yay", 4);
   vc.set_write_len(4);
   vc.set_header_len(vector.marshal_length());
@@ -514,6 +518,7 @@ TEST_CASE("aggWrite behavior with f.evacuator set")
   CacheVol           cache_vol;
   auto              *file{init_stripe_for_writing(stripe, header, cache_vol)};
   WaitingVC          vc{&stripe};
+  DiskWritesGuard    guard{stripe};
   char              *source = new char[sizeof(Doc) + 4]{};
   const char        *yay    = "yay";
   Doc                doc{};
