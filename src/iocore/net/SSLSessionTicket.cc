@@ -27,6 +27,7 @@
 
 #include "P_SSLCertLookup.h"
 #include "iocore/net/TLSSessionResumptionSupport.h"
+#include "iocore/net/TLSSNISupport.h"
 
 void
 ssl_session_ticket_free(void * /*parent*/, void *ptr, CRYPTO_EX_DATA * /*ad*/, int /*idx*/, long /*argl*/, void * /*argp*/)
@@ -49,6 +50,17 @@ ssl_callback_session_ticket(SSL *ssl, unsigned char *keyname, unsigned char *iv,
 #endif
 {
   TLSSessionResumptionSupport *srs = TLSSessionResumptionSupport::getInstance(ssl);
+
+#if TS_HAS_OPENSSL_QUIC
+  if (enc == 0 && SSL_is_quic(ssl) == 1) {
+    // ssl_set_session_ticket_enabled() cannot set SSL_OP_NO_TICKET on a QUIC connection, so an sni.yaml
+    // ssl_ticket_enabled of 0 is applied to the client's tickets here.
+    if (auto const *snis = TLSSNISupport::getInstance(ssl);
+        snis != nullptr && snis->hints_from_sni.ssl_ticket_enabled.value_or(1) == 0) {
+      return 0;
+    }
+  }
+#endif
 
   if (srs) {
     return srs->processSessionTicket(ssl, keyname, iv, cipher_ctx, hctx, enc);

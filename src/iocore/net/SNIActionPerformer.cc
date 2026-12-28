@@ -428,6 +428,21 @@ TLSValidProtocols::SNIAction(SSL &ssl, const Context & /* ctx ATS_UNUSED */) con
     return SSL_TLSEXT_ERR_OK;
   }
 
+#if TS_USE_QUIC == 1
+  if (QUICSupport::getInstance(&ssl) != nullptr) {
+    // QUIC uses TLS 1.3 only, so the versions cannot be narrowed: the connection either complies or is refused.
+    bool const has_range        = this->min_ver >= 0 || this->max_ver >= 0;
+    bool const is_tls13_allowed = has_range ? this->max_ver < 0 || TLS1_VERSION + this->max_ver >= TLS1_3_VERSION :
+                                              unset || (this->protocol_mask & SSL_OP_NO_TLSv1_3) == 0;
+
+    if (!is_tls13_allowed) {
+      Dbg(dbg_ctl_ssl_sni, "Refusing a QUIC connection for fqdn [%s], which does not allow TLS 1.3", snis->get_sni_server_name());
+      return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+    return SSL_TLSEXT_ERR_OK;
+  }
+#endif
+
   if (this->min_ver >= 0 || this->max_ver >= 0) {
     const char *servername = snis->get_sni_server_name();
     Dbg(dbg_ctl_ssl_sni, "TLSValidProtocol min=%d, max=%d, fqdn [%s]", this->min_ver, this->max_ver, servername);
@@ -574,11 +589,7 @@ ServerSessionTicketEnabled::SNIAction(SSL &ssl, const Context & /* ctx ATS_UNUSE
 
   // Apply the ticket enable/disable flag immediately so the current handshake
   // sees the per-SNI override before TLS session ticket processing kicks in.
-  if (session_ticket_enabled != 0) {
-    SSL_clear_options(&ssl, SSL_OP_NO_TICKET);
-  } else {
-    SSL_set_options(&ssl, SSL_OP_NO_TICKET);
-  }
+  ssl_set_session_ticket_enabled(&ssl, session_ticket_enabled != 0);
 #endif
   return SSL_TLSEXT_ERR_OK;
 }

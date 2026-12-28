@@ -5296,9 +5296,8 @@ SSL Termination
    If the file cannot be loaded, the failure is reported, a reload is marked failed, and no raw
    public key is trusted through this setting until the file loads.
 
-   On HTTP/3, which :file:`sni.yaml` ``verify_client`` actions do not reach, this set applies to every
-   connection when |TS| is built with quiche. With OpenSSL's QUIC, no client raw public key is
-   accepted on HTTP/3.
+   When |TS| is built with quiche, :file:`sni.yaml` ``verify_client`` actions do not reach HTTP/3, and
+   this set applies to every HTTP/3 connection.
 
    Only available in builds linked against a TLS library with RFC 7250 support. If this is set on a
    build without that support, |TS| logs a warning and ignores it.

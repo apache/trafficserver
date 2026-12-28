@@ -1199,19 +1199,18 @@ QUICNetVConnection::_verify_certificate(X509_STORE_CTX * /* ctx ATS_UNUSED */)
     eventId = TS_EVENT_SSL_VERIFY_SERVER;
     hookId  = TS_SSL_VERIFY_SERVER_HOOK;
   }
-  hook = SSLAPIHooks::instance()->get(TSSslHookInternalID(hookId));
-  if (hook != nullptr) {
+
+  // A hook rejects the certificate by reenabling with TS_EVENT_ERROR, for which reenable() clears this.
+  this->_is_cert_verified = true;
+  for (hook = SSLAPIHooks::instance()->get(TSSslHookInternalID(hookId)); hook != nullptr && this->_is_cert_verified;
+       hook = hook->next()) {
     this->_is_verifying_cert = true;
     WEAK_SCOPED_MUTEX_LOCK(lock, hook->m_cont->mutex, this_ethread());
     hook->invoke(eventId, this);
+    ink_assert(this->_is_verifying_cert == false);
   }
 
-  ink_assert(this->_is_verifying_cert == false);
-  if (this->_is_cert_verified) {
-    return 1;
-  }
-
-  return 0;
+  return this->_is_cert_verified ? 0 : 1;
 }
 
 in_port_t

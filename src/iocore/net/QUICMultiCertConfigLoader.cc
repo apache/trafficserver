@@ -243,7 +243,7 @@ servername_from_client_hello(SSL *ssl)
 }
 
 int
-quic_client_hello_callback(SSL *ssl, int *, void *)
+quic_client_hello_callback(SSL *ssl, int *al, void *)
 {
   // OpenSSL can process the ClientHello before SSL_accept_connection() hands the connection to ATS.
   // Retry once the QUIC NetVC exists so that it can run the ClientHello hooks.
@@ -251,14 +251,33 @@ quic_client_hello_callback(SSL *ssl, int *, void *)
   if (vc == nullptr) {
     return SSL_CLIENT_HELLO_RETRY;
   }
+
+  auto const servername = servername_from_client_hello(ssl);
+
+  // Once the hooks have finished, OpenSSL calls back only for the ClientHello after a
+  // HelloRetryRequest. The SNI actions ran for the first ClientHello, so the second must name the same
+  // server (RFC 8446 section 4.1.2).
+  if (vc->finished_client_hello_hooks() && servername != std::string_view{vc->get_sni_server_name()}) {
+    Dbg(dbg_ctl_quic, "rejecting a ClientHello after a HelloRetryRequest that changes the server name");
+    *al = SSL_AD_ILLEGAL_PARAMETER;
+    return SSL_CLIENT_HELLO_ERROR;
+  }
+  remember_quic_sni(ssl, servername);
+
+  // OpenSSL also calls back while a ClientHello hook is paused and once it resumes, by which time the
+  // actions have run.
+  if (!vc->calledHooks(TS_EVENT_SSL_CLIENT_HELLO) && !apply_sni_actions(ssl)) {
+    return SSL_CLIENT_HELLO_ERROR;
+  }
   if (int const result = vc->run_client_hello_hooks(ssl); result != SSL_CLIENT_HELLO_SUCCESS) {
     return result;
   }
+  if (!select_quic_sni_context(ssl, servername)) {
+    return SSL_CLIENT_HELLO_ERROR;
+  }
 
-  auto const servername = servername_from_client_hello(ssl);
-  remember_quic_sni(ssl, servername);
-
-  return select_quic_sni_context(ssl, servername) ? SSL_CLIENT_HELLO_SUCCESS : SSL_CLIENT_HELLO_ERROR;
+  // The last point before OpenSSL looks up the session it was asked to resume.
+  return bind_session_id_context_to_verify_scope(ssl) ? SSL_CLIENT_HELLO_SUCCESS : SSL_CLIENT_HELLO_ERROR;
 }
 
 int
@@ -296,7 +315,7 @@ QUICMultiCertConfigLoader::_set_handshake_callbacks(SSL_CTX *ctx)
   SSL_CTX_set_client_hello_cb(ctx, quic_client_hello_callback, nullptr);
   SSL_CTX_set_tlsext_servername_callback(ctx, quic_servername_callback);
   // These replace ssl_client_hello_callback() and ssl_cert_callback() rather than wrapping them, so
-  // the certificate types negotiated for raw public keys stay those of the default entry the
+  // the server certificate types negotiated for raw public keys stay those of the default entry the
   // connection started on; see the ssl_multicert.yaml docs.
   SSL_CTX_set_cert_cb(
     ctx,
@@ -305,7 +324,15 @@ QUICMultiCertConfigLoader::_set_handshake_callbacks(SSL_CTX *ctx)
       auto const  sni        = servername == nullptr ? std::string_view{} : std::string_view{servername};
       remember_quic_sni(ssl, sni);
 
-      return select_quic_sni_context(ssl, sni) ? 1 : 0;
+      if (!select_quic_sni_context(ssl, sni) || !applySNISettingsAfterCertHooks(ssl)) {
+        return 0;
+      }
+
+      // The client CA was loaded again just now. If that failed, the session would claim the scope of a
+      // client CA that is not the one in force.
+      auto const *tbs = TLSBasicSupport::getInstance(ssl);
+
+      return tbs == nullptr || tbs->verify_scope_digest_failed() ? 0 : 1;
     },
     nullptr);
 }
