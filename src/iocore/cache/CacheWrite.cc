@@ -179,9 +179,8 @@ CacheVC::updateVector(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
       // since we set od->move_resident_alt  to 0 in that case
       // (in updateVector)
       if (small_doc && have_res_alt && (fragment || (f.update && !total_len))) {
-        // for multiple fragment document, we must have done
-        // CacheVC:openWriteCloseDataDone
-        ink_assert(!fragment || f.data_done);
+        // The head gets the body of the resident alternate, so none of this one can be left to store there.
+        ink_assert(!fragment || !write_len);
         od->move_resident_alt  = false;
         f.rewrite_resident_alt = 1;
         write_len              = doc->data_len();
