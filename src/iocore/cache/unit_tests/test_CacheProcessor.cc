@@ -21,8 +21,6 @@
   limitations under the License.
  */
 
-// current phase: Blue
-
 #include "iocore/cache/Cache.h"
 #include "tscore/CryptoHash.h"
 #include "tscore/InkErrno.h"
