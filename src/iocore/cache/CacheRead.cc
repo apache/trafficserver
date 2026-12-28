@@ -396,6 +396,9 @@ CacheVC::openReadFromWriter(int event, Event *e)
                reinterpret_cast<intptr_t>(write_vc), cod->num_writers, write_vc->total_len);
     if (!(write_vc->f.update && write_vc->total_len == 0)) {
       key = write_vc->earliest_key;
+      // The writer's own alternate keeps the key of the body it replaces until the writer closes. The user of this reader can
+      // base an update on this alternate, so its key has to name the body that its length describes.
+      alternate.object_key_set(key);
       if (!write_vc->closed) {
         alternate.object_size_set(write_vc->vio.nbytes);
       } else {
