@@ -27,6 +27,11 @@
  */
 
 #include <catch2/catch_test_macros.hpp> /* catch unit-test framework */
+#include <catch2/generators/catch_generators.hpp>
+#include <algorithm>
+#include <limits>
+#include <string_view>
+#include <vector>
 #include <yaml-cpp/yaml.h>
 
 #include "proxy/http/HttpSM.h"
@@ -34,6 +39,168 @@
 #include "proxy/http/remap/NextHopSelectionStrategy.h"
 #include "proxy/http/remap/NextHopStrategyFactory.h"
 #include "proxy/http/remap/NextHopRoundRobin.h"
+#include "tsutil/YamlCfg.h"
+
+namespace
+{
+constexpr char LARGER_PRIMARY[]   = R"(
+groups:
+  - - {host: p1, protocol: [{port: 80}]}
+    - {host: p2, protocol: [{port: 80}]}
+    - {host: p3, protocol: [{port: 80}]}
+  - - {host: s1, protocol: [{port: 80}]}
+)";
+constexpr char LARGER_SECONDARY[] = R"(
+groups:
+  - - {host: p1, protocol: [{port: 80}]}
+  - - {host: s1, protocol: [{port: 80}]}
+    - {host: s2, protocol: [{port: 80}]}
+    - {host: s3, protocol: [{port: 80}]}
+)";
+constexpr char EQUAL_GROUPS[]     = R"(
+groups:
+  - - {host: p1, protocol: [{port: 80}]}
+    - {host: p2, protocol: [{port: 80}]}
+  - - {host: s1, protocol: [{port: 80}]}
+    - {host: s2, protocol: [{port: 80}]}
+)";
+
+NextHopRoundRobin
+make_strategy(NHPolicyType policy, char const *ring_mode, char const *groups)
+{
+  auto node = YAML::Load(groups);
+
+  node["go_direct"]             = false;
+  node["failover"]["ring_mode"] = ring_mode;
+  ts::Yaml::Map config{node};
+
+  return NextHopRoundRobin("multigroup", policy, config);
+}
+
+struct RoundRobinRequest {
+  HttpSM        sm;
+  TSHttpTxn     txn    = reinterpret_cast<TSHttpTxn>(&sm);
+  ParentResult &result = sm.t_state.parent_result;
+
+  RoundRobinRequest()
+  {
+    cmd_disable_pfreelist = true;
+    http_init();
+    build_request(1, &sm, nullptr, "rabbit.net", nullptr);
+  }
+
+  ~RoundRobinRequest() { br_destroy(sm); }
+
+  void
+  expect_parent(NextHopRoundRobin &strategy, std::string_view expected)
+  {
+    strategy.findNextHop(txn);
+    REQUIRE(result.result == ParentResultType::SPECIFIED);
+    REQUIRE(result.hostname != nullptr);
+    REQUIRE(result.hostname == expected);
+  }
+};
+} // namespace
+
+TEST_CASE_METHOD(RoundRobinRequest, "Round robin retries visit each available parent once", "[NextHopRoundRobin][multigroup]")
+{
+  struct TraversalCase {
+    char const                   *description;
+    char const                   *ring_mode;
+    char const                   *groups;
+    uint32_t                      start;
+    std::vector<std::string_view> down;
+    std::vector<std::string_view> expected;
+  };
+
+  constexpr uint32_t START_P1 = 0;
+  constexpr uint32_t START_P3 = 2;
+  auto const         test     = GENERATE(values<TraversalCase>({
+    {"alternate from p3",                "alternate_ring", LARGER_PRIMARY,   START_P3, {},           {"p3", "s1", "p1", "p2"}},
+    {"alternate with p3 down",           "alternate_ring", LARGER_PRIMARY,   START_P3, {"p3"},       {"s1", "p1", "p2"}      },
+    {"alternate with extra secondaries", "alternate_ring", LARGER_SECONDARY, START_P1, {"p1", "s1"}, {"s2", "s3"}            },
+    {"exhaust both groups",              "exhaust_ring",   EQUAL_GROUPS,     START_P1, {},           {"p1", "p2", "s1", "s2"}},
+    {"exhaust with primaries down",      "exhaust_ring",   EQUAL_GROUPS,     START_P1, {"p1", "p2"}, {"s1", "s2"}            },
+    {"alternate equal groups",           "alternate_ring", EQUAL_GROUPS,     START_P1, {},           {"p1", "s1", "p2", "s2"}},
+  }));
+
+  DYNAMIC_SECTION(test.description)
+  {
+    CAPTURE(test.description, test.ring_mode, test.start, test.down);
+    auto strategy = make_strategy(NHPolicyType::RR_STRICT, test.ring_mode, test.groups);
+
+    strategy.hst_index = test.start;
+    for (auto const &group : strategy.host_groups) {
+      for (auto const &host : group) {
+        if (std::ranges::find(test.down, host->hostname) != test.down.end()) {
+          host->set_unavailable();
+        }
+      }
+    }
+
+    for (auto expected : test.expected) {
+      CAPTURE(expected);
+      expect_parent(strategy, expected);
+    }
+    strategy.findNextHop(txn);
+    CHECK(result.result == ParentResultType::FAIL);
+    CHECK(result.hostname == nullptr);
+    CHECK(result.port == 0);
+    CHECK_FALSE(result.retry);
+    strategy.findNextHop(txn);
+    CHECK(result.result == ParentResultType::FAIL);
+  }
+}
+
+TEST_CASE_METHOD(RoundRobinRequest, "A secondary can be due for retry while a primary is down", "[NextHopRoundRobin][multigroup]")
+{
+  auto  strategy = make_strategy(NHPolicyType::FIRST_LIVE, "exhaust_ring", EQUAL_GROUPS);
+  auto &p2       = *strategy.host_groups[0][1];
+  auto &s1       = *strategy.host_groups[1][0];
+
+  strategy.go_direct = true;
+  // Keep p2's retry window closed and s1's open regardless of test duration.
+  p2.set_unavailable();
+  s1.set_unavailable();
+  p2.failCount = s1.failCount = 1;
+  p2.failedAt                 = std::numeric_limits<time_t>::max() - sm.t_state.txn_conf->parent_retry_time;
+  s1.failedAt                 = 1;
+
+  expect_parent(strategy, "p1");
+  expect_parent(strategy, "s1");
+  REQUIRE(result.retry);
+
+  strategy.host_groups[1][1]->set_unavailable();
+  strategy.findNextHop(txn);
+  CHECK(result.result == ParentResultType::DIRECT);
+  CHECK_FALSE(result.retry);
+}
+
+TEST_CASE_METHOD(RoundRobinRequest, "Latched round robin remembers only the selected primary", "[NextHopRoundRobin][multigroup]")
+{
+  SECTION("recover after selecting a secondary outside the primary range")
+  {
+    auto strategy = make_strategy(NHPolicyType::RR_LATCHED, "exhaust_ring", LARGER_SECONDARY);
+
+    strategy.host_groups[0][0]->set_unavailable();
+    strategy.host_groups[1][0]->set_unavailable();
+    expect_parent(strategy, "s2");
+
+    strategy.host_groups[0][0]->set_available();
+    result.reset();
+    expect_parent(strategy, "p1");
+  }
+
+  SECTION("latch a primary selected on retry")
+  {
+    auto strategy = make_strategy(NHPolicyType::RR_LATCHED, "exhaust_ring", EQUAL_GROUPS);
+
+    expect_parent(strategy, "p1");
+    expect_parent(strategy, "p2");
+    result.reset();
+    expect_parent(strategy, "p2");
+  }
+}
 
 SCENARIO("Testing NextHopRoundRobin class, using policy 'rr-strict'", "[NextHopRoundRobin]")
 {

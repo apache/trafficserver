@@ -23,13 +23,14 @@
 
 #pragma once
 
+#include <atomic>
 #include <mutex>
 #include "proxy/http/remap/NextHopSelectionStrategy.h"
 
 class NextHopRoundRobin : public NextHopSelectionStrategy
 {
-  std::mutex _mutex;
-  uint32_t   latched_index = 0;
+  std::mutex            _mutex;
+  std::atomic<uint32_t> latched_index{0};
 
 public:
   NextHopRoundRobin() = delete;
