@@ -72,6 +72,7 @@ if(BUILD_TESTING)
   endmacro()
 
   add_cache_test(Cache unit_tests/test_Cache.cc)
+  add_cache_test(CacheProcessor unit_tests/test_CacheProcessor.cc)
   add_cache_test(Populated_Cache unit_tests/test_Populated_Cache.cc)
   if(ENABLE_DISK_FAILURE_TESTS)
     foreach(i RANGE 1)
