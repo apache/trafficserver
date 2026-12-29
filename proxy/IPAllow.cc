@@ -217,9 +217,10 @@ IpAllow::IpAllow(const char *config_var) : config_file(ats_scoped_str(RecConfigR
 
   for (s = 0, e = 0; s < subjects_sv.size() && e != subjects_sv.npos; s = e + 1) {
     e                           = subjects_sv.find(",", s);
-    std::string_view subject_sv = subjects_sv.substr(s, e);
+    std::string_view subject_sv = subjects_sv.substr(s, e == subjects_sv.npos ? subjects_sv.npos : e - s);
     if (i >= MAX_SUBJECTS) {
       Error("Too many ACL subjects were provided");
+      break;
     }
     if (subject_sv == "PEER") {
       subjects[i] = Subject::PEER;
