@@ -27,6 +27,7 @@
  */
 
 #include <catch2/catch_test_macros.hpp> /* catch unit-test framework */
+#include <catch2/generators/catch_generators.hpp>
 #include <yaml-cpp/yaml.h>
 
 #include "proxy/http/HttpSM.h"
@@ -34,9 +35,190 @@
 #include "proxy/http/remap/NextHopSelectionStrategy.h"
 #include "proxy/http/remap/NextHopStrategyFactory.h"
 #include "proxy/http/remap/NextHopConsistentHash.h"
+#include "tsutil/YamlCfg.h"
 
 #include "proxy/hdrs/HTTP.h"
 extern int cmd_disable_pfreelist;
+
+namespace
+{
+constexpr char P1[]   = "p1.example";
+constexpr char P2[]   = "p2.example";
+constexpr char SELF[] = "self.example";
+constexpr char S1[]   = "s1.example.org";
+constexpr char S2[]   = "s2.example.org";
+constexpr char S3[]   = "s3.example.org";
+
+uint64_t
+ring_hash(std::string_view key)
+{
+  ATSHash64Sip24 h;
+
+  h.update(key.data(), key.size());
+  h.final();
+  return h.get();
+}
+
+void
+require_first_on_ring(char const *first, char const *second)
+{
+  // The empty path hashes past both replicas, so the first lookup wraps to the smaller hash.
+  REQUIRE(ring_hash("0-" + std::string(first)) < ring_hash("0-" + std::string(second)));
+  REQUIRE(ring_hash("0-" + std::string(second)) < ring_hash("/"));
+}
+
+NextHopConsistentHash
+make_strategy(char const *mode, std::initializer_list<char const *> primary, std::initializer_list<char const *> secondary,
+              char const *self = nullptr)
+{
+  auto config = YAML::Load("hash_replicas: 1\ngo_direct: false");
+
+  config["failover"]["ring_mode"] = mode;
+  if (self) {
+    config["failover"]["self"] = self;
+  }
+  for (auto group : {primary, secondary}) {
+    YAML::Node hosts;
+
+    for (auto name : group) {
+      auto host = YAML::Load("{protocol: [{port: 80}], weight: 1}");
+
+      host["host"] = name;
+      hosts.push_back(host);
+    }
+    config["groups"].push_back(hosts);
+  }
+  ts::Yaml::Map map{config};
+
+  return NextHopConsistentHash("ring-wrap", NHPolicyType::CONSISTENT_HASH, map);
+}
+
+struct RingRequest {
+  HttpSM       sm;
+  time_t const now = time(nullptr); // Keep unavailable hosts inside the retry window.
+
+  RingRequest()
+  {
+    cmd_disable_pfreelist = true;
+    http_init();
+    build_request(1, &sm, nullptr, "origin.example", nullptr);
+  }
+
+  ~RingRequest() { br_destroy(sm); }
+
+  void
+  check_next(NextHopConsistentHash &strategy, char const *expected)
+  {
+    auto const &result = sm.t_state.parent_result;
+
+    strategy.findNextHop(reinterpret_cast<TSHttpTxn>(&sm), nullptr, now);
+    if (expected) {
+      REQUIRE(result.result == ParentResultType::SPECIFIED);
+      REQUIRE(std::string_view(result.hostname) == expected);
+    } else {
+      CHECK(result.result == ParentResultType::FAIL);
+      CHECK(result.hostname == nullptr);
+      CHECK(result.port == 0);
+      CHECK_FALSE(result.retry);
+    }
+  }
+};
+} // namespace
+
+TEST_CASE_METHOD(RingRequest, "Exhausting the primary ring preserves the secondary prefix", "[NextHopConsistentHash][ring-wrap]")
+{
+  auto strategy = make_strategy("exhaust_ring", {P1}, {S1, S2, S3});
+
+  // Replica zero starts at S2 for the empty request path. S1 is reachable only after passing S3 on wrap.
+  REQUIRE(ring_hash("0-" + std::string(S3)) < ring_hash("0-" + std::string(S1)));
+  REQUIRE(ring_hash("0-" + std::string(S1)) < ring_hash("/"));
+  REQUIRE(ring_hash("/") < ring_hash("0-" + std::string(S2)));
+  strategy.host_groups[0][0]->set_unavailable();
+  strategy.host_groups[1][1]->set_unavailable();
+  strategy.host_groups[1][2]->set_unavailable();
+  check_next(strategy, S1);
+}
+
+TEST_CASE_METHOD(RingRequest, "Exhaust ring retries skip the previous parent", "[NextHopConsistentHash][ring-wrap]")
+{
+  struct RetryCase {
+    char const *description;
+    bool        has_second_parent;
+  };
+  constexpr bool SINGLE_PARENT = false;
+  constexpr bool TWO_PARENTS   = true;
+  auto const     test          = GENERATE(values<RetryCase>({
+    {"single primary",      SINGLE_PARENT},
+    {"second primary down", TWO_PARENTS  }
+  }));
+  CAPTURE(test.description, test.has_second_parent);
+
+  DYNAMIC_SECTION(test.description)
+  {
+    auto strategy =
+      test.has_second_parent ? make_strategy("exhaust_ring", {P1, P2}, {S1}) : make_strategy("exhaust_ring", {P1}, {S1});
+
+    if (test.has_second_parent) {
+      require_first_on_ring(P1, P2);
+      strategy.host_groups[0][1]->set_unavailable();
+    }
+    check_next(strategy, P1);
+    // A simple retry leaves P1 available for subsequent attempts.
+    check_next(strategy, S1);
+    if (test.has_second_parent) {
+      strategy.host_groups[0][1]->set_available();
+    }
+    check_next(strategy, test.has_second_parent ? P2 : P1);
+  }
+}
+
+TEST_CASE_METHOD(RingRequest, "Alternate ring retry exhausts the only other parent", "[NextHopConsistentHash][ring-wrap]")
+{
+  auto strategy = make_strategy("alternate_ring", {P1}, {S1});
+
+  strategy.host_groups[1][0]->set_unavailable();
+  check_next(strategy, P1);
+  check_next(strategy, nullptr);
+}
+
+TEST_CASE_METHOD(RingRequest, "Alternate rings of unequal size exhaust independently", "[NextHopConsistentHash][ring-wrap]")
+{
+  auto strategy = make_strategy("alternate_ring", {P1}, {S1, S2, S3});
+
+  for (auto const &group : strategy.host_groups) {
+    for (auto const &host : group) {
+      host->set_unavailable();
+    }
+  }
+  check_next(strategy, nullptr);
+  strategy.host_groups[1][0]->set_available();
+  check_next(strategy, S1);
+}
+
+TEST_CASE_METHOD(RingRequest, "Peering never returns to peers after upstream exhaustion", "[NextHopConsistentHash][ring-wrap]")
+{
+  struct PeerCase {
+    char const *description;
+    char const *first_peer;
+  };
+  auto const test = GENERATE(values<PeerCase>({
+    {"self selected", SELF},
+    {"peer retry",    P1  }
+  }));
+  CAPTURE(test.description, test.first_peer);
+
+  DYNAMIC_SECTION(test.description)
+  {
+    auto strategy = make_strategy("peering_ring", {test.first_peer, P2}, {S1}, test.first_peer == SELF ? SELF : nullptr);
+
+    require_first_on_ring(test.first_peer, P2);
+    strategy.host_groups[1][0]->set_unavailable();
+    if (test.first_peer == P1) {
+      check_next(strategy, P1);
+    }
+    check_next(strategy, nullptr);
+  }
+}
 
 SCENARIO("Testing NextHopConsistentHash class, using policy 'consistent_hash'", "[NextHopConsistentHash]")
 {
