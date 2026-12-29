@@ -15,8 +15,10 @@
 #  limitations under the License.
 """Verify that HTTP/3 connections get the sni.yaml actions for their server name."""
 
+import os
 from pathlib import Path
 import re
+import shutil
 import sys
 
 import pytest
@@ -59,6 +61,8 @@ SNI_YAML = """sni:
   valid_tls_version_min_in: TLSv1_2
 - fqdn: no-ticket.example.com
   ssl_ticket_enabled: 0
+- fqdn: global-ca.example.com
+  verify_client: STRICT
 - fqdn: missing-ca.example.com
   verify_client: STRICT
   verify_client_ca_certs:
@@ -85,7 +89,7 @@ def start_ats(
     )
     ats = ats_factory.create("ts", enable_tls=True, enable_quic=True, enable_cache=False)
     ats.set_startup_timeout(60)
-    ats.copy_to_ssl(*(SSL_DIRECTORY / name for name in ("server.pem", "server.key", "aaa-ca.pem", "bbb-ca.pem")))
+    ats.copy_to_ssl(*(SSL_DIRECTORY / name for name in ("server.pem", "server.key", "aaa-ca.pem", "bbb-ca.pem", "signer.pem")))
     ats.set_ssl_multicert_yaml({"ssl_multicert": [{"dest_ip": "*", "ssl_cert_name": "server.pem", "ssl_key_name": "server.key"}]})
     ats.remap_config.add_line(f"map / http://127.0.0.1:{origin.port}/")
     ats.records.update(
@@ -93,6 +97,7 @@ def start_ats(
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.debug.tags": "quic|ssl_sni|ssl_verify|ssl_hook_test|ssl_client_verify_test",
             "proxy.config.quic.server.stateless_retry_enabled": 0,
+            "proxy.config.ssl.CA.cert.filename": str(ats.ssl_directory / "signer.pem"),
             "proxy.config.ssl.server.session_ticket.enable": 1,
             "proxy.config.ssl.server.ticket_key.filename": str(TEST_DIRECTORY.parent / "tls" / "file.ticket"),
         }
@@ -164,6 +169,8 @@ def test_h3_sni_actions(ats_factory: ATSFactory, services: ServiceFactory, has_p
         ("aaa.example.com", "aaa-signed", SERVED),
         ("aaa.example.com", "bbb-signed", REFUSED_UNKNOWN_CA),
         ("bbb.example.com", "bbb-signed", SERVED),
+        ("global-ca.example.com", "signed-foo", SERVED),
+        ("global-ca.example.com", "bbb-signed", REFUSED_UNKNOWN_CA),
         ("missing-ca.example.com", "aaa-signed", REFUSED_BY_ACTION),
     )
     outcomes = {(name, certificate): fetch(ats, name, certificate=certificate) for name, certificate, _ in cases}
@@ -205,3 +212,27 @@ def test_h3_verify_client_hook(ats_factory: ATSFactory, services: ServiceFactory
     assert set(hook_calls) == {"0", "1"}, traffic_out
 
     assert fetch(ats, "bbb.example.com", certificate="bbb-signed") == REFUSED_BY_PLUGIN
+
+
+def test_h3_global_client_ca_reload(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Replacing the global client CA takes effect for new HTTP/3 connections once the configuration is reloaded.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+    ats = start_ats(ats_factory, services)
+    ticket = ats.run_directory / "global.ticket"
+    bundle = ats.ssl_directory / "signer.pem"
+
+    assert fetch(ats, "global-ca.example.com", certificate="signed-foo", save_ticket=ticket) == SERVED
+
+    old_mtime = bundle.stat().st_mtime
+    shutil.copyfile(SSL_DIRECTORY / "bbb-ca.pem", bundle)
+    os.utime(bundle, (old_mtime + 2, old_mtime + 2))
+    result = ats.traffic_ctl("config", "reload", "-m", "-t", "replace-ca", "-w", "1", "-r", "0.5", "-T", "30s")
+    assert result.returncode == 0, result.output
+
+    assert fetch(ats, "global-ca.example.com", offer_ticket=ticket) == REFUSED_NO_CERTIFICATE
+    assert fetch(ats, "global-ca.example.com", certificate="signed-foo") == REFUSED_UNKNOWN_CA
+    assert fetch(ats, "global-ca.example.com", certificate="bbb-signed") == SERVED
+    assert fetch(ats, "aaa.example.com", certificate="aaa-signed") == SERVED

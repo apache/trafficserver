@@ -132,6 +132,11 @@ remember_quic_sni(SSL *ssl, std::string_view servername)
     return;
   }
 
+  // First, since the SNI actions depend on it.
+  if (auto *snis = TLSSNISupport::getInstance(ssl); snis != nullptr) {
+    snis->set_sni_server_name(servername);
+  }
+
   auto const index = quic_sni_ex_data_index();
   if (index < 0) {
     return;
@@ -146,10 +151,6 @@ remember_quic_sni(SSL *ssl, std::string_view servername)
     }
   }
   stored->assign(servername);
-
-  if (auto *snis = TLSSNISupport::getInstance(ssl); snis != nullptr) {
-    snis->set_sni_server_name(servername);
-  }
 }
 
 bool
@@ -212,6 +213,35 @@ select_quic_sni_context(SSL *ssl, std::string_view servername)
   return true;
 }
 
+/** Verify the client of @a ssl against the global client CA of the current configuration.
+
+    The connection inherits the SSL_CTX the listener was created with, which a configuration reload does not
+    replace, and SSL_set_SSL_CTX() does nothing on a QUIC connection.
+
+    @return false if the CA could not be set, in which case the caller must fail the handshake.
+ */
+bool
+use_current_client_ca(SSL *ssl)
+{
+  QUICCertConfig::scoped_config lookup;
+  shared_SSL_CTX const          ctx = lookup ? lookup->defaultContext() : nullptr;
+
+  if (ctx == nullptr || SSL_set1_verify_cert_store(ssl, SSL_CTX_get_cert_store(ctx.get())) != 1) {
+    Dbg(dbg_ctl_quic, "failed to set the current client CA on ssl=%p", ssl);
+    return false;
+  }
+
+  // The names sent to the client when a certificate is requested. Where the configuration has none, this
+  // is an empty list rather than nullptr, which would select the listener's.
+  STACK_OF(X509_NAME) *names = SSL_dup_CA_list(SSL_CTX_get_client_CA_list(ctx.get()));
+  if (names == nullptr) {
+    return false;
+  }
+  SSL_set_client_CA_list(ssl, names);
+
+  return true;
+}
+
 std::string_view
 servername_from_client_hello(SSL *ssl)
 {
@@ -266,7 +296,7 @@ quic_client_hello_callback(SSL *ssl, int *al, void *)
 
   // OpenSSL also calls back while a ClientHello hook is paused and once it resumes, by which time the
   // actions have run.
-  if (!vc->calledHooks(TS_EVENT_SSL_CLIENT_HELLO) && !apply_sni_actions(ssl)) {
+  if (!vc->calledHooks(TS_EVENT_SSL_CLIENT_HELLO) && (!use_current_client_ca(ssl) || !apply_sni_actions(ssl))) {
     return SSL_CLIENT_HELLO_ERROR;
   }
   if (int const result = vc->run_client_hello_hooks(ssl); result != SSL_CLIENT_HELLO_SUCCESS) {
