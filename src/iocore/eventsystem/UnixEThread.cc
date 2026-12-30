@@ -91,7 +91,15 @@ EThread::set_specific()
 void
 EThread::cons_common()
 {
-  MUTEX_TAKE_LOCK(mutex, this);
+  // The thread that makes this can hold other locks. It does not wait for this one, as no other thread has it yet, so take it
+  // in a way that lock order checkers do not count as waiting. Mutex_trylock() is only for the thread that will be the holder.
+  ink_release_assert(ink_mutex_try_acquire(&mutex->the_mutex));
+  mutex->thread_holding = this;
+#ifdef DEBUG
+  mutex->srcloc    = MakeSourceLocation();
+  mutex->hold_time = ink_get_hrtime();
+#endif
+  MUTEX_TAKE_LOCK(mutex, this); // Only counts it, as this is the holder.
   mutex->nthread_holding += THREAD_MUTEX_THREAD_HOLDING;
 
   memset(thread_private, 0, PER_THREAD_DATA);

@@ -153,3 +153,29 @@ TEST_CASE("Deleting an EThread closes its wakeup descriptors", "[iocore]")
     }
   }
 }
+
+// A thread that starts others can hold a lock meanwhile, as the cache does when its first write to a disk starts the
+// threads for it, and take that lock again later. ThreadSanitizer reports a cycle if the new thread's mutex is waited for.
+TEST_CASE("An EThread holds its own mutex, and can be made with another one held", "[iocore]")
+{
+  Ptr<ProxyMutex> other{new_ProxyMutex()};
+  EThread        *thread = nullptr;
+  {
+    SCOPED_MUTEX_LOCK(lock, other, this_ethread());
+    thread = new EThread(DEDICATED, -1);
+  }
+  {
+    SCOPED_MUTEX_LOCK(lock, other, this_ethread());
+    CHECK(thread->mutex->thread_holding == thread);
+  }
+  {
+    MUTEX_TRY_LOCK(lock, thread->mutex, this_ethread());
+    CHECK_FALSE(lock.is_locked());
+  }
+
+  Ptr<ProxyMutex> own = thread->mutex;
+  delete thread;
+
+  MUTEX_TRY_LOCK(lock, own, this_ethread());
+  CHECK(lock.is_locked());
+}
