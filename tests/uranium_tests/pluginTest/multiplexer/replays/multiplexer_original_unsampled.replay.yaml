@@ -1,0 +1,187 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# A rule that samples 0% of requests leaves every request untouched, so the
+# origin never sees an X-Multiplexer header.
+
+meta:
+  version: "1.0"
+
+sessions:
+- protocol:
+    stack: https
+  transactions:
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /path/get
+      headers:
+        fields:
+        - [ Host, origin.server.com ]
+        - [ Content-Length, 0 ]
+        - [ X-Request, first ]
+        - [ uuid, GET ]
+
+    proxy-request:
+      method: "GET"
+      headers:
+        fields:
+        - [ X-Request, { value: first, as: equal } ]
+        - [ X-Multiplexer, { as: absent } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 320000 ]
+        - [ X-Response, first ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Response, { value: first, as: equal } ]
+
+  - client-request:
+      method: "POST"
+      version: "1.1"
+      url: /path/post
+      headers:
+        fields:
+        - [ Host, origin.server.com ]
+        - [ Content-Length, 320000 ]
+        - [ X-Request, second ]
+        - [ uuid, POST ]
+
+    proxy-request:
+      method: "POST"
+      headers:
+        fields:
+        - [ X-Request, { value: second, as: equal } ]
+        - [ X-Multiplexer, { as: absent } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 320000 ]
+        - [ X-Response, second ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Response, { value: second, as: equal } ]
+
+  - client-request:
+      method: "PUT"
+      version: "1.1"
+      url: /path/put
+      headers:
+        fields:
+        - [ Host, origin.server.com ]
+        - [ Content-Length, 320000 ]
+        - [ X-Request, third ]
+        - [ uuid, PUT ]
+
+    proxy-request:
+      method: "PUT"
+      headers:
+        fields:
+        - [ X-Request, { value: third, as: equal } ]
+        - [ X-Multiplexer, { as: absent } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 320000 ]
+        - [ X-Response, third ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Response, { value: third, as: equal } ]
+
+  - client-request:
+      method: "POST"
+      version: "1.1"
+      url: /path/chunked_post
+      headers:
+        fields:
+        - [ Host, origin.server.com ]
+        - [ Transfer-Encoding, chunked ]
+        - [ X-Request, fourth ]
+        - [ uuid, CHUNKED_POST ]
+      content:
+        size: 320000
+
+    proxy-request:
+      method: "POST"
+      headers:
+        fields:
+        - [ X-Request, { value: fourth, as: equal } ]
+        - [ X-Multiplexer, { as: absent } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 320000 ]
+        - [ X-Response, fourth ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Response, { value: fourth, as: equal } ]
+
+  - client-request:
+      method: "MYCUSTOMMETHOD"
+      version: "1.1"
+      url: /path/mycustommethod
+      headers:
+        fields:
+        - [ Host, origin.server.com ]
+        - [ Content-Length, 320000 ]
+        - [ X-Request, fifth ]
+        - [ uuid, MYCUSTOMMETHOD ]
+
+    proxy-request:
+      method: "MYCUSTOMMETHOD"
+      headers:
+        fields:
+        - [ X-Request, { value: fifth, as: equal } ]
+        - [ X-Multiplexer, { as: absent } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 320000 ]
+        - [ X-Response, fifth ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Response, { value: fifth, as: equal } ]

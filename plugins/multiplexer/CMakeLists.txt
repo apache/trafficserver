@@ -15,7 +15,17 @@
 #
 #######################
 
-add_atsplugin(multiplexer ats-multiplexer.cc chunk-decoder.cc dispatch.cc fetcher.cc original-request.cc post.cc ts.cc)
+add_atsplugin(
+  multiplexer
+  ats-multiplexer.cc
+  chunk-decoder.cc
+  config.cc
+  dispatch.cc
+  fetcher.cc
+  original-request.cc
+  post.cc
+  ts.cc
+)
 
 target_compile_definitions(multiplexer PRIVATE PLUGIN_TAG="multiplexer")
 
@@ -26,4 +36,9 @@ if(BUILD_TESTING)
   target_include_directories(test_multiplexer_chunk_decoder PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(test_multiplexer_chunk_decoder PRIVATE Catch2::Catch2WithMain ts::tsutil)
   add_catch2_test(NAME test_multiplexer_chunk_decoder COMMAND test_multiplexer_chunk_decoder)
+
+  add_executable(test_multiplexer_config unit_tests/test_config.cc config.cc)
+  target_include_directories(test_multiplexer_config PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(test_multiplexer_config PRIVATE Catch2::Catch2WithMain)
+  add_catch2_test(NAME test_multiplexer_config COMMAND test_multiplexer_config)
 endif()
