@@ -331,6 +331,7 @@ CacheVC::openReadFromWriter(int event, Event *e)
       if (writer_lock_retry < read_while_writer_max_retries(params)) {
         VC_SCHED_WRITER_RETRY(read_while_writer_retry_delay(params));
       } else {
+        MUTEX_RELEASE(lock);
         return openReadFromWriterFailure(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<Event *>(-err));
       }
     } else {
@@ -380,12 +381,14 @@ CacheVC::openReadFromWriter(int event, Event *e)
   MUTEX_RELEASE(lock);
 
   if (!write_vc->io.ok()) {
+    MUTEX_RELEASE(writer_lock);
     return openReadFromWriterFailure(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<Event *>(-err));
   }
   if (frag_type == CACHE_FRAG_TYPE_HTTP) {
     DDbg(dbg_ctl_cache_read_agg, "%p: key: %X http passed stage 1, closed: %d, frag: %d", this, first_key.slice32(1),
          write_vc->closed, write_vc->fragment);
     if (!write_vc->alternate.valid()) {
+      MUTEX_RELEASE(writer_lock);
       return openReadFromWriterFailure(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<Event *>(-err));
     }
     alternate.copy(&write_vc->alternate);

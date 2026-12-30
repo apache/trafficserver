@@ -29,6 +29,8 @@
 #include "main.h"
 #include "../P_CacheInternal.h"
 
+#include <cerrno>
+
 int  cache_vols           = 1;
 bool reuse_existing_cache = false;
 
@@ -389,6 +391,82 @@ private:
   bool _is_read_start = false;
 };
 
+/** A reader that gives up on a writer that has not set its alternate, as while an origin is slow to answer. */
+class CacheRWWNoAlternateTest : public CacheRWWTest
+{
+public:
+  CacheRWWNoAlternateTest(size_t size, const char *url = DEFAULT_URL) : CacheRWWTest(size, url) {}
+
+  void
+  process_write_event(int event, CacheTestBase * /* base ATS_UNUSED */) override
+  {
+    REQUIRE(event == CACHE_EVENT_OPEN_WRITE);
+    this_ethread()->schedule_imm(this->_rt);
+  }
+
+  void
+  process_read_event(int event, CacheTestBase * /* base ATS_UNUSED */) override
+  {
+    if (event == CACHE_EVENT_OPEN_READ_RWW) {
+      return;
+    }
+    CHECK(event == CACHE_EVENT_OPEN_READ_FAILED);
+    // The client goes on to handle its miss from this callback, which must not keep the stripe from everyone else.
+    CHECK(this->_wt->vc->stripe->mutex->thread_holding != this_ethread());
+    this->close_read();
+    this->close_write(100);
+  }
+};
+
+/** A reader that finds that the writer's last write to disk failed. */
+class CacheRWWWriteFailedTest : public CacheRWWTest
+{
+public:
+  CacheRWWWriteFailedTest(size_t size, const char *url = DEFAULT_URL) : CacheRWWTest(size, url) {}
+
+  void
+  process_write_event(int event, CacheTestBase *base) override
+  {
+    if (event == CACHE_EVENT_OPEN_WRITE) {
+      base->do_io_write();
+      return;
+    }
+    REQUIRE(event == VC_EVENT_WRITE_READY);
+    CacheVC *vc = this->_wt->vc;
+    if (!vc->fragment) {
+      base->reenable();
+      return;
+    }
+    if (!this->_read_event) {
+      REQUIRE(!vc->is_io_in_progress());
+      vc->io.aio_result = -EIO;
+      // As with two transactions, so that this can tell which lock is held. The writer is idle until it is closed.
+      this->_shared_mutex = vc->mutex;
+      vc->mutex           = new_ProxyMutex();
+      this->_read_event   = this_ethread()->schedule_imm(this->_rt);
+    }
+  }
+
+  void
+  process_read_event(int event, CacheTestBase * /* base ATS_UNUSED */) override
+  {
+    if (event == CACHE_EVENT_OPEN_READ_RWW) {
+      return;
+    }
+    CHECK(event == CACHE_EVENT_OPEN_READ_FAILED);
+    CacheVC *vc = this->_wt->vc;
+    CHECK(vc->stripe->mutex->thread_holding != this_ethread());
+    // Nor must the client's work hold up the writer.
+    CHECK(vc->mutex->thread_holding != this_ethread());
+    vc->mutex = this->_shared_mutex;
+    this->close_read();
+    this->close_write(100);
+  }
+
+private:
+  Ptr<ProxyMutex> _shared_mutex;
+};
+
 class CacheRWWCacheInit : public CacheInit
 {
 public:
@@ -396,13 +474,17 @@ public:
   int
   cache_init_success_callback(int /* event ATS_UNUSED */, void * /* e ATS_UNUSED */) override
   {
-    CacheRWWTest      *crww     = new CacheRWWTest(LARGE_FILE);
-    CacheRWWErrorTest *crww_l   = new CacheRWWErrorTest(LARGE_FILE, "http://www.scw22.com/");
-    CacheRWWEOSTest   *crww_eos = new CacheRWWEOSTest(LARGE_FILE, "ttp://www.scw44.com/");
-    TerminalTest      *tt       = new TerminalTest();
+    CacheRWWTest            *crww        = new CacheRWWTest(LARGE_FILE);
+    CacheRWWErrorTest       *crww_l      = new CacheRWWErrorTest(LARGE_FILE, "http://www.scw22.com/");
+    CacheRWWEOSTest         *crww_eos    = new CacheRWWEOSTest(LARGE_FILE, "ttp://www.scw44.com/");
+    CacheRWWNoAlternateTest *crww_no_alt = new CacheRWWNoAlternateTest(LARGE_FILE, "http://www.scw66.com/");
+    CacheRWWWriteFailedTest *crww_failed = new CacheRWWWriteFailedTest(LARGE_FILE, "http://www.scw77.com/");
+    TerminalTest            *tt          = new TerminalTest();
 
     crww->add(crww_l);
     crww->add(crww_eos);
+    crww->add(crww_no_alt);
+    crww->add(crww_failed);
     crww->add(tt);
     this_ethread()->schedule_imm(crww);
     delete this;
