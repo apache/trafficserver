@@ -53,7 +53,10 @@ Expression::_stripQuotes(const char *&expr, int &expr_len) const
     quote_char = '"';
   }
   if (quote_char) {
-    if (expr[expr_len - 1] != quote_char) {
+    // A lone quote character is not an empty quoted string: expr[expr_len - 1] is
+    // the opening quote itself, so accepting it leaves expr_len negative and the
+    // caller then hands that length to a formatter and to string::append.
+    if (expr_len < 2 || expr[expr_len - 1] != quote_char) {
       TSError("[%s] Unterminated quote in expression [%.*s]", __FUNCTION__, expr_len, expr);
       return false;
     }

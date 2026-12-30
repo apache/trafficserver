@@ -150,6 +150,8 @@ TEST_CASE("esi vars test")
     // quotes
     REQUIRE(esi_expr.expand("'blah") == "");  // unterminated quote
     REQUIRE(esi_expr.expand("\"blah") == ""); // unterminated quote
+    REQUIRE(esi_expr.expand("'") == "");      // lone quote, not an empty quoted string
+    REQUIRE(esi_expr.expand("\"") == "");     // lone quote, not an empty quoted string
     REQUIRE(esi_expr.expand("'blah'") == "blah");
     REQUIRE(esi_expr.expand("\"blah\"") == "blah");
     REQUIRE(esi_expr.expand("'$(HTTP_COOKIE{c1})'") == "v1");
@@ -205,6 +207,9 @@ TEST_CASE("esi vars test")
     REQUIRE(esi_expr.expand("$(HTTP_ACCEPT_LANGUAGE{en-gb}|'yes')") == "true");
     REQUIRE(esi_expr.expand("$(HTTP_ACCEPT_LANGUAGE{en-gb}|'yes)") == "");
     REQUIRE(esi_expr.expand("$(HTTP_ACCEPT_LANGUAGE{en-uk}|'yes)") == "");
+    REQUIRE(esi_expr.expand("$(HTTP_XHOST|')") == "");
+    REQUIRE(esi_expr.expand("$(HTTP_XHOST|\")") == "");
+    REQUIRE(esi_expr.expand("$(HTTP_HOST|')") == "");
 
     REQUIRE(esi_expr.evaluate("$(HTTP_COOKIE{non-existent}) < 7") == false);
     REQUIRE(esi_expr.evaluate("$(HTTP_COOKIE{c1}) > $(HTTP_COOKIE{non-existent})") == false);
