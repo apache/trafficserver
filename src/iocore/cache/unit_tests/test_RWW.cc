@@ -571,6 +571,9 @@ private:
 
 /** Reads an object with one alternate in the cache and two more being written, and chooses each of them in turn. The read has
     to get the alternate the selection hook chose, from its own writer, or from the cache if it has none.
+
+    In a last read the first writer aborts while the hook chooses its alternate. The other one started before the reader too and
+    is still open, but the read must not take that for the writer it chose. It has to miss.
  */
 class CacheRWWChooseTest : public CacheTestHandler
 {
@@ -579,6 +582,7 @@ public:
   ~CacheRWWChooseTest() override
   {
     CHECK(_reads_done == NAMES.size());
+    CHECK(_has_missed);
     select_alt_name = {};
   }
 
@@ -667,15 +671,27 @@ private:
         // With a fragment written, this one is ready to be read from and waits.
         this->open_writer(i + 1);
       } else {
-        this->open_reader();
+        this->open_reader(NAMES[_reads_done]);
       }
     }
   }
 
   void
-  open_reader()
+  abort_first_writer()
   {
-    select_alt_name = NAMES[_reads_done];
+    // With the lock held already, the abort cannot miss it and put the rest off.
+    SCOPED_MUTEX_LOCK(lock, _stripe->mutex, this_ethread());
+    std::exchange(_writers[CACHED + 1], nullptr)->close(ECANCELED);
+    OpenDirEntry *entry = _stripe->open_read(&_key);
+    REQUIRE(entry != nullptr);
+    REQUIRE(entry->num_writers == 1);
+    REQUIRE(entry->writers.head == _writers[CACHED + 2]->vc);
+  }
+
+  void
+  open_reader(std::string_view alternate)
+  {
+    select_alt_name = alternate;
     _reader         = new CacheReadTest(LARGE_FILE, this, _url);
     _reader->mutex  = mutex;
     this_ethread()->schedule_imm(_reader);
@@ -688,7 +704,11 @@ private:
     if (event == CACHE_EVENT_OPEN_READ_RWW) {
       return;
     }
-    if (event == CACHE_EVENT_OPEN_READ) {
+    if (_reads_done == NAMES.size()) {
+      CHECK(event == CACHE_EVENT_OPEN_READ_FAILED);
+      CHECK(_writers[CACHED + 1] == nullptr);
+      _has_missed = true;
+    } else if (event == CACHE_EVENT_OPEN_READ) {
       CacheHTTPInfo *info   = nullptr;
       CacheVC       *writer = _writers[_reads_done] ? _writers[_reads_done]->vc : nullptr;
       _reader->vc->get_http_info(&info);
@@ -707,8 +727,13 @@ private:
 
     _reader->close();
     _reader = nullptr;
-    if (++_reads_done < NAMES.size()) {
-      this->open_reader();
+    if (!_has_missed) {
+      if (++_reads_done < NAMES.size()) {
+        this->open_reader(NAMES[_reads_done]);
+      } else {
+        during_select_alt = [this] { this->abort_first_writer(); };
+        this->open_reader(NAMES[CACHED + 1]);
+      }
       return;
     }
     for (auto *writer : _writers) {
@@ -724,7 +749,8 @@ private:
   CacheReadTest                           *_reader = nullptr;
   StripeSM                                *_stripe = nullptr;
   CacheKey                                 _key;
-  size_t                                   _reads_done = 0; ///< Also the index of the alternate to choose next.
+  size_t                                   _reads_done = 0;     ///< Also the index of the alternate to choose next.
+  bool                                     _has_missed = false; ///< Whether the last read, whose writer aborts, is done.
 };
 
 class CacheRWWCacheInit : public CacheInit
