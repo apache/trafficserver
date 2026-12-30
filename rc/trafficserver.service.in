@@ -34,5 +34,40 @@ TimeoutStopSec=5s
 ExecReload=@exp_bindir@/traffic_ctl config reload
 KillMode=process
 
+# traffic_server starts as root, for example to open port 80, and then changes to
+# its own user. It keeps some capabilities, so a bug in the server or in a plugin
+# could still give full access to the system. Allow only what the service needs.
+# traffic_crashlog needs ptrace. To change these settings, use "systemctl edit
+# trafficserver".
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_IPC_LOCK
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_SETGID CAP_SETUID CAP_SYS_PTRACE CAP_SYS_RESOURCE
+LockPersonality=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SystemCallFilter=@system-service ptrace
+
+# /usr, /boot and /etc are read-only. The directories of Traffic Server can be
+# below /usr.
+ProtectSystem=full
+ReadWritePaths=-@exp_runtimedir@ -@exp_logdir@ -@exp_cachedir@
+
+# storage.yaml can name raw disks. If it does not, remove DeviceAllow.
+DevicePolicy=closed
+DeviceAllow=block-* rw
+
 [Install]
 WantedBy=multi-user.target

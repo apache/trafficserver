@@ -23,6 +23,7 @@ set(prefix ${CMAKE_INSTALL_PREFIX})
 set(exp_bindir ${CMAKE_INSTALL_FULL_BINDIR})
 set(exp_runtimedir ${CMAKE_INSTALL_FULL_RUNSTATEDIR})
 set(exp_logdir ${CMAKE_INSTALL_FULL_LOGDIR})
+set(exp_cachedir ${CMAKE_INSTALL_FULL_CACHEDIR})
 set(pkgsysuser ${TS_PKGSYSUSER})
 set(pkgsysgroup ${TS_PKGSYSGROUP})
 
