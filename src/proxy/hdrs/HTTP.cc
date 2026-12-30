@@ -1547,8 +1547,16 @@ http_parse_version(const char *start, const char *end)
     maj = 0;
     min = 0;
 
+    // HTTPVersion keeps each field in a uint8_t, so a field that does not fit
+    // cannot reach is_http1_version() as the sender spelled it. A version with
+    // such a field is not one this proxy speaks, so report it the same way as a
+    // token that is not HTTP/<major>.<minor> at all and let the caller reject
+    // the message.
     while ((start != end) && ParseRules::is_digit(*start)) {
-      maj    = (maj * 10) + (*start - '0');
+      maj = (maj * 10) + (*start - '0');
+      if (maj > UINT8_MAX) {
+        return HTTP_0_9;
+      }
       start += 1;
     }
 
@@ -1557,11 +1565,14 @@ http_parse_version(const char *start, const char *end)
     }
 
     while ((start != end) && ParseRules::is_digit(*start)) {
-      min    = (min * 10) + (*start - '0');
+      min = (min * 10) + (*start - '0');
+      if (min > UINT8_MAX) {
+        return HTTP_0_9;
+      }
       start += 1;
     }
 
-    return HTTPVersion(maj, min);
+    return HTTPVersion(static_cast<uint8_t>(maj), static_cast<uint8_t>(min));
   }
 
   return HTTP_0_9;

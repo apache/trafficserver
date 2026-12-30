@@ -81,6 +81,8 @@ def send_bad_requests(*, _strict: ATS) -> None:
     cases = (
         ("GET / HTTP/1.1\r\nHost : bob\r\n\r\n", "bad_good_request.gold"),
         ("GET / HTTP/11.1\r\nhost: bob\r\n\r\n", "bad_protocol_number.gold"),
+        ("GET / HTTP/257.1\r\nhost: bob\r\n\r\n", "bad_protocol_number.gold"),
+        ("GET / HTTP/1.257\r\nhost: bob\r\n\r\n", "bad_protocol_number.gold"),
         ("GET / HTTP/1.1\r\nhost: bob\r\ntransfer-encoding: random\r\n\r\n", "bad_te_value.gold"),
         (
             "GET / HTTP/1.1\r\nhost: bob\r\ntransfer-encoding: \x08chunked\r\n\r\n",

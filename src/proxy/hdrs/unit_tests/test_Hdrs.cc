@@ -3331,6 +3331,54 @@ TEST_CASE("A response status with more than three digits is not read as its firs
   resp.destroy();
 }
 
+namespace
+{
+constexpr bool SPEAKS_HTTP1 = true;  ///< The parsed version is one the HTTP/1 header parser serves.
+constexpr bool SPEAKS_OTHER = false; ///< The parsed version is neither HTTP/1.0 nor HTTP/1.1.
+
+struct VersionTokenCase {
+  char const      *description;  ///< What the case exercises.
+  std::string_view token;        ///< The HTTP-version token as the sender spelled it.
+  bool             speaks_http1; ///< Whether the parsed version is accepted as HTTP/1.x.
+};
+} // anonymous namespace
+
+TEST_CASE("An HTTP version field wider than a byte is not read as its low byte", "[proxy][hdrtest]")
+{
+  auto const test = GENERATE(values<VersionTokenCase>({
+    {"the usual request version",         "HTTP/1.1"sv,           SPEAKS_HTTP1},
+    {"the older request version",         "HTTP/1.0"sv,           SPEAKS_HTTP1},
+    {"a major this proxy does not serve", "HTTP/2.1"sv,           SPEAKS_OTHER},
+    {"a major whose low byte is 1",       "HTTP/257.1"sv,         SPEAKS_OTHER},
+    {"a minor whose low byte is 1",       "HTTP/1.257"sv,         SPEAKS_OTHER},
+    {"both fields wider than a byte",     "HTTP/513.256"sv,       SPEAKS_OTHER},
+    {"more digits than an int holds",     "HTTP/99999999999.1"sv, SPEAKS_OTHER},
+  }));
+  CAPTURE(test.description, test.token);
+
+  HTTPVersion const version = http_parse_version(test.token.data(), test.token.data() + test.token.length());
+
+  CHECK(is_http1_hdr_version_supported(version) == test.speaks_http1);
+}
+
+TEST_CASE("A request line whose HTTP version is wider than a byte is rejected", "[proxy][hdrtest]")
+{
+  HTTPHdr    req;
+  HTTPParser parser;
+
+  http_parser_init(&parser);
+  req.create(HTTPType::REQUEST);
+
+  constexpr std::string_view text  = "GET / HTTP/257.1\r\nHost: example.com\r\n\r\n"sv;
+  char const                *start = text.data();
+  char const                *end   = text.data() + text.length();
+
+  CHECK(req.parse_req(&parser, &start, end, true) == ParseResult::ERROR);
+
+  http_parser_clear(&parser);
+  req.destroy();
+}
+
 TEST_CASE("HTTPInfo::unmarshal rebuilds well-known string indices", "[proxy][hdrtest][wks]")
 {
   HTTPHdr req;
