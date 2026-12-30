@@ -206,6 +206,10 @@ Http2ServerSession::main_event_handler(int event, void *edata)
   case VC_EVENT_EOS:
     Http2SsnDebug("Closing event: %s", HttpDebugNames::get_event_name(event));
     this->set_dying_event(event);
+    if (event == VC_EVENT_ERROR || event == VC_EVENT_EOS) {
+      // The origin may have finished its responses before the connection failed.
+      this->process_buffered_frames_before_close();
+    }
     this->do_io_close();
     retval = 0;
     break;

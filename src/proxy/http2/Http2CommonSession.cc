@@ -317,6 +317,10 @@ Http2CommonSession::state_complete_frame_read(int event, void *edata)
   STATE_ENTER(&Http2CommonSession::state_complete_frame_read, event);
   ink_assert(event == VC_EVENT_READ_COMPLETE || event == VC_EVENT_READ_READY);
   if (this->_read_buffer_reader->read_avail() < this->current_hdr.length) {
+    if (this->_closing_after_buffered_frames) {
+      // The rest of this frame will never arrive.
+      return 0;
+    }
     if (this->_should_do_something_else()) {
       if (this->_reenable_event == nullptr) {
         vio->disable();
@@ -419,16 +423,40 @@ Http2CommonSession::do_process_frame_read(int /* event ATS_UNUSED */, VIO *vio, 
   }
 
   // If the client hasn't shut us down, reenable
-  if (!this->get_proxy_session()->is_peer_closed()) {
+  if (!this->get_proxy_session()->is_peer_closed() && !this->_closing_after_buffered_frames) {
     vio->reenable();
   }
   return 0;
 }
 
+/** Process the complete frames that a paused read left in the read buffer.
+
+  do_process_frame_read() can pause for a moment with whole frames still buffered. If the connection
+  fails during that pause, those frames were nevertheless received and may finish a stream, so handle
+  them before the session closes. This only consumes what is already buffered: it does not read from
+  the connection, and it drops an incomplete frame at the end of the buffer.
+ */
+void
+Http2CommonSession::process_buffered_frames_before_close()
+{
+  if (this->_reenable_event == nullptr || this->connection_state.is_state_closed()) {
+    return;
+  }
+
+  Http2SsnDebug("processing %" PRId64 " buffered bytes before closing", this->_read_buffer_reader->read_avail());
+
+  VIO *vio = static_cast<VIO *>(this->_reenable_event->cookie);
+  this->_reenable_event->cancel();
+  this->_reenable_event = nullptr;
+
+  this->_closing_after_buffered_frames = true;
+  (this->*session_handler)(VC_EVENT_READ_READY, vio);
+}
+
 bool
 Http2CommonSession::_should_do_something_else()
 {
-  if (this->get_proxy_session()->is_peer_closed()) {
+  if (this->get_proxy_session()->is_peer_closed() || this->_closing_after_buffered_frames) {
     return false;
   }
   if (this->_interrupt_reading_frames) {
