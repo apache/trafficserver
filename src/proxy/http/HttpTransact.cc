@@ -3246,15 +3246,19 @@ HttpTransact::build_response_from_cache(State *s, HTTPWarningCode warning_code)
     break;
 
   case HTTPStatus::PRECONDITION_FAILED:
-    // A conditional request with conditions not being met by the cached
-    // response.  Send back a PRECONDITION FAILED response.
-    TxnDbg(dbg_ctl_http_trans, "Precondition Failed");
-    SET_VIA_STRING(VIA_DETAIL_CACHE_LOOKUP, VIA_DETAIL_MISS_CONDITIONAL);
+    if (cached_response->status_get() != HTTPStatus::PRECONDITION_FAILED) {
+      // A conditional request with conditions not being met by the cached
+      // response.  Send back a PRECONDITION FAILED response.
+      TxnDbg(dbg_ctl_http_trans, "Precondition Failed");
+      SET_VIA_STRING(VIA_DETAIL_CACHE_LOOKUP, VIA_DETAIL_MISS_CONDITIONAL);
 
-    build_response(s, &s->hdr_info.client_response, s->client_info.http_version, client_response_code);
-    s->cache_info.action = CacheAction_t::NO_ACTION;
-    s->next_action       = StateMachineAction_t::INTERNAL_CACHE_NOOP;
-    break;
+      build_response(s, &s->hdr_info.client_response, s->client_info.http_version, client_response_code);
+      s->cache_info.action = CacheAction_t::NO_ACTION;
+      s->next_action       = StateMachineAction_t::INTERNAL_CACHE_NOOP;
+      break;
+    }
+    // The origin's own 412 was stored, so serve it like any other stored response.
+    [[fallthrough]];
 
   // Check if cached response supports Range. If it does, append
   // Range transformation plugin
@@ -4624,8 +4628,12 @@ HttpTransact::handle_cache_operation_on_forward_server_response(State *s)
       if (client_response_code != HTTPStatus::OK) {
         // we can just forward the not modified response
         // from the server and delete the cached copy
-        base_response        = &s->hdr_info.server_response;
-        client_response_code = base_response->status_get();
+        base_response = &s->hdr_info.server_response;
+        // The server's 304 answers our validators. It is no answer to a client
+        // whose own If-Match or If-Unmodified-Since failed.
+        if (client_response_code != HTTPStatus::PRECONDITION_FAILED) {
+          client_response_code = base_response->status_get();
+        }
         s->cache_info.action = CacheAction_t::DELETE;
         s->next_action       = StateMachineAction_t::INTERNAL_CACHE_DELETE;
       } else {
@@ -4778,12 +4786,13 @@ HttpTransact::handle_cache_operation_on_forward_server_response(State *s)
         // revalidated again.
         base_response->unset_cooked_cc_need_revalidate_once();
 
-        if (is_request_conditional(&s->hdr_info.client_request) &&
-            HttpTransactCache::match_response_to_request_conditionals(&s->hdr_info.client_request,
-                                                                      s->cache_info.object_read->response_get(),
-                                                                      s->response_received_time) == HTTPStatus::NOT_MODIFIED) {
-          s->next_action       = StateMachineAction_t::INTERNAL_CACHE_UPDATE_HEADERS;
-          client_response_code = HTTPStatus::NOT_MODIFIED;
+        if (is_request_conditional(&s->hdr_info.client_request)) {
+          client_response_code = HttpTransactCache::match_response_to_request_conditionals(
+            &s->hdr_info.client_request, s->cache_info.object_read->response_get(), s->response_received_time);
+        }
+        if (client_response_code == HTTPStatus::NOT_MODIFIED ||
+            (client_response_code == HTTPStatus::PRECONDITION_FAILED && cached_response_code != HTTPStatus::PRECONDITION_FAILED)) {
+          s->next_action = StateMachineAction_t::INTERNAL_CACHE_UPDATE_HEADERS;
         } else {
           if (s->method == HTTP_WKSIDX_HEAD) {
             s->cache_info.action = CacheAction_t::UPDATE;

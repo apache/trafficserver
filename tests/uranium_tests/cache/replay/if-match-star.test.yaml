@@ -432,10 +432,8 @@ sessions:
       status: 404
 
   #############################################################################
-  # NOT RFC 9110 compliant, kept to detect behavior changes: RFC 9110 13.2.1
-  # says preconditions are ignored when the response would not be 2xx, so this
-  # should also be the cached 404. ATS evaluates If-Match against cached non-2xx
-  # responses too, and a specific tag can't match a response without an ETag.
+  # The same holds for a specific tag, which a response without an ETag could
+  # never match.
   #############################################################################
   - client-request:
       method: "GET"
@@ -451,4 +449,4 @@ sessions:
       <<: *unexpected-origin-response
 
     proxy-response:
-      status: 412
+      status: 404
