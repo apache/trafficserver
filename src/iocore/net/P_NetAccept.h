@@ -88,6 +88,25 @@ struct NetAcceptAction : public Action, public RefCountObjInHeap {
     return _server.load(std::memory_order_acquire) != nullptr;
   }
 
+  /** Asks the acceptor that owns this action to cancel it.
+
+    For acceptors whose continuation must be serialized with @c cancel() but
+    whose @c mutex the stopping thread cannot wait on. The acceptor checks
+    this under @c mutex and cancels the action itself. Safe from any thread.
+  */
+  void
+  request_stop()
+  {
+    _stop_requested.store(true, std::memory_order_release);
+  }
+
+  /** Whether @c request_stop() has been called. Safe from any thread. */
+  bool
+  stop_requested() const
+  {
+    return _stop_requested.load(std::memory_order_acquire);
+  }
+
   void
   cancel(Continuation *cont = nullptr) override
   {
@@ -113,6 +132,8 @@ private:
   /// Cleared exactly once, by cancel(). Private so the ordering above is the
   /// only way this transitions to null.
   std::atomic<Server *> _server{nullptr};
+
+  std::atomic<bool> _stop_requested{false};
 };
 
 //
@@ -159,6 +180,14 @@ struct NetAccept : public Continuation {
       loop, so @c retire() must leave it alone or the acceptor would be freed under a thread still using it.
   */
   bool owned_by_accept_thread = false;
+
+  /** True for acceptors driven by @c acceptEvent on a periodic event, which is what a plugin's @c TSNetAccept() gets.
+
+      @c acceptEvent deletes the acceptor once it sees the action cancelled, so @c stop_accept() only requests the cancel and
+      @c retire() leaves the acceptor alone. The action's mutex is the plugin continuation's, and the stopping thread holds
+      @c naVecMutex, which a plugin may take under that same mutex via @c TSAcceptorGetbyID(), so it must not wait on it.
+  */
+  bool periodic_accept = false;
 
   /** Two-party handoff that decides who deletes an @c owned_by_accept_thread acceptor registered in @c naVec.
 

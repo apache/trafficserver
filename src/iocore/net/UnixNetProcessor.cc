@@ -176,6 +176,10 @@ UnixNetProcessor::stop_accept()
 {
   SCOPED_MUTEX_LOCK(lock, naVecMutex, this_ethread());
   for (auto *na : naVec) {
+    // Acceptors that stopped on their own leave a null slot behind.
+    if (na == nullptr) {
+      continue;
+    }
     na->stop_accept();
     na->retire();
   }
