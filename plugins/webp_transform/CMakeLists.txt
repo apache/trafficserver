@@ -15,8 +15,68 @@
 #
 #######################
 
-add_atsplugin(webp_transform ImageTransform.cc)
-target_link_libraries(webp_transform PRIVATE ImageMagick::Magick++ tscppapi)
+include(CheckCXXSourceCompiles)
+include(CMakePushCheckState)
+
+add_atsplugin(webp_transform ImageTransform.cc imagemagick_policy.cc)
+if(NOT TARGET ImageMagick::MagickCore)
+  find_package(ImageMagick COMPONENTS MagickCore REQUIRED)
+endif()
+include(magick_target)
+target_link_libraries(webp_transform PRIVATE ImageMagick::Magick++ ImageMagick::MagickCore tscppapi)
+
+cmake_push_check_state(RESET)
+set(CMAKE_REQUIRED_LIBRARIES ImageMagick::Magick++ ImageMagick::MagickCore)
+set(CMAKE_CXX_STANDARD 20)
+check_cxx_source_compiles(
+  "
+  #include <Magick++.h>
+  #if defined(MagickLibVersion) && MagickLibVersion >= 0x700
+  #include <MagickCore/MagickCore.h>
+  #else
+  #include <magick/MagickCore.h>
+  #endif
+  int main() {
+    (void)MagickCore::SetMagickSecurityPolicy(nullptr, nullptr);
+    return 0;
+  }
+  "
+  HAVE_IMAGEMAGICK_SECURITY_POLICY
+)
+if(NOT HAVE_IMAGEMAGICK_SECURITY_POLICY)
+  message(
+    FATAL_ERROR
+      "webp_transform requires ImageMagick with SetMagickSecurityPolicy() (IM6 >= 6.9.10 or IM7 >= 7.0.10)"
+  )
+endif()
+
+check_cxx_source_compiles(
+  "
+  #include <Magick++.h>
+  #if defined(MagickLibVersion) && MagickLibVersion >= 0x700
+  #include <MagickCore/MagickCore.h>
+  #else
+  #include <magick/MagickCore.h>
+  #endif
+  int main() {
+    MagickCore::PolicyDomain d = MagickCore::ModulePolicyDomain;
+    (void)d;
+    return 0;
+  }
+  "
+  HAVE_IMAGEMAGICK_MODULE_POLICY_DOMAIN
+)
+cmake_pop_check_state()
+
+if(HAVE_IMAGEMAGICK_MODULE_POLICY_DOMAIN)
+  target_compile_definitions(webp_transform PRIVATE ATS_WEBP_HAVE_MODULE_POLICY_DOMAIN=1)
+else()
+  target_compile_definitions(webp_transform PRIVATE ATS_WEBP_HAVE_MODULE_POLICY_DOMAIN=0)
+endif()
+
+if(BUILD_TESTING)
+  add_subdirectory(unit_tests)
+endif()
 
 # There is a periodic issue with asan errors and imagemagick so disable this test for asan builds to reduce noise
 if(NOT ENABLE_ASAN)

@@ -33,6 +33,7 @@
 #include "tscpp/api/TransformationPlugin.h"
 #include "tscpp/api/Logger.h"
 #include "tscpp/api/Stat.h"
+#include "imagemagick_policy.h"
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -517,10 +518,24 @@ TSPluginInit(int argc, const char *argv[])
     config_convert_to_jpeg = true;
   }
 
-  stat_convert_to_webp.init("plugin." TAG ".convert_to_webp", Stat::SYNC_SUM, false);
-  stat_convert_to_jpeg.init("plugin." TAG ".convert_to_jpeg", Stat::SYNC_SUM, false);
-
   InitializeMagick("");
+
+  webp_transform::PolicyInstallOptions policy_opts;
+  policy_opts.convert_to_webp       = config_convert_to_webp;
+  policy_opts.convert_to_jpeg       = config_convert_to_jpeg;
+  policy_opts.max_image_dimension   = MAX_IMAGE_DIMENSION_PX;
+  policy_opts.max_image_area        = MAX_IMAGE_AREA_PX;
+  policy_opts.max_pixel_cache_bytes = MAX_PIXEL_CACHE_BYTES;
+  policy_opts.max_list_length       = webp_transform::REQUIRED_IMAGE_LIST_LENGTH;
+
+  webp_transform::PolicyInstallResult policy_result = webp_transform::install_and_verify_security_policy(policy_opts);
+  for (const std::string &warning : policy_result.warnings) {
+    TSWarning("[webp_transform] %s", warning.c_str());
+  }
+  if (!policy_result.ok) {
+    TSError("[webp_transform] disabling plugin: %s", policy_result.error.c_str());
+    return;
+  }
 
   // Bound the decode so a small image declaring huge dimensions
   // cannot decode into a multi-gigabyte pixel buffer. disk(0) turns an
@@ -533,6 +548,9 @@ TSPluginInit(int argc, const char *argv[])
   Magick::ResourceLimits::memory(MAX_PIXEL_CACHE_BYTES); // heap pixel-cache budget
   Magick::ResourceLimits::map(MAX_PIXEL_CACHE_BYTES);    // memory-mapped pixel-cache budget
   Magick::ResourceLimits::disk(0);                       // no disk-backed spill; fail rather than thrash
+
+  stat_convert_to_webp.init("plugin." TAG ".convert_to_webp", Stat::SYNC_SUM, false);
+  stat_convert_to_jpeg.init("plugin." TAG ".convert_to_jpeg", Stat::SYNC_SUM, false);
 
   new GlobalHookPlugin();
 }
