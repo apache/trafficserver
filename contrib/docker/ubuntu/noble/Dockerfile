@@ -19,6 +19,8 @@ FROM ubuntu:noble AS build-setup
 ARG LLVM_VERSION=18
 ARG BASE=/opt
 ARG GO_VERSION=1.26.2
+# Empty means the newest numbered quiche release.
+ARG QUICHE_TAG=
 
 RUN apt update \
  && apt upgrade --yes \
@@ -109,7 +111,9 @@ RUN git clone https://boringssl.googlesource.com/boringssl \
 
 ENV QUICHE_BASE="${BASE}/quiche"
 
-RUN git clone -b 0.28.0 --depth 1 https://github.com/cloudflare/quiche.git \
+RUN QUICHE_TAG="${QUICHE_TAG:-$(git ls-remote --tags --refs https://github.com/cloudflare/quiche.git | sed 's|.*refs/tags/||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)}" \
+ && test -n "${QUICHE_TAG}" \
+ && git clone -b "${QUICHE_TAG}" --depth 1 https://github.com/cloudflare/quiche.git \
  && cd quiche \
  && QUICHE_BSSL_PATH=${BASE}/boringssl/lib QUICHE_BSSL_LINK_KIND=dylib \
     cargo build -j$(nproc) --package quiche --release --features ffi,pkg-config-meta,qlog \
