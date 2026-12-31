@@ -34,6 +34,7 @@
 
 #include <climits>
 #include <cstdint>
+#include <mutex>
 
 class EThread;
 class StripeSM;
@@ -89,6 +90,8 @@ public:
   // TODO move it to private.
   StripeSM *stripe = nullptr; // for stats
 private:
+  mutable std::mutex _mutex; ///< Guards everything below, once @c init() is done.
+
   int64_t _max_bytes = 0;
   int64_t _bytes     = 0;
   int64_t _objects   = 0;
@@ -134,6 +137,7 @@ private:
   void                _decay_epochs();
   void                _apply_decay(RamCacheCLFUSEntry *e);
   void                _resize_hashtable();
+  RamCacheCLFUSEntry *_find(const CryptoHash *key, uint64_t auxkey) const;
   void                _victimize(RamCacheCLFUSEntry *e);
   void                _move_compressed(RamCacheCLFUSEntry *e);
   RamCacheCLFUSEntry *_destroy(RamCacheCLFUSEntry *e);

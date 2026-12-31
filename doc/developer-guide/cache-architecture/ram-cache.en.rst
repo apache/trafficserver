@@ -23,6 +23,13 @@
 RAM Cache
 *********
 
+Each stripe has its own RAM cache, which is split by key into up to 16 parts.
+Each part has its own lock and an equal share of the space, so threads seldom
+wait for each other. A RAM cache of less than 512 megabytes has fewer parts, so
+that each has at least 32 megabytes. The parts all use the algorithm chosen by
+:ts:cv:`proxy.config.cache.ram_cache.algorithm`, and an object only competes for
+space with the others in its part.
+
 New RAM Cache Algorithm (CLFUS)
 ===============================
 

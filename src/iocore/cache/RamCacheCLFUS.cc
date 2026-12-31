@@ -126,7 +126,8 @@ requeue_hits(const uint64_t hits)
 int64_t
 RamCacheCLFUS::size() const
 {
-  int64_t s = 0;
+  std::lock_guard lock{this->_mutex};
+  int64_t         s = 0;
   for (int i = 0; i < 2; i++) {
     forl_LL(RamCacheCLFUSEntry, e, this->_lru[i])
     {
@@ -173,10 +174,7 @@ static const int bucket_sizes[] = {127,      251,      509,       1021,      203
 // continuation carries no mutex, so EventProcessor::schedule leaves the event
 // with none and it can be running compress_entries() on an ET_TASK thread
 // while this destructor runs. Making that safe means giving the compressor its
-// own ProxyMutex and cancelling the retained Event under it -- not the stripe
-// mutex, because Mutex_unlock() only decrements nthread_holding, so a
-// continuation dispatched holding stripe->mutex would keep the stripe locked
-// across the codec call and defeat the lock drop in compress_entries(). Not
+// own ProxyMutex and cancelling the retained Event under it. Not
 // worth doing while production never destroys a RamCacheCLFUS -- these live
 // for the lifetime of their StripeSM. Unit tests that construct one directly
 // must init() with compression off and drive compress_entries() synchronously.
@@ -313,20 +311,114 @@ namespace
 // Record a RAM cache decompression failure. This is data corruption or a codec
 // error rather than an ordinary miss, so it has to be visible outside a debug
 // build: a warning carrying the codec's own diagnosis, which tells a corrupt
-// frame apart from a bookkeeping error in e->len, plus the global and
-// per-volume counters. Call while the entry is still intact. Throttled through
-// the site-wide facility so it honors proxy.config.log.throttling_interval_msec
-// and reports its own suppression count.
+// frame apart from a bookkeeping error in the length, plus the global and
+// per-volume counters. Throttled through the site-wide facility so it honors
+// proxy.config.log.throttling_interval_msec and reports its own suppression
+// count.
 void
-note_decompress_failure(StripeSM *stripe, const CryptoHash *key, const RamCacheCLFUSEntry *e, const char *detail)
+note_decompress_failure(StripeSM *stripe, const CryptoHash *key, int type, uint32_t len, uint32_t compressed_len,
+                        const char *detail)
 {
-  SiteThrottledWarning("RAM cache decompression failed: type %d len %u compressed_len %u key %X: %s; entry dropped",
-                       static_cast<int>(e->flag_bits.compressed), e->len, e->compressed_len, key->slice32(3), detail);
+  SiteThrottledWarning("RAM cache decompression failed: type %d len %u compressed_len %u key %X: %s; entry dropped", type, len,
+                       compressed_len, key->slice32(3), detail);
   ts::Metrics::Counter::increment(cache_rsb.ram_cache_decompress_failures);
   ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.ram_cache_decompress_failures);
 }
 
+enum class Decompress {
+  DONE,
+  FAILED,   ///< The data is bad.
+  NOT_HERE, ///< This thread can't decompress, which says nothing about the data.
+};
+
+// Decompress into b, which has room for the len bytes that it has to come to. detail is why, if that failed.
+Decompress
+decompress(int type, IOBufferData *data, uint32_t compressed_len, char *b, uint32_t len, char *detail, size_t detail_size)
+{
+  switch (type) {
+  default:
+    snprintf(detail, detail_size, "no decoder for this compression type");
+    return Decompress::FAILED;
+  case CACHE_COMPRESSION_FASTLZ: {
+    int l  = static_cast<int>(len);
+    int rc = fastlz_decompress(data->data(), compressed_len, b, l);
+    if (l != rc) {
+      snprintf(detail, detail_size, "fastlz_decompress produced %d bytes, expected %d", rc, l);
+      return Decompress::FAILED;
+    }
+    break;
+  }
+  case CACHE_COMPRESSION_LIBZ: {
+    uLongf l  = len;
+    int    rc = uncompress(reinterpret_cast<Bytef *>(b), &l, reinterpret_cast<Bytef *>(data->data()), compressed_len);
+    if (Z_OK != rc) {
+      snprintf(detail, detail_size, "uncompress: %s", zError(rc));
+      return Decompress::FAILED;
+    }
+    break;
+  }
+#ifdef HAVE_LZMA_H
+  case CACHE_COMPRESSION_LIBLZMA: {
+    size_t   l = static_cast<size_t>(len), ipos = 0, opos = 0;
+    uint64_t memlimit = len * 2 + lzma_base_memlimit;
+    lzma_ret rc = lzma_stream_buffer_decode(&memlimit, 0, nullptr, reinterpret_cast<uint8_t *>(data->data()), &ipos, compressed_len,
+                                            reinterpret_cast<uint8_t *>(b), &opos, l);
+    if (LZMA_OK != rc) {
+      snprintf(detail, detail_size, "lzma_stream_buffer_decode returned %d, wrote %zu of %zu output bytes", static_cast<int>(rc),
+               opos, l);
+      return Decompress::FAILED;
+    }
+    break;
+  }
+#endif
+#ifdef HAVE_LZ4_H
+  case CACHE_COMPRESSION_LZ4: {
+    int l  = static_cast<int>(len);
+    int rc = LZ4_decompress_safe(data->data(), b, compressed_len, l);
+    if (l != rc) {
+      // A negative return is a malformed frame; a smaller non-negative
+      // one means len disagrees with the frame's content.
+      snprintf(detail, detail_size, "LZ4_decompress_safe returned %d, expected %d", rc, l);
+      return Decompress::FAILED;
+    }
+    break;
+  }
+#endif
+#ifdef HAVE_ZSTD_H
+  case CACHE_COMPRESSION_ZSTD: {
+    size_t     l    = static_cast<size_t>(len);
+    ZSTD_DCtx *dctx = zstd_dctx();
+    if (dctx == nullptr) {
+      return Decompress::NOT_HERE;
+    }
+    size_t ll = ZSTD_decompressDCtx(dctx, b, l, data->data(), compressed_len);
+    if (ZSTD_isError(ll)) {
+      snprintf(detail, detail_size, "ZSTD_decompressDCtx: %s", ZSTD_getErrorName(ll));
+      return Decompress::FAILED;
+    }
+    if (l != ll) {
+      snprintf(detail, detail_size, "ZSTD_decompressDCtx produced %zu bytes, expected %zu", ll, l);
+      return Decompress::FAILED;
+    }
+    break;
+  }
+#endif
+  }
+  return Decompress::DONE;
+}
+
 } // end anonymous namespace
+
+RamCacheCLFUSEntry *
+RamCacheCLFUS::_find(const CryptoHash *key, uint64_t auxkey) const
+{
+  RamCacheCLFUSEntry *e = this->_bucket[key->slice32(3) % this->_nbuckets].head;
+  while (e && !(e->key == *key && e->auxkey == auxkey)) {
+    assert(e != e->hash_link.next);
+    e = e->hash_link.next;
+  }
+  return e;
+}
 
 int
 RamCacheCLFUS::get(CryptoHash *key, Ptr<IOBufferData> *ret_data, uint64_t auxkey)
@@ -334,161 +426,88 @@ RamCacheCLFUS::get(CryptoHash *key, Ptr<IOBufferData> *ret_data, uint64_t auxkey
   if (!this->_max_bytes) {
     return 0;
   }
-  this->_decay_epochs();
-  int64_t             i = key->slice32(3) % this->_nbuckets;
-  RamCacheCLFUSEntry *e = this->_bucket[i].head;
-  char               *b = nullptr;
-  while (e) {
-    if (e->key == *key && e->auxkey == auxkey) {
-      this->_move_compressed(e);
-      if (!e->flag_bits.lru) { // in memory
-        this->_lru[0].remove(e);
-        this->_lru[0].enqueue(e);
-        this->_apply_decay(e);
-        e->hits++;
-        uint32_t ram_hit_state = RAM_HIT_COMPRESS_NONE;
-        if (e->flag_bits.compressed) {
-          b = static_cast<char *>(ats_malloc(e->len));
-          switch (e->flag_bits.compressed) {
-          default:
-            note_decompress_failure(stripe, key, e, "no decoder for this compression type");
-            goto Lfailed;
-          case CACHE_COMPRESSION_FASTLZ: {
-            int l  = static_cast<int>(e->len);
-            int rc = fastlz_decompress(e->data->data(), e->compressed_len, b, l);
-            if (l != rc) {
-              char detail[128];
-              snprintf(detail, sizeof(detail), "fastlz_decompress produced %d bytes, expected %d", rc, l);
-              note_decompress_failure(stripe, key, e, detail);
-              goto Lfailed;
-            }
-            ram_hit_state = RAM_HIT_COMPRESS_FASTLZ;
-            break;
-          }
-          case CACHE_COMPRESSION_LIBZ: {
-            uLongf l  = e->len;
-            int    rc = uncompress(reinterpret_cast<Bytef *>(b), &l, reinterpret_cast<Bytef *>(e->data->data()), e->compressed_len);
-            if (Z_OK != rc) {
-              char detail[128];
-              snprintf(detail, sizeof(detail), "uncompress: %s", zError(rc));
-              note_decompress_failure(stripe, key, e, detail);
-              goto Lfailed;
-            }
-            ram_hit_state = RAM_HIT_COMPRESS_LIBZ;
-            break;
-          }
-#ifdef HAVE_LZMA_H
-          case CACHE_COMPRESSION_LIBLZMA: {
-            size_t   l = static_cast<size_t>(e->len), ipos = 0, opos = 0;
-            uint64_t memlimit = e->len * 2 + lzma_base_memlimit;
-            lzma_ret rc = lzma_stream_buffer_decode(&memlimit, 0, nullptr, reinterpret_cast<uint8_t *>(e->data->data()), &ipos,
-                                                    e->compressed_len, reinterpret_cast<uint8_t *>(b), &opos, l);
-            if (LZMA_OK != rc) {
-              char detail[128];
-              snprintf(detail, sizeof(detail), "lzma_stream_buffer_decode returned %d, wrote %zu of %zu output bytes",
-                       static_cast<int>(rc), opos, l);
-              note_decompress_failure(stripe, key, e, detail);
-              goto Lfailed;
-            }
-            ram_hit_state = RAM_HIT_COMPRESS_LIBLZMA;
-            break;
-          }
-#endif
-#ifdef HAVE_LZ4_H
-          case CACHE_COMPRESSION_LZ4: {
-            int l  = static_cast<int>(e->len);
-            int rc = LZ4_decompress_safe(e->data->data(), b, e->compressed_len, l);
-            if (l != rc) {
-              // A negative return is a malformed frame; a smaller non-negative
-              // one means e->len disagrees with the frame's content.
-              char detail[128];
-              snprintf(detail, sizeof(detail), "LZ4_decompress_safe returned %d, expected %d", rc, l);
-              note_decompress_failure(stripe, key, e, detail);
-              goto Lfailed;
-            }
-            ram_hit_state = RAM_HIT_COMPRESS_LZ4;
-            break;
-          }
-#endif
-#ifdef HAVE_ZSTD_H
-          case CACHE_COMPRESSION_ZSTD: {
-            size_t     l    = static_cast<size_t>(e->len);
-            ZSTD_DCtx *dctx = zstd_dctx();
-            if (dctx == nullptr) {
-              // This thread can't decompress, but the entry itself is fine:
-              // miss instead of evicting it.
-              ats_free(b);
-              goto Lerror;
-            }
-            size_t ll = ZSTD_decompressDCtx(dctx, b, l, e->data->data(), e->compressed_len);
-            if (ZSTD_isError(ll)) {
-              char detail[128];
-              snprintf(detail, sizeof(detail), "ZSTD_decompressDCtx: %s", ZSTD_getErrorName(ll));
-              note_decompress_failure(stripe, key, e, detail);
-              goto Lfailed;
-            }
-            if (l != ll) {
-              char detail[128];
-              snprintf(detail, sizeof(detail), "ZSTD_decompressDCtx produced %zu bytes, expected %zu", ll, l);
-              note_decompress_failure(stripe, key, e, detail);
-              goto Lfailed;
-            }
-            ram_hit_state = RAM_HIT_COMPRESS_ZSTD;
-            break;
-          }
-#endif
-          }
-          IOBufferData *data = new_xmalloc_IOBufferData(b, e->len);
-          data->_mem_type    = DEFAULT_ALLOC;
-          if (!e->flag_bits.copy) { // don't bother if we have to copy anyway
-            int64_t delta  = (static_cast<int64_t>(e->compressed_len)) - static_cast<int64_t>(e->size);
-            this->_bytes  += delta;
-            ts::Metrics::Gauge::increment(cache_rsb.ram_cache_bytes, delta);
-            ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.ram_cache_bytes, delta);
-            e->size = e->compressed_len;
-            check_accounting(this);
-            e->flag_bits.compressed = 0;
-            e->data                 = data;
-          }
-          (*ret_data) = data;
-        } else {
-          if (e->flag_bits.copy) {
-            (*ret_data) = copy_data_out(e->data.get(), e->len);
-          } else {
-            (*ret_data) = e->data;
-          }
-        }
-        ts::Metrics::Counter::increment(cache_rsb.ram_cache_hits);
-        ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.ram_cache_hits);
-        DDbg(dbg_ctl_ram_cache, "get %X %" PRId64 " size %d HIT", key->slice32(3), auxkey, e->size);
-        return ram_hit_state;
-      } else {
-        this->_lru[1].remove(e);
-        this->_lru[1].enqueue(e);
-        this->_apply_decay(e);
-        e->hits++;
-        ts::Metrics::Counter::increment(cache_rsb.ram_cache_misses);
-        ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.ram_cache_misses);
-        DDbg(dbg_ctl_ram_cache, "get %X %" PRId64 " HISTORY", key->slice32(3), auxkey);
-        return 0;
+  // What is stored in a buffer does not change, so it can be used without the lock, by a reference to it.
+  Ptr<IOBufferData> stored;
+  uint32_t          len            = 0;
+  uint32_t          compressed_len = 0;
+  int               type           = CACHE_COMPRESSION_NONE;
+  {
+    std::lock_guard lock{this->_mutex};
+    this->_decay_epochs();
+    RamCacheCLFUSEntry *e = this->_find(key, auxkey);
+    if (!e) {
+      DDbg(dbg_ctl_ram_cache, "get %X %" PRId64 " MISS", key->slice32(3), auxkey);
+      goto Lmiss;
+    }
+    this->_move_compressed(e);
+    this->_lru[e->flag_bits.lru].remove(e);
+    this->_lru[e->flag_bits.lru].enqueue(e);
+    this->_apply_decay(e);
+    e->hits++;
+    if (e->flag_bits.lru) {
+      DDbg(dbg_ctl_ram_cache, "get %X %" PRId64 " HISTORY", key->slice32(3), auxkey);
+      goto Lmiss;
+    }
+    stored         = e->data;
+    len            = e->len;
+    compressed_len = e->compressed_len;
+    type           = e->flag_bits.compressed;
+    if (type == CACHE_COMPRESSION_NONE && !e->flag_bits.copy) {
+      (*ret_data) = stored;
+      goto Lhit;
+    }
+  }
+  if (type == CACHE_COMPRESSION_NONE) {
+    (*ret_data) = copy_data_out(stored.get(), len);
+  } else {
+    char             detail[128];
+    char            *b      = static_cast<char *>(ats_malloc(len));
+    Decompress const result = decompress(type, stored.get(), compressed_len, b, len, detail, sizeof(detail));
+    if (result == Decompress::NOT_HERE) {
+      // The entry itself is fine: miss instead of evicting it.
+      ats_free(b);
+      goto Lmiss;
+    }
+    if (result == Decompress::FAILED) {
+      note_decompress_failure(stripe, key, type, len, compressed_len, detail);
+      ats_free(b);
+    } else {
+      IOBufferData *data = new_xmalloc_IOBufferData(b, len);
+      data->_mem_type    = DEFAULT_ALLOC;
+      (*ret_data)        = data;
+    }
+
+    // The entry can be gone by now, or have other data if another thread got it too, and then there is nothing to do.
+    std::lock_guard     lock{this->_mutex};
+    RamCacheCLFUSEntry *e = this->_find(key, auxkey);
+    if (e && e->data == stored) {
+      if (result == Decompress::FAILED) {
+        this->_destroy(e);
+        DDbg(dbg_ctl_ram_cache, "get %X %" PRId64 " Z_ERR", key->slice32(3), auxkey);
+      } else if (!e->flag_bits.copy) { // don't bother if we have to copy anyway
+        int64_t delta  = (static_cast<int64_t>(e->compressed_len)) - static_cast<int64_t>(e->size);
+        this->_bytes  += delta;
+        ts::Metrics::Gauge::increment(cache_rsb.ram_cache_bytes, delta);
+        ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.ram_cache_bytes, delta);
+        e->size = e->compressed_len;
+        check_accounting(this);
+        e->flag_bits.compressed = 0;
+        e->data                 = *ret_data;
       }
     }
-    assert(e != e->hash_link.next);
-    e = e->hash_link.next;
+    if (result == Decompress::FAILED) {
+      goto Lmiss;
+    }
   }
-  DDbg(dbg_ctl_ram_cache, "get %X %" PRId64 " MISS", key->slice32(3), auxkey);
-Lerror:
+Lhit:
+  ts::Metrics::Counter::increment(cache_rsb.ram_cache_hits);
+  ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.ram_cache_hits);
+  DDbg(dbg_ctl_ram_cache, "get %X %" PRId64 " len %u HIT", key->slice32(3), auxkey, len);
+  return RAM_HIT_COMPRESS_NONE + type;
+Lmiss:
   ts::Metrics::Counter::increment(cache_rsb.ram_cache_misses);
   ts::Metrics::Counter::increment(stripe->cache_vol->vol_rsb.ram_cache_misses);
-
   return 0;
-Lfailed:
-  // Every branch above reported the failure through note_decompress_failure()
-  // while the entry was still intact; this only tears it down.
-  ats_free(b);
-  this->_destroy(e);
-  DDbg(dbg_ctl_ram_cache, "get %X %" PRId64 " Z_ERR", key->slice32(3), auxkey);
-  goto Lerror;
 }
 
 void
@@ -569,7 +588,7 @@ RamCacheCLFUS::_destroy(RamCacheCLFUSEntry *e)
 }
 
 void
-RamCacheCLFUS::compress_entries(EThread *thread, int do_at_most)
+RamCacheCLFUS::compress_entries(EThread * /* thread ATS_UNUSED */, int do_at_most)
 {
   if (!cache_config_ram_cache_compress) {
     return;
@@ -580,7 +599,7 @@ RamCacheCLFUS::compress_entries(EThread *thread, int do_at_most)
     // The per-thread context failed to allocate, and that failure is sticky
     // for the life of the thread this cache's compressor is pinned to, so no
     // entry can be compressed on this pass or any later one. Skip the pass
-    // rather than walking every entry -- dropping and retaking the stripe lock
+    // rather than walking every entry -- dropping and retaking the lock
     // and allocating a compressBound()-sized buffer for each -- only to fail
     // every time. The entries are left untouched: this says nothing about the
     // data, so they stay eligible. Deliberately not counted in
@@ -591,7 +610,7 @@ RamCacheCLFUS::compress_entries(EThread *thread, int do_at_most)
     return;
   }
 #endif
-  MUTEX_TAKE_LOCK(stripe->mutex, thread);
+  std::unique_lock lock{this->_mutex};
   if (!this->_compressed) {
     this->_compressed  = this->_lru[0].head;
     this->_ncompressed = 0;
@@ -647,7 +666,7 @@ RamCacheCLFUS::compress_entries(EThread *thread, int do_at_most)
       Ptr<IOBufferData> edata = e->data;
       uint32_t          elen  = e->len;
       CryptoHash        key   = e->key;
-      MUTEX_UNTAKE_LOCK(stripe->mutex, thread);
+      lock.unlock();
       b           = static_cast<char *>(ats_malloc(l));
       bool failed = false;
       // Distinguishes a transient, data-independent failure (the codec could
@@ -716,7 +735,7 @@ RamCacheCLFUS::compress_entries(EThread *thread, int do_at_most)
       }
 #endif
       }
-      MUTEX_TAKE_LOCK(stripe->mutex, thread);
+      lock.lock();
       // See if the entry is still around; it may have been freed while the
       // lock was dropped, so this must be checked before anything writes to
       // it (including the failure marking below).
@@ -797,8 +816,6 @@ RamCacheCLFUS::compress_entries(EThread *thread, int do_at_most)
     this->_compressed = e->lru_link.next;
     this->_ncompressed++;
   }
-  MUTEX_UNTAKE_LOCK(stripe->mutex, thread);
-  return;
 }
 
 void
@@ -820,6 +837,7 @@ RamCacheCLFUS::put(CryptoHash *key, IOBufferData *data, uint32_t len, bool copy,
   if (!this->_max_bytes) {
     return 0;
   }
+  std::lock_guard lock{this->_mutex};
   this->_decay_epochs();
   uint32_t            i            = key->slice32(3) % this->_nbuckets;
   RamCacheCLFUSEntry *e            = this->_bucket[i].head;
@@ -1023,6 +1041,7 @@ RamCacheCLFUS::fixup(const CryptoHash *key, uint64_t old_auxkey, uint64_t new_au
   if (!this->_max_bytes) {
     return 0;
   }
+  std::lock_guard     lock{this->_mutex};
   uint32_t            i = key->slice32(3) % this->_nbuckets;
   RamCacheCLFUSEntry *e = this->_bucket[i].head;
   while (e) {

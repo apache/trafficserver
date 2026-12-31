@@ -36,6 +36,7 @@ add_library(
     RamCacheCLFUS.cc
     RamCacheLRU.cc
     RamCacheS3FIFO.cc
+    RamCacheSplit.cc
     Store.cc
     Stripe.cc
     StripeSM.cc
@@ -113,6 +114,7 @@ if(BUILD_TESTING)
   add_cache_test(RamCacheCompressEntries unit_tests/test_RamCacheCompressEntries.cc)
   add_cache_test(RamCacheSeenFilter unit_tests/test_RamCacheSeenFilter.cc)
   add_cache_test(RamCacheHitRate unit_tests/test_RamCacheHitRate.cc)
+  add_cache_test(RamCacheSplit unit_tests/test_RamCacheSplit.cc)
   # Only the shutdown test attaches a live segment; the rest need no shm syscall.
   add_cache_test(CacheShm unit_tests/test_CacheShm.cc)
   if(TS_USE_CACHE_SHM)

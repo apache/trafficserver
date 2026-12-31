@@ -32,6 +32,11 @@
 
 class StripeSM;
 
+/** An in-memory cache of documents.
+
+    Each implementation has its own lock, so these can be called from any thread, with the stripe lock or without. That lock is
+    only held inside of these calls, and nothing else is locked while it is, so it can be taken under any other lock.
+ */
 class RamCache
 {
 public:
@@ -75,3 +80,10 @@ protected:
 RamCache *new_RamCacheLRU();
 RamCache *new_RamCacheCLFUS();
 RamCache *new_RamCacheS3FIFO();
+
+/** Makes a cache that is split by key into parts from @a make_part, so that threads seldom wait for each other.
+
+    The size given to @c init() is divided evenly between the parts. A small cache gets fewer, or only one, so that each has
+    space for many objects.
+ */
+RamCache *new_RamCacheSplit(RamCache *(*make_part)());
