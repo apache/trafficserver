@@ -264,6 +264,7 @@ free_CacheVCCommon(CacheVC *cont)
     cont->trigger->cancel();
   }
   ink_assert(!cont->is_io_in_progress());
+  ink_assert(!cont->agg_doc);
   ink_assert(!cont->od);
   cont->io.action = nullptr;
   cont->io.mutex.clear();
@@ -285,6 +286,7 @@ free_CacheVCCommon(CacheVC *cont)
   cont->first_buf.clear();
   cont->blocks.clear();
   cont->writer_buf.clear();
+  cont->header_buf.clear();
   cont->alternate_index = CACHE_ALT_INDEX_DEFAULT;
 
   ats_free(cont->scan_stripe_map);

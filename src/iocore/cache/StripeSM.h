@@ -177,6 +177,11 @@ public:
   int  is_io_in_progress() const;
   void set_io_not_in_progress();
 
+  /** Handle the end of a disk write, and put what waited for that in the write buffer.
+
+      The caller should not have the stripe lock. This takes it, but not to copy what is written: with a disk write done there can
+      be a lot of that.
+   */
   int aggWriteDone(int event, Event *e);
   int aggWrite(int event, void *e);
 
@@ -187,6 +192,9 @@ public:
    * write buffer. The copy will stop at the first pending write that does
    * not fit in the remaining space. Note that the total size of each pending
    * write must not be greater than the total aggregate write buffer size.
+   *
+   * Most are not copied by this, which then only makes the space. See
+   * CacheVC::copy_to_write_buffer().
    *
    * After each virtual connection's buffer is successfully copied, it will
    * receive mutually-exclusive post-handling based on the connection type:
@@ -201,6 +209,12 @@ public:
    */
   void aggregate_pending_writes(Queue<CacheVC, Continuation::Link_link> &tocall);
   void agg_wrap();
+
+  /** Tell that a document has been copied to the space that it has in the write buffer.
+
+      If the buffer was only waiting for this then its disk write is started. Needs no lock.
+   */
+  void finish_copy();
 
   int evacuateWrite(CacheEvacuateDocVC *evacuator, int event, Event *e);
   int evacuateDocReadDone(int event, Event *e);
@@ -295,6 +309,43 @@ private:
   bool _dir_header_is_valid() const;
   /// @internal Clears each directory segment that recovery cannot use safely.
   void _clear_corrupt_dir_segments();
+
+  /// Calls aggWrite() for a buffer that no copy is missing from any more, as soon as the stripe lock can be had.
+  struct WriteStarter : public Continuation {
+    explicit WriteStarter(StripeSM *stripe);
+
+    int start(int event, void *data);
+
+  private:
+    StripeSM *_stripe;
+  };
+
+  /// Is told of the end of a disk write in place of the stripe, as that would be called with the stripe lock.
+  struct WriteFinisher : public Continuation {
+    explicit WriteFinisher(StripeSM *stripe);
+
+    int finish(int event, void *data);
+
+  private:
+    StripeSM *_stripe;
+  };
+
+  WriteStarter      _write_starter{this};
+  WriteFinisher     _write_finisher{this};
+  std::atomic<int>  _unfinished_copies{0};    ///< Documents that have yet to be copied. Added to with the lock.
+  std::atomic<bool> _is_write_waiting{false}; ///< Whether the last copy to finish has to start the disk write.
+
+  /// Whether the write buffer can not go to disk yet. If so then _is_last_copy() is true for the one that has to see to it.
+  bool _must_wait_for_copies();
+  /// Counts a copy that is done. Returns whether the disk write waited for just that, so that the caller has to start it.
+  bool _is_last_copy();
+  /** The part of aggWrite() that needs the stripe lock.
+
+      @param[out] tocall Gets the writers that have space, and have to be called once their documents are copied.
+   */
+  void _fill_and_write(Queue<CacheVC, Continuation::Link_link> &tocall);
+  /// The part of aggWriteDone() that comes before the next write.
+  void _finish_write();
 
   int _agg_copy(CacheVC *vc);
   int _copy_writer_to_aggregation(CacheVC *vc);

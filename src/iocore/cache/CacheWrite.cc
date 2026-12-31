@@ -272,6 +272,25 @@ CacheVC::handleWrite(int event, Event * /* e ATS_UNUSED */)
   return EVENT_CONT;
 }
 
+void
+CacheVC::copy_to_write_buffer()
+{
+  if (agg_doc) {
+    if (header_buf) {
+      memcpy(agg_doc->hdr(), header_buf->data(), header_len);
+      header_buf.clear();
+    }
+    if (write_len && !f.rewrite_resident_alt) {
+      agg_doc->set_data(write_len, blocks.get(), offset);
+    }
+    if (cache_config_enable_checksum) {
+      agg_doc->calculate_checksum();
+    }
+    agg_doc = nullptr;
+    stripe->finish_copy();
+  }
+}
+
 int
 CacheVC::openWriteCloseDir(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
 {
@@ -329,6 +348,7 @@ int
 CacheVC::openWriteCloseHeadDone(int event, Event *e)
 {
   if (event == AIO_EVENT_DONE) {
+    copy_to_write_buffer();
     set_io_not_in_progress();
   } else if (is_io_in_progress()) {
     return EVENT_CONT;
@@ -405,6 +425,7 @@ CacheVC::openWriteCloseDataDone(int event, Event *e)
   cancel_trigger();
 
   if (event == AIO_EVENT_DONE) {
+    copy_to_write_buffer();
     set_io_not_in_progress();
   } else if (is_io_in_progress()) {
     return EVENT_CONT;
@@ -457,6 +478,7 @@ CacheVC::openWriteClose(int event, Event *e)
     if (event != AIO_EVENT_DONE) {
       return EVENT_CONT;
     }
+    copy_to_write_buffer();
     set_io_not_in_progress();
     if (!io.ok()) {
       return openWriteCloseDir(event, e);
@@ -493,6 +515,7 @@ CacheVC::openWriteWriteDone(int event, Event *e)
 {
   cancel_trigger();
   if (event == AIO_EVENT_DONE) {
+    copy_to_write_buffer();
     set_io_not_in_progress();
   } else if (is_io_in_progress()) {
     return EVENT_CONT;

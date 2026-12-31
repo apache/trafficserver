@@ -33,10 +33,12 @@
 #include "iocore/io_uring/IO_URING.h"
 #endif
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
+#include <thread>
 
 class FakeVC : public CacheVC
 {
@@ -137,6 +139,44 @@ public:
 private:
   EventNotify _notifier;
   bool        _got_callback{false};
+};
+
+/** Keeps a test from ending before the disk writes of its stripe do.
+
+    The thread that did a disk write still uses the stripe after it has called the last writer, so a test that has seen all its
+    writers called can not yet destroy the stripe. Declare this after all that such a thread uses.
+ */
+class DiskWritesGuard
+{
+public:
+  explicit DiskWritesGuard(StripeSM &stripe) : _stripe(stripe) {}
+  DiskWritesGuard(DiskWritesGuard const &)            = delete;
+  DiskWritesGuard &operator=(DiskWritesGuard const &) = delete;
+
+  ~DiskWritesGuard()
+  {
+    bool is_idle = false;
+    while (!is_idle) {
+      Ptr<ProxyMutex> io_mutex;
+      {
+        SCOPED_MUTEX_LOCK(lock, _stripe.mutex, this_ethread());
+        is_idle  = !_stripe.is_io_in_progress() && !_stripe.get_pending_writers().head && !_stripe.sync.head;
+        io_mutex = _stripe.io.action.mutex;
+      }
+      if (is_idle && io_mutex) {
+        SCOPED_MUTEX_LOCK(lock, io_mutex, this_ethread()); // It is held for as long as the disk thread handles the write.
+      } else if (!is_idle) {
+#if TS_USE_LINUX_IO_URING
+        IOUringContext::local_context()->submit_and_wait(HRTIME_MSECONDS(1));
+#else
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+#endif
+      }
+    }
+  }
+
+private:
+  StripeSM &_stripe;
 };
 
 /* Minimal CacheDisk suitable for constructing a StripeSM in a unit test.
