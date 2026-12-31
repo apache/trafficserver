@@ -26,6 +26,8 @@
 
 #include <ts/ts.h>
 
+#include "swoc/TextView.h"
+
 #include <cctype>
 #include <utility>
 
@@ -183,68 +185,59 @@ EsiParser::_compareData(const string &data, size_t pos, const char *str, int str
   return PARTIAL_MATCH;
 }
 
-/** This implementation is optimized but not completely correct.  If
- * the opening tag were to have a repeating opening sequence ('<e<esi'
- * or something like that), this will break. However that is not the
- * case for the two opening tags we are looking for */
+/** Finds the first ESI opening tag, "<esi:" or "<!--esi" followed by
+ * whitespace, at or after start_pos in data. On COMPLETE_MATCH,
+ * opening_tag_pos is the tag's offset in data and is_html_comment_node says
+ * which of the two tags it is. PARTIAL_MATCH means data ends with a proper
+ * prefix of a tag, so the caller must wait for more data before deciding
+ * whether that tail is content.
+ *
+ * Response bodies are mostly bytes that cannot start a tag, so the scan
+ * jumps between '<' characters with find(), which uses the platform's
+ * vectorized memchr, and only compares the tag strings at those positions. */
 EsiParser::MATCH_TYPE
 EsiParser::_findOpeningTag(const string &data, size_t start_pos, size_t &opening_tag_pos, bool &is_html_comment_node) const
 {
-  size_t i_data = start_pos;
-  int    i_esi = 0, i_html_comment = 0;
+  const swoc::TextView esi_prefix{ESI_TAG_PREFIX, static_cast<size_t>(ESI_TAG_PREFIX_LEN)};
+  const swoc::TextView html_prefix{HTML_COMMENT_NODE_INFO.tag_suffix, static_cast<size_t>(HTML_COMMENT_NODE_INFO.tag_suffix_len)};
+  swoc::TextView       remaining{data};
 
-  while (i_data < data.size()) {
-    if (data[i_data] == ESI_TAG_PREFIX[i_esi]) {
-      if (++i_esi == ESI_TAG_PREFIX_LEN) {
-        is_html_comment_node = false;
-        opening_tag_pos      = i_data - i_esi + 1;
+  remaining.remove_prefix(start_pos);
+  while (!remaining.empty()) {
+    const size_t lt = remaining.find('<');
+
+    if (lt == swoc::TextView::npos) {
+      return NO_MATCH;
+    }
+    remaining.remove_prefix(lt);
+    const size_t pos = data.size() - remaining.size();
+
+    if (remaining.starts_with(esi_prefix)) {
+      is_html_comment_node = false;
+      opening_tag_pos      = pos;
+      return COMPLETE_MATCH;
+    }
+    // "<!--esi" is only a tag when whitespace follows it, so one more byte than the prefix is needed to decide.
+    if (remaining.size() > html_prefix.size() && remaining.starts_with(html_prefix)) {
+      const char ch = remaining[html_prefix.size()];
+
+      if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+        is_html_comment_node = true;
+        opening_tag_pos      = pos;
         return COMPLETE_MATCH;
       }
-    } else {
-      if (i_esi) {
-        i_esi = 0;
-        --i_data; // we do this to reexamine the current char as target string might start from here
-        if (i_html_comment) {
-          --i_html_comment; // in case other target string has started matching, adjust it's index
-        }
-      }
     }
-    // doing the exact same thing for the other target string
-    if (i_html_comment < HTML_COMMENT_NODE_INFO.tag_suffix_len &&
-        data[i_data] == HTML_COMMENT_NODE_INFO.tag_suffix[i_html_comment]) {
-      if (++i_html_comment == HTML_COMMENT_NODE_INFO.tag_suffix_len && i_data + 1 < data.size()) {
-        char ch = data[i_data + 1]; //<!--esi must follow by a space char
-        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
-          is_html_comment_node = true;
-          opening_tag_pos      = i_data - i_html_comment + 1;
-          return COMPLETE_MATCH;
-        }
-      }
-    } else {
-      if (i_html_comment) {
-        i_html_comment = 0;
-        --i_data; // same comments from above applies
-        if (i_esi) {
-          --i_esi;
-        }
-      }
+    if (remaining.size() < esi_prefix.size() && esi_prefix.starts_with(remaining)) {
+      is_html_comment_node = false;
+      opening_tag_pos      = pos;
+      return PARTIAL_MATCH;
     }
-    ++i_data;
-  }
-  // partial matches; with the nature of our current opening tags, the
-  // only way we can have a partial match for both target strings is
-  // if the last char of the input string is '<' and that is not
-  // enough information to differentiate the tags; Anyway, the parser
-  // takes no action for a partial match
-  if (i_esi) {
-    is_html_comment_node = false;
-    opening_tag_pos      = i_data - i_esi;
-    return PARTIAL_MATCH;
-  }
-  if (i_html_comment) {
-    is_html_comment_node = true;
-    opening_tag_pos      = i_data - i_html_comment;
-    return PARTIAL_MATCH;
+    if (remaining.size() <= html_prefix.size() && html_prefix.starts_with(remaining)) {
+      is_html_comment_node = true;
+      opening_tag_pos      = pos;
+      return PARTIAL_MATCH;
+    }
+    remaining.remove_prefix(1);
   }
   return NO_MATCH;
 }
