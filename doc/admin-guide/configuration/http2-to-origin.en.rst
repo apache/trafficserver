@@ -58,6 +58,12 @@ selects a mutually supported protocol during the TLS handshake; offering
 connections retain their negotiated protocol. Check for per-remap overrides
 when a global change does not affect the expected origin.
 
+HTTP/1.1 protocol upgrades, such as WebSocket, cannot be sent over HTTP/2 to
+the origin. |TS| treats upgrade requests as private sessions and omits ALPN
+when connecting to the origin so they negotiate HTTP/1.1, even when ``h2`` is
+configured in :ts:cv:`proxy.config.ssl.client.alpn_protocols` or an HTTP/2
+session to that origin is already pooled.
+
 Start with a limited set of origins and representative traffic, including
 uploads, large responses, conditional requests, and long-lived connections.
 Check the fixes available in your |TS| release before expanding deployment.
