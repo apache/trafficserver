@@ -54,7 +54,10 @@ def test_null_transform(ats_factory: ATSFactory, services: ServiceFactory, curl:
     ats.start()
     result = curl.run_for(
         ats,
-        f"--proxy http://127.0.0.1:{ats.http_port} http://www.example.com --verbose --header 'Proxy-Connection: keep-alive'",
+        (
+            f"--proxy http://127.0.0.1:{ats.http_port} http://www.example.com --verbose --no-progress-meter "
+            "--header 'Proxy-Connection: keep-alive'"
+        ),
     )
     assert result.returncode == 0, result.output
     assert result.stdout == "This is expected response."

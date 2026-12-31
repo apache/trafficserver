@@ -14,8 +14,6 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-import re
-
 import pytest
 
 from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceFactory
@@ -85,12 +83,15 @@ def request(hostname: str, expects_h2: bool, *, _ats: ATS, _curl: Curl) -> None:
 
     result = _curl.run_for(
         _ats,
-        (f"--verbose --insecure --ipv4 --resolve '{hostname}:{_ats.https_port}:127.0.0.1' 'https://{hostname}:{_ats.https_port}/'"),
+        (
+            "--verbose --output /dev/null --write-out '%{http_version}' --insecure --ipv4 "
+            f"--resolve '{hostname}:{_ats.https_port}:127.0.0.1' 'https://{hostname}:{_ats.https_port}/'"
+        ),
         timeout=10,
     )
     assert result.returncode == 0, result.output
     assert "Could Not Connect" not in result.output
-    negotiated_h2 = re.search(r"using HTTP/?2", result.output, re.IGNORECASE) is not None
+    negotiated_h2 = result.stdout.strip() == "2"
     assert negotiated_h2 is expects_h2, result.output
 
 

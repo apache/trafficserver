@@ -123,7 +123,7 @@ def chunked_encoding_curl_request(*arguments: str, gold: str, _ats: ATS, _curl: 
 
     result = _curl.run_for(
         _ats,
-        shlex.join(arguments),
+        shlex.join(("--no-progress-meter", *arguments)),
         timeout=10,
     )
     assert result.returncode == 0, result.output
