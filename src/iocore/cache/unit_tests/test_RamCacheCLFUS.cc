@@ -113,6 +113,18 @@ struct RamCacheCLFUSTestAccess {
     return rc._bytes;
   }
 
+  /// What the entries in memory should be charged: the bytes each holds, plus its overhead.
+  static int64_t
+  resident_bytes(RamCacheCLFUS &rc)
+  {
+    int64_t bytes = 0;
+    forl_LL(RamCacheCLFUSEntry, e, rc._lru[0])
+    {
+      bytes += (e->flag_bits.compressed ? e->compressed_len : e->len) + RamCacheCLFUS::entry_overhead;
+    }
+    return bytes;
+  }
+
   static int64_t
   max_bytes(RamCacheCLFUS &rc)
   {
@@ -350,6 +362,61 @@ TEST_CASE("CLFUS incompressible objects fall back to uncompressed storage", "[ca
   // Not an equality check, because re-storing an incompressible entry tightly
   // legitimately shrinks a payload that carried buffer padding.
   CHECK(r.size_after <= r.size_before);
+}
+
+TEST_CASE("CLFUS stays within its limit when hits decompress entries", "[cache][ramcache][compress]")
+{
+  constexpr int64_t LIMIT   = 1 << 20;
+  constexpr int     OBJECTS = 100;
+
+  CacheDisk disk;
+  init_disk(disk);
+  StripeSM stripe{&disk, 10, 0};
+  CacheVol cache_vol;
+  wire_stripe(stripe, cache_vol);
+
+  cache_config_ram_cache_compress         = CACHE_COMPRESSION_NONE;
+  cache_config_ram_cache_compress_percent = 100;
+  cache_config_ram_cache_use_seen_filter  = 0;
+
+  RamCacheCLFUS rc;
+  rc.init(LIMIT, &stripe);
+
+  auto const payload    = compressible_bytes(64 * 1024);
+  auto const object_key = [](int i) {
+    CryptoHash key;
+    key.u64[0] = i + 1;
+    key.u64[1] = static_cast<uint64_t>(i + 1) << 32;
+    return key;
+  };
+
+  // Compressing after each put makes room for every object, though uncompressed they would take six times the limit.
+  cache_config_ram_cache_compress = CACHE_COMPRESSION_LIBZ;
+  for (int i = 0; i < OBJECTS; ++i) {
+    CryptoHash key = object_key(i);
+    REQUIRE(rc.put(&key, make_buffer(payload).get(), payload.size()) == 1);
+    rc.compress_entries(this_ethread());
+  }
+  REQUIRE(RamCacheCLFUSTestAccess::objects(rc) == OBJECTS);
+
+  int decompressed = 0;
+  for (int i = 0; i < OBJECTS; ++i) {
+    CAPTURE(i);
+    CryptoHash        key = object_key(i);
+    Ptr<IOBufferData> ret;
+    REQUIRE(rc.get(&key, &ret) == RAM_HIT_COMPRESS_LIBZ);
+    CHECK(first_difference(std::vector<char>(ret->data(), ret->data() + payload.size()), payload) == payload.size());
+
+    RamCacheCLFUSEntry *e = RamCacheCLFUSTestAccess::find_entry(rc, key);
+    REQUIRE(e != nullptr);
+    decompressed += !e->flag_bits.compressed;
+    CHECK(RamCacheCLFUSTestAccess::bytes(rc) <= LIMIT);
+    CHECK(RamCacheCLFUSTestAccess::bytes(rc) == RamCacheCLFUSTestAccess::resident_bytes(rc));
+  }
+  // Entries are kept decompressed while there is room, and the rest are still there.
+  CHECK(decompressed > 0);
+  CHECK(decompressed < OBJECTS);
+  CHECK(RamCacheCLFUSTestAccess::objects(rc) == OBJECTS);
 }
 
 TEST_CASE("CLFUS single-byte payload roundtrips", "[cache][ramcache][compress]")
