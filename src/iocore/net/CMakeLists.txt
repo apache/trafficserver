@@ -63,6 +63,7 @@ add_library(
     TLSCertSwitchSupport.cc
     TLSEarlyDataSupport.cc
     TLSKeyLogger.cc
+    TLSOriginIdentity.cc
     TLSSessionResumptionSupport.cc
     TLSSNISupport.cc
     TLSTunnelSupport.cc

@@ -51,7 +51,6 @@ DbgCtl dbg_ctl_ssl_origin_session_cache{"ssl.origin_session_cache"};
 
 bool             is_cert_for_origin(NetVConnection *netvc, X509 *cert, bool enforce_mode);
 bool             is_cert_for_hostname(X509 *cert, std::string_view hostname, char **matched_name);
-bool             is_cert_for_ip(X509 *cert, sockaddr const *addr, std::string_view addr_text, char **matched_name);
 std::string_view get_ip_san_bytes(sockaddr const *addr);
 
 #if TS_USE_RPK
@@ -335,15 +334,16 @@ is_cert_for_hostname(X509 *cert, std::string_view hostname, char **matched_name)
 {
   return validate_hostname(cert, hostname, false, matched_name);
 }
+} // end anonymous namespace
 
-// Matches addr against an IP SAN or, for compatibility, addr_text, the text form of addr, against a DNS SAN or the
-// common name.
 bool
 is_cert_for_ip(X509 *cert, sockaddr const *addr, std::string_view addr_text, char **matched_name)
 {
   return (ats_is_ip(addr) && has_ip_san(cert, get_ip_san_bytes(addr))) || validate_hostname(cert, addr_text, false, matched_name);
 }
 
+namespace
+{
 // An IPv4-mapped IPv6 address yields its IPv4 bytes, the form an IPv4 iPAddress subjectAltName holds.
 std::string_view
 get_ip_san_bytes(sockaddr const *addr)
