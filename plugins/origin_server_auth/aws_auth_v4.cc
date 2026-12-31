@@ -22,14 +22,26 @@
  * @see aws_auth_v4.h
  */
 
-#include <cstring>        /* strlen() */
-#include <string>         /* stoi() */
-#include <ctime>          /* strftime(), time(), gmtime_r() */
-#include <iomanip>        /* std::setw */
-#include <sstream>        /* std::stringstream */
-#include <utility>        /* std::move */
-#include <openssl/sha.h>  /* SHA(), sha256_Update(), SHA256_Final, etc. */
-#include <openssl/hmac.h> /* HMAC() */
+#include <cstdint>           /* uint8_t, int32_t */
+#include <cstring>           /* strlen() */
+#include <string>            /* stoi() */
+#include <vector>            /* std::vector */
+#include <ctime>             /* strftime(), time(), gmtime_r() */
+#include <iomanip>           /* std::setw */
+#include <sstream>           /* std::stringstream */
+#include <utility>           /* std::move */
+#include <openssl/bn.h>      /* BN_bin2bn(), BN_clear_free() */
+#include <openssl/crypto.h>  /* OPENSSL_cleanse() */
+#include <openssl/ec.h>      /* EC_GROUP, EC_POINT, EC_KEY */
+#include <openssl/evp.h>     /* EVP_PKEY, EVP_DigestSign*() */
+#include <openssl/hmac.h>    /* HMAC() */
+#include <openssl/obj_mac.h> /* NID_X9_62_prime256v1 */
+#include <openssl/sha.h>     /* SHA(), sha256_Update(), SHA256_Final, etc. */
+
+#if defined(OPENSSL_IS_AT_LEAST_OPENSSL3) && !defined(OPENSSL_IS_BORINGSSL)
+#include <openssl/core_names.h>
+#include <openssl/param_build.h>
+#endif
 
 #ifdef AWS_AUTH_V4_DETAILED_DEBUG_OUTPUT
 #include <iostream>
@@ -863,4 +875,276 @@ AwsAuthV4::AwsAuthV4(TsInterface &api, time_t *now, bool signPayload, const char
     _regionMap(regionMap.empty() ? defaultDefaultRegionMap : regionMap)
 {
   getIso8601Time(now, _dateTime, sizeof(_dateTime));
+}
+
+namespace
+{
+
+/* NIST P-256 curve order N minus 2, big-endian (32 bytes), per the AWS SigV4A KDF specification. */
+constexpr uint8_t P256_N_MINUS_2[32] = {
+  0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+  0xBC, 0xE6, 0xFA, 0xAD, 0xA7, 0x17, 0x9E, 0x84, 0xF3, 0xB9, 0xCA, 0xC2, 0xFC, 0x63, 0x25, 0x4F,
+};
+
+constexpr uint8_t SIGV4A_MAX_KDF_COUNTER = 254;
+constexpr char    SIGV4A_ALGORITHM[]     = "AWS4-ECDSA-P256-SHA256";
+
+/* Increment a 32-byte big-endian unsigned integer in place. */
+void
+addOneBe32(uint8_t buf[32])
+{
+  uint32_t carry = 1;
+
+  for (size_t i = 0; i < 32; ++i) {
+    size_t   idx   = 31 - i;
+    uint32_t digit = static_cast<uint32_t>(buf[idx]) + carry;
+    carry          = (digit >> 8) & 0x01;
+    buf[idx]       = static_cast<uint8_t>(digit & 0xFF);
+  }
+}
+
+} // namespace
+
+/**
+ * @brief Derive the 32-byte big-endian NIST P-256 private scalar for AWS SigV4A.
+ *
+ * Uses NIST SP 800-108 KDF in Counter Mode with HMAC-SHA256 over:
+ *   0x00000001 || "AWS4-ECDSA-P256-SHA256" || 0x00 || AccessKeyId || counter || 0x00000100
+ * accepting the first candidate k0 <= N - 2 and setting d = k0 + 1.
+ */
+bool
+deriveSigV4APrivateKeyBytes(const char *awsAccessKeyId, size_t awsAccessKeyIdLen, const char *awsSecretAccessKey,
+                            size_t awsSecretAccessKeyLen, uint8_t outPrivateKey[32])
+{
+  if (nullptr == awsAccessKeyId || 0 == awsAccessKeyIdLen || nullptr == awsSecretAccessKey || 0 == awsSecretAccessKeyLen ||
+      nullptr == outPrivateKey) {
+    return false;
+  }
+
+  String secretKey;
+  secretKey.reserve(5 + awsSecretAccessKeyLen);
+  secretKey.append("AWS4A", 5);
+  secretKey.append(awsSecretAccessKey, awsSecretAccessKeyLen);
+
+  /* Fixed input: 4 (0x00000001) + 22 (algorithm) + 1 (0x00) + accessKeyId + 1 (counter) + 4 (0x00000100) */
+  std::vector<uint8_t> fixedInput;
+  fixedInput.reserve(32 + awsAccessKeyIdLen);
+  fixedInput.push_back(0x00);
+  fixedInput.push_back(0x00);
+  fixedInput.push_back(0x00);
+  fixedInput.push_back(0x01);
+  fixedInput.insert(fixedInput.end(), SIGV4A_ALGORITHM, SIGV4A_ALGORITHM + sizeof(SIGV4A_ALGORITHM) - 1);
+  fixedInput.push_back(0x00);
+  fixedInput.insert(fixedInput.end(), reinterpret_cast<const uint8_t *>(awsAccessKeyId),
+                    reinterpret_cast<const uint8_t *>(awsAccessKeyId) + awsAccessKeyIdLen);
+  const size_t counterPos = fixedInput.size();
+  fixedInput.push_back(0x01);
+  fixedInput.push_back(0x00);
+  fixedInput.push_back(0x00);
+  fixedInput.push_back(0x01);
+  fixedInput.push_back(0x00);
+
+  uint8_t      k0[EVP_MAX_MD_SIZE] = {};
+  unsigned int k0Len               = 0;
+  bool         derived             = false;
+
+  for (uint8_t counter = 1; counter <= SIGV4A_MAX_KDF_COUNTER; ++counter) {
+    fixedInput[counterPos] = counter;
+    if (nullptr == HMAC(EVP_sha256(), secretKey.data(), static_cast<int>(secretKey.size()), fixedInput.data(), fixedInput.size(),
+                        k0, &k0Len) ||
+        k0Len != 32) {
+      break;
+    }
+
+    if (std::memcmp(k0, P256_N_MINUS_2, 32) <= 0) {
+      std::memcpy(outPrivateKey, k0, 32);
+      addOneBe32(outPrivateKey);
+      derived = true;
+      break;
+    }
+  }
+
+  OPENSSL_cleanse(k0, sizeof(k0));
+  OPENSSL_cleanse(secretKey.data(), secretKey.size());
+  return derived;
+}
+
+EvpPkeyPtr
+deriveSigV4AKey(const char *awsAccessKeyId, size_t awsAccessKeyIdLen, const char *awsSecretAccessKey, size_t awsSecretAccessKeyLen)
+{
+  uint8_t privBytes[32] = {};
+  if (!deriveSigV4APrivateKeyBytes(awsAccessKeyId, awsAccessKeyIdLen, awsSecretAccessKey, awsSecretAccessKeyLen, privBytes)) {
+    return nullptr;
+  }
+
+  std::unique_ptr<BIGNUM, decltype(&BN_clear_free)> privBn(BN_bin2bn(privBytes, sizeof(privBytes), nullptr), &BN_clear_free);
+  OPENSSL_cleanse(privBytes, sizeof(privBytes));
+  if (!privBn) {
+    return nullptr;
+  }
+
+  std::unique_ptr<EC_GROUP, decltype(&EC_GROUP_free)> group(EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1), &EC_GROUP_free);
+  if (!group) {
+    return nullptr;
+  }
+
+  std::unique_ptr<EC_POINT, decltype(&EC_POINT_free)> pubPt(EC_POINT_new(group.get()), &EC_POINT_free);
+  if (!pubPt || 1 != EC_POINT_mul(group.get(), pubPt.get(), privBn.get(), nullptr, nullptr, nullptr)) {
+    return nullptr;
+  }
+
+  EVP_PKEY *rawKey = nullptr;
+
+#if defined(OPENSSL_IS_AT_LEAST_OPENSSL3) && !defined(OPENSSL_IS_BORINGSSL)
+  uint8_t pubBytes[65] = {};
+  size_t  pubLen = EC_POINT_point2oct(group.get(), pubPt.get(), POINT_CONVERSION_UNCOMPRESSED, pubBytes, sizeof(pubBytes), nullptr);
+  if (0 == pubLen) {
+    return nullptr;
+  }
+
+  std::unique_ptr<OSSL_PARAM_BLD, decltype(&OSSL_PARAM_BLD_free)> bld(OSSL_PARAM_BLD_new(), &OSSL_PARAM_BLD_free);
+  if (!bld || 1 != OSSL_PARAM_BLD_push_utf8_string(bld.get(), OSSL_PKEY_PARAM_GROUP_NAME, "prime256v1", 0) ||
+      1 != OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_PRIV_KEY, privBn.get()) ||
+      1 != OSSL_PARAM_BLD_push_octet_string(bld.get(), OSSL_PKEY_PARAM_PUB_KEY, pubBytes, pubLen)) {
+    return nullptr;
+  }
+
+  std::unique_ptr<OSSL_PARAM, decltype(&OSSL_PARAM_free)> params(OSSL_PARAM_BLD_to_param(bld.get()), &OSSL_PARAM_free);
+  if (!params) {
+    return nullptr;
+  }
+
+  std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> pctx(EVP_PKEY_CTX_new_from_name(nullptr, "EC", nullptr),
+                                                                   &EVP_PKEY_CTX_free);
+  if (!pctx || 1 != EVP_PKEY_fromdata_init(pctx.get()) ||
+      1 != EVP_PKEY_fromdata(pctx.get(), &rawKey, EVP_PKEY_KEYPAIR, params.get())) {
+    return nullptr;
+  }
+#else
+  std::unique_ptr<EC_KEY, decltype(&EC_KEY_free)> ecKey(EC_KEY_new_by_curve_name(NID_X9_62_prime256v1), &EC_KEY_free);
+  if (!ecKey || 1 != EC_KEY_set_private_key(ecKey.get(), privBn.get()) || 1 != EC_KEY_set_public_key(ecKey.get(), pubPt.get())) {
+    return nullptr;
+  }
+
+  std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> pkey(EVP_PKEY_new(), &EVP_PKEY_free);
+  if (!pkey || 1 != EVP_PKEY_assign_EC_KEY(pkey.get(), ecKey.get())) {
+    return nullptr;
+  }
+  ecKey.release(); /* Ownership transferred to pkey */
+  rawKey = pkey.release();
+#endif
+
+  return EvpPkeyPtr(rawKey, &EVP_PKEY_free);
+}
+
+/**
+ * @brief Build the AWS SigV4A StringToSign (omits region from the credential scope).
+ */
+String
+getStringToSignV4A(const char *dateTime, size_t dateTimeLen, const char *service, size_t serviceLen, const char *sha256Hash,
+                   size_t sha256HashLen)
+{
+  String stringToSign;
+  stringToSign.append(SIGV4A_ALGORITHM);
+  stringToSign.append("\n");
+  stringToSign.append(dateTime, dateTimeLen);
+  stringToSign.append("\n");
+  stringToSign.append(dateTime, 8);
+  stringToSign.append("/");
+  stringToSign.append(service, serviceLen);
+  stringToSign.append("/aws4_request\n");
+  stringToSign.append(sha256Hash, sha256HashLen);
+  return stringToSign;
+}
+
+/**
+ * @brief Sign a SigV4A StringToSign with ECDSA P-256 + SHA-256, returning lowercase hex DER.
+ */
+String
+signSigV4A(EVP_PKEY *signingKey, const char *stringToSign, size_t stringToSignLen)
+{
+  if (nullptr == signingKey || nullptr == stringToSign) {
+    return {};
+  }
+
+  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> mdCtx(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+  if (!mdCtx || 1 != EVP_DigestSignInit(mdCtx.get(), nullptr, EVP_sha256(), nullptr, signingKey) ||
+      1 != EVP_DigestSignUpdate(mdCtx.get(), stringToSign, stringToSignLen)) {
+    return {};
+  }
+
+  size_t sigLen = 0;
+  if (1 != EVP_DigestSignFinal(mdCtx.get(), nullptr, &sigLen) || 0 == sigLen) {
+    return {};
+  }
+
+  std::vector<uint8_t> sig(sigLen);
+  if (1 != EVP_DigestSignFinal(mdCtx.get(), sig.data(), &sigLen)) {
+    return {};
+  }
+
+  return base16Encode(reinterpret_cast<const char *>(sig.data()), sigLen);
+}
+
+AwsAuthV4A::AwsAuthV4A(TsInterface &api, time_t *now, bool signPayload, const char *awsAccessKeyId, size_t awsAccessKeyIdLen,
+                       EvpPkeyPtr signingKey, const char *awsService, size_t awsServiceLen, const StringSet &includedHeaders,
+                       const StringSet &excludedHeaders)
+  : _api(api),
+    _signPayload(signPayload),
+    _awsAccessKeyId(awsAccessKeyId),
+    _awsAccessKeyIdLen(awsAccessKeyIdLen),
+    _signingKey(std::move(signingKey)),
+    _awsService(awsService),
+    _awsServiceLen(awsServiceLen),
+    _includedHeaders(includedHeaders.empty() ? defaultIncludeHeaders : includedHeaders),
+    _excludedHeaders(excludedHeaders.empty() ? defaultExcludeHeaders : excludedHeaders)
+{
+  getIso8601Time(now, _dateTime, sizeof(_dateTime));
+}
+
+const char *
+AwsAuthV4A::getDateTime(size_t *dateTimeLen)
+{
+  *dateTimeLen = sizeof(_dateTime) - 1;
+  return _dateTime;
+}
+
+String
+AwsAuthV4A::getPayloadHash()
+{
+  return getPayloadSha256(_signPayload);
+}
+
+String
+AwsAuthV4A::getAuthorizationHeader()
+{
+  if (!_signingKey) {
+    return {};
+  }
+
+  String signedHeaders;
+  String canonicalReq = getCanonicalRequestSha256Hash(_api, _signPayload, _includedHeaders, _excludedHeaders, signedHeaders);
+
+  String stringToSign =
+    getStringToSignV4A(_dateTime, sizeof(_dateTime) - 1, _awsService, _awsServiceLen, canonicalReq.c_str(), canonicalReq.length());
+#ifdef AWS_AUTH_V4_DETAILED_DEBUG_OUTPUT
+  std::cout << "<StringToSign>" << stringToSign << "</StringToSign>" << std::endl;
+#endif
+
+  String base16Signature = signSigV4A(_signingKey.get(), stringToSign.c_str(), stringToSign.length());
+  if (base16Signature.empty()) {
+    return {};
+  }
+#ifdef AWS_AUTH_V4_DETAILED_DEBUG_OUTPUT
+  std::cout << "<SignatureProvided>" << base16Signature << "</SignatureProvided>" << std::endl;
+#endif
+
+  std::stringstream authorizationHeader;
+  authorizationHeader << SIGV4A_ALGORITHM << " ";
+  authorizationHeader << "Credential=" << String(_awsAccessKeyId, _awsAccessKeyIdLen) << "/" << String(_dateTime, 8) << "/"
+                      << String(_awsService, _awsServiceLen) << "/aws4_request, ";
+  authorizationHeader << "SignedHeaders=" << signedHeaders << ", ";
+  authorizationHeader << "Signature=" << base16Signature;
+
+  return authorizationHeader.str();
 }

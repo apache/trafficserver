@@ -26,10 +26,13 @@
 
 #include <algorithm> /* transform() */
 #include <cstddef>   /* size_t */
+#include <memory>    /* std::shared_ptr */
 #include <string>    /* std::string */
 #include <sstream>   /* std::stringstream */
 #include <map>       /* std::map */
 #include <set>       /* std::set */
+
+#include <openssl/evp.h>
 
 #include <ts/ts.h>
 
@@ -37,6 +40,7 @@ using String         = std::string;
 using StringSet      = std::set<std::string>;
 using StringMap      = std::map<std::string, std::string>;
 using HeaderMultiMap = std::multimap<std::string, std::string>;
+using EvpPkeyPtr     = std::shared_ptr<EVP_PKEY>;
 
 class HeaderIterator;
 
@@ -62,6 +66,7 @@ public:
 
 static const String X_AMZ_CONTENT_SHA256 = "x-amz-content-sha256";
 static const String X_AMX_DATE           = "x-amz-date";
+static const String X_AMZ_REGION_SET     = "x-amz-region-set";
 static const String X_AMZ_SECURITY_TOKEN = "x-amz-security-token";
 static const String X_AMZ                = "x-amz-";
 static const String CONTENT_TYPE         = "content-type";
@@ -119,4 +124,37 @@ private:
   const StringSet &_includedHeaders;
   const StringSet &_excludedHeaders;
   const StringMap &_regionMap;
+};
+
+/**
+ * @brief Derive the NIST P-256 ECDSA key pair used by AWS SigV4A from AWS credentials.
+ *
+ * The derived key depends only on the access key ID and secret access key, so callers can
+ * cache the returned EVP_PKEY across requests until credentials change.
+ */
+EvpPkeyPtr deriveSigV4AKey(const char *awsAccessKeyId, size_t awsAccessKeyIdLen, const char *awsSecretAccessKey,
+                           size_t awsSecretAccessKeyLen);
+
+class AwsAuthV4A
+{
+public:
+  AwsAuthV4A(TsInterface &api, time_t *now, bool signPayload, const char *awsAccessKeyId, size_t awsAccessKeyIdLen,
+             EvpPkeyPtr signingKey, const char *awsService, size_t awsServiceLen, const StringSet &includedHeaders,
+             const StringSet &excludedHeaders);
+  const char *getDateTime(size_t *dateTimeLen);
+  String      getPayloadHash();
+  String      getAuthorizationHeader();
+
+private:
+  TsInterface &_api;
+  char         _dateTime[sizeof "20170428T010203Z"];
+  bool         _signPayload       = false;
+  const char  *_awsAccessKeyId    = nullptr;
+  size_t       _awsAccessKeyIdLen = 0;
+  EvpPkeyPtr   _signingKey;
+  const char  *_awsService    = nullptr;
+  size_t       _awsServiceLen = 0;
+
+  const StringSet &_includedHeaders;
+  const StringSet &_excludedHeaders;
 };
