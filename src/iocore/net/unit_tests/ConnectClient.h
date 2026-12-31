@@ -31,7 +31,10 @@ extern "C" {
 }
 
 #include <chrono>
+#include <functional>
 #include <iosfwd>
+
+class NetVConnection;
 
 namespace inknet_test
 {
@@ -54,6 +57,8 @@ std::ostream &operator<<(std::ostream &os, ConnectResult result);
 
 // Connects to destination with sslNetProcessor.connect_re() from an ET_NET thread, under opts, and reports whether the
 // TLS handshake completed. Nothing of the attempt is left on the event thread when this returns a result other than
-// timed_out.
-ConnectResult connect_tls(sockaddr const *destination, NetVCOptions const &opts);
+// timed_out. If the handshake completes, on_handshake_complete runs on the event thread while the connection is still
+// open.
+ConnectResult connect_tls(sockaddr const *destination, NetVCOptions const &opts,
+                          std::function<void(NetVConnection &)> on_handshake_complete = {});
 } // namespace inknet_test

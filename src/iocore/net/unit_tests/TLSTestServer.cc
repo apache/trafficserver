@@ -25,12 +25,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <openssl/pem.h>
 #include <openssl/x509v3.h>
 
 extern "C" {
 #include <arpa/inet.h>
 #include <poll.h>
 #include <sys/time.h>
+#include <unistd.h>
 }
 
 namespace
@@ -41,6 +43,7 @@ using inknet_test::SSLCtxPtr;
 using inknet_test::X509Ptr;
 
 using SSLPtr          = std::unique_ptr<SSL, decltype(&SSL_free)>;
+using FilePtr         = std::unique_ptr<FILE, decltype(&fclose)>;
 using PKEYCtxPtr      = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
 using X509NamePtr     = std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)>;
 using OctetStringPtr  = std::unique_ptr<ASN1_OCTET_STRING, decltype(&ASN1_OCTET_STRING_free)>;
@@ -76,6 +79,22 @@ TLSTestServer::TLSTestServer(char const *cn, std::string_view ip_san_octets)
 TLSTestServer::~TLSTestServer()
 {
   wait_for_exit();
+  if (!_cert_file.empty()) {
+    unlink(_cert_file.c_str());
+  }
+}
+
+char const *
+TLSTestServer::create_cert_file()
+{
+  char path[] = "/tmp/tls_test_server_cert_XXXXXX";
+  int  fd     = mkstemp(path);
+  REQUIRE(fd >= 0);
+  _cert_file = path;
+  FilePtr file{fdopen(fd, "w"), fclose};
+  REQUIRE(file != nullptr);
+  REQUIRE(PEM_write_X509(file.get(), _cert.get()) == 1);
+  return _cert_file.c_str();
 }
 
 sockaddr const *

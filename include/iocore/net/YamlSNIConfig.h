@@ -154,3 +154,10 @@ struct YamlSNIConfig {
 
   std::vector<YamlSNIConfig::Item> items;
 };
+
+/// Whether the verification that @a set selects includes the check that @a property selects.
+constexpr bool
+has_property(YamlSNIConfig::Property set, YamlSNIConfig::Property property)
+{
+  return (static_cast<uint8_t>(set) & static_cast<uint8_t>(property)) != 0;
+}
