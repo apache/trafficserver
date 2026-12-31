@@ -46,6 +46,7 @@
 #include "records/RecCore.h"
 #include "mgmt/config/ConfigContextDiags.h"
 #include "mgmt/config/ConfigRegistry.h"
+#include "swoc/TextView.h"
 
 #include <cinttypes>
 #include <openssl/pem.h>
@@ -480,6 +481,17 @@ SSLConfigParams::initialize(ConfigContext ctx)
     set_paths_helper(serverCertRelativePath, nullptr, &serverCertPathOnly, nullptr);
   }
 
+  echKeyPaths.clear();
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.server.ech.filename")}; rec_str) {
+    swoc::TextView names{*rec_str};
+    while (names) {
+      if (auto name = names.take_prefix_at(' '); !name.empty()) {
+        // Layout::relative_to() reads its arguments as C strings, so the name is copied out of the list.
+        echKeyPaths.emplace_back(Layout::relative_to(serverCertPathOnly ? serverCertPathOnly : "", std::string{name}));
+      }
+    }
+  }
+
   configFilePath        = ats_stringdup(RecConfigReadConfigPath("proxy.config.ssl.server.multicert.filename"));
   configExitOnLoadError = RecGetRecordInt("proxy.config.ssl.server.multicert.exit_on_load_fail").value_or(0);
   configPartialReload   = RecGetRecordInt("proxy.config.ssl.server.multicert.partial_reload").value_or(0);
@@ -787,9 +799,11 @@ SSLCertificateConfig::reconfigure(ConfigContext ctx)
 
   // Use user_cert_count, not count(RSA|EC): load() guarantees a default context in ssl_storage
   // (inserting a bare bootstrap when no wildcard cert loaded), so count() >= 1 even when
-  // all user certs fail, which would spuriously trigger a partial commit.
+  // all user certs fail, which would spuriously trigger a partial commit. A reload whose ECH keys
+  // failed to load is not partially committed: rejected clients would get no retry configs and
+  // reconnect without ECH.
   const bool hasAnyCert    = lookup->user_cert_count > 0;
-  const bool partialCommit = !retStatus && params->configPartialReload && hasAnyCert;
+  const bool partialCommit = !retStatus && params->configPartialReload && hasAnyCert && !lookup->ech_load_failed;
   const bool initialLoad   = (configid == 0);
   if (retStatus || initialLoad || partialCommit) {
     configid = configProcessor.set(configid, lookup);

@@ -314,6 +314,8 @@ private:
 
   bool _handshake_completed = false;
   bool _application_started = false;
+  /// The peer's close was counted; the closing event can be scheduled more than once.
+  bool _peer_close_counted = false;
   void _start_application();
 
   std::unique_ptr<QUICStreamManager>  _stream_manager  = nullptr;

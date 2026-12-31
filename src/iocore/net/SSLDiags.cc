@@ -93,6 +93,13 @@ increment_ssl_client_error(unsigned long err)
     Metrics::Counter::increment(ssl_rsb.user_agent_version_too_low);
     break;
 #endif /* SSL_R_VERSION_TOO_LOW */
+#ifdef SSL_AD_ECH_REQUIRED
+  // The client offered ECH with a configuration ATS could not decrypt (RFC 9849 section 7.1). GREASE never
+  // produces this alert, so unlike the ClientHello count it shows only real failures.
+  case SSL_AD_REASON_OFFSET + SSL_AD_ECH_REQUIRED:
+    Metrics::Counter::increment(ssl_rsb.user_agent_ech_required);
+    break;
+#endif
 
   default:
     Dbg(ssl_error_dbg_ctl, "Unknown user agent SSL error: %d", ERR_GET_REASON(err));

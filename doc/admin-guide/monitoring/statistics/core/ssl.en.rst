@@ -207,6 +207,29 @@ SSL/TLS
 .. ts:stat:: global proxy.process.ssl.total_tickets_created integer
    :type: counter
 
+.. ts:stat:: global proxy.process.ssl.total_ech_accepted integer
+   :type: counter
+
+   Incoming TLS and QUIC connections whose Encrypted Client Hello was decrypted with a key from
+   :ts:cv:`proxy.config.ssl.server.ech.filename`. Counted only while ECH keys are configured.
+
+.. ts:stat:: global proxy.process.ssl.total_ech_not_accepted integer
+   :type: counter
+
+   Incoming TLS and QUIC connections whose ClientHello carried an Encrypted Client Hello extension
+   that was not decrypted. Most are GREASE, which clients send when they hold no ECH configuration;
+   the rest used a key |TS| does not hold. The two cannot be told apart, so watch
+   :ts:stat:`proxy.process.ssl.user_agent_ech_required` for real failures. Counted only while ECH keys
+   are configured.
+
+.. ts:stat:: global proxy.process.ssl.total_ech_tunnel_refused integer
+   :type: counter
+
+   Incoming TLS connections whose Encrypted Client Hello was decrypted and whose handshake |TS| failed
+   because a blind tunnel chosen by name (``tunnel_route`` in :file:`sni.yaml`, or a plugin calling
+   :cpp:func:`TSVConnTunnel`) would have forwarded a ClientHello the origin cannot decrypt. A rise means
+   an ECH client reached a name that is tunneled. See :ref:`admin-encrypted-client-hello`.
+
 .. ts:stat:: global proxy.process.ssl.total_tickets_no_certificate integer
    :type: counter
 
@@ -344,6 +367,16 @@ SSL/TLS
 
    Incoming client SSL connections which terminated with an expired session,
    since statistics collection began.
+
+.. ts:stat:: global proxy.process.ssl.user_agent_ech_required integer
+   :type: counter
+
+   Incoming TLS and QUIC connections the client closed with an ``ech_required`` alert: it offered Encrypted
+   Client Hello with a configuration |TS| could not decrypt, and retries with the configurations |TS|
+   sent back or reports an error. GREASE never causes this alert. A rise after a key rotation means
+   the published ECHConfigs and :ts:cv:`proxy.config.ssl.server.ech.filename` disagree. Over QUIC the
+   alert arrives as a connection close; a client that drops the connection without sending it, as some
+   do, is not counted.
 
 .. ts:stat:: global proxy.process.ssl.user_agent_unknown_ca integer
    :type: counter

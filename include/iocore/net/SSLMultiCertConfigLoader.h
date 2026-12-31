@@ -99,6 +99,8 @@ private:
   bool _prep_ssl_ctx(const shared_SSLMultiCertConfigParams &sslMultCertSettings, SSLMultiCertConfigLoader::CertLoadData &data,
                      std::set<std::string> &common_names, std::unordered_map<int, std::set<std::string>> &unique_names);
 
+  /// Warn about ECH public names no loaded certificate covers.
+  void _check_ech_public_names(SSLCertLookup const *lookup, swoc::Errata &errata) const;
   void _load_items(SSLCertLookup *lookup, config::SSLMultiCertConfig::const_iterator begin,
                    config::SSLMultiCertConfig::const_iterator end, int base_index, swoc::Errata &errata);
 

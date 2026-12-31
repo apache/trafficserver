@@ -666,6 +666,7 @@ QUICPacketHandlerIn::_start_listener(int net_thread)
     Error("failed to start OpenSSL QUIC listener on %s", where.c_str());
     return Listen::failed;
   }
+  QUICCertConfig::set_listener_ech_keys(server_cert->ech_keys.get());
 
   Dbg(dbg_ctl_openssl_quic, "OpenSSL QUIC listener started on %s, fd %d", where.c_str(), this->server.sock.get_fd());
   return Listen::started;

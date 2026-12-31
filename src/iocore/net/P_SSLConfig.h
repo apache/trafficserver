@@ -37,6 +37,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "P_SSLSecret.h"
 #include "SSLSessionCache.h"
@@ -95,6 +96,9 @@ struct SSLConfigParams : public ConfigInfo {
   int    ssl_origin_session_cache{0};
   int    ssl_origin_session_cache_size{0};
   size_t ssl_origin_session_max_size{0};
+
+  /// Paths of the RFC 9934 ECH key files from proxy.config.ssl.server.ech.filename, current key first.
+  std::vector<std::string> echKeyPaths;
 
   char                   *clientCertPath;
   char                   *clientCertPathOnly;
