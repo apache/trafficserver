@@ -138,8 +138,11 @@ request_block(TSCont contp, Data *const data)
   }
 
   header.removeKey(SLICE_CRR_HEADER.data(), SLICE_CRR_HEADER.size());
-  if (!data->is_purge() && data->m_config->m_prefetchcount > 0 && data->m_req_range.m_beg >= 0 &&
-      data->m_blocknum == data->m_req_range.firstBlockFor(data->m_config->m_blockbytes)) {
+  // A failed If-Range makes block 0 the first block after it was requested
+  bool const is_first_block =
+    (data->m_req_range.m_beg >= 0 && data->m_blocknum == data->m_req_range.firstBlockFor(data->m_config->m_blockbytes)) ||
+    (data->m_if_range && 0 == data->m_blocknum);
+  if (!data->is_purge() && data->m_config->m_prefetchcount > 0 && is_first_block) {
     header.setKeyVal(SLICE_CRR_HEADER.data(), SLICE_CRR_HEADER.size(), SLICE_CRR_VAL.data(), SLICE_CRR_VAL.size());
   }
 

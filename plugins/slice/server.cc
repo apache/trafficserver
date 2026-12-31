@@ -85,11 +85,51 @@ contentLengthFrom(HttpHeader const &header)
   return bytes;
 }
 
+// An ETag has to match strongly and a date exactly (RFC 9110 section 13.1.5)
+bool
+if_range_matches(HttpHeader const &header, std::string const &if_range)
+{
+  if (if_range.empty() || if_range.starts_with("W/")) {
+    return false;
+  }
+
+  if ('"' == if_range.front()) {
+    char etag[8192];
+    int  etaglen = sizeof(etag);
+    return header.valueForKey(TS_MIME_FIELD_ETAG, TS_MIME_LEN_ETAG, etag, &etaglen) &&
+           if_range == std::string_view(etag, static_cast<size_t>(etaglen));
+  }
+
+  time_t lastmodified = 0;
+  header.timeForKey(TS_MIME_FIELD_LAST_MODIFIED, TS_MIME_LEN_LAST_MODIFIED, &lastmodified);
+  return 0 != lastmodified && lastmodified == TSMimeParseDate(if_range.data(), static_cast<int>(if_range.size()));
+}
+
+// save weak cache header identifiers (rfc7232 section 2)
+void
+save_identifiers(Data *const data, HttpHeader const &header)
+{
+  data->m_etaglen = sizeof(data->m_etag);
+  header.valueForKey(TS_MIME_FIELD_ETAG, TS_MIME_LEN_ETAG, data->m_etag, &data->m_etaglen);
+  data->m_lastmodifiedlen = sizeof(data->m_lastmodified);
+  header.valueForKey(TS_MIME_FIELD_LAST_MODIFIED, TS_MIME_LEN_LAST_MODIFIED, data->m_lastmodified, &data->m_lastmodifiedlen);
+}
+
+void
+ignore_range(Data *const data)
+{
+  DEBUG_LOG("%p If-Range does not match, sending the whole object", data);
+  data->m_statustype = TS_HTTP_STATUS_OK;
+  data->m_req_range  = Range(0, Range::maxval);
+  data->m_if_range.reset();
+}
+
 // Also reference server header
 enum HeaderState {
   Good,
   Fail,
   Passthru,
+  Restart, // nothing sent yet, start over with block 0
 };
 
 static void
@@ -123,6 +163,20 @@ handleFirstServerHeader(Data *const data, TSCont const contp)
 
   if (dbg_ctl.on()) {
     DEBUG_LOG("First header\n%s", header.toString().c_str());
+  }
+
+  // With --ref-relative this may be a later block, and the whole object starts at block 0.
+  // A 416 has no validators to compare, so block 0 decides between 416 and 200.
+  if (data->m_if_range && 0 < data->m_blocknum) {
+    if (TS_HTTP_STATUS_REQUESTED_RANGE_NOT_SATISFIABLE == header.status()) {
+      data->m_statustype = TS_HTTP_STATUS_REQUESTED_RANGE_NOT_SATISFIABLE;
+      return HeaderState::Restart;
+    }
+    if (TS_HTTP_STATUS_PARTIAL_CONTENT == header.status() && !if_range_matches(header, *data->m_if_range)) {
+      ignore_range(data);
+      save_identifiers(data, header); // lets cache_range_requests refresh a stale block 0
+      return HeaderState::Restart;
+    }
   }
 
   data->m_dnstream.setupVioWrite(contp, INT64_MAX);
@@ -175,6 +229,10 @@ handleFirstServerHeader(Data *const data, TSCont const contp)
   // set the resource content length from block response
   data->m_contentlen = blockcr.m_length;
 
+  if (data->m_if_range && !if_range_matches(header, *data->m_if_range)) {
+    ignore_range(data);
+  }
+
   // special case last N bytes
   if (data->m_req_range.isEndBytes()) {
     data->m_req_range.m_end += data->m_contentlen;
@@ -204,11 +262,7 @@ handleFirstServerHeader(Data *const data, TSCont const contp)
     return HeaderState::Fail;
   }
 
-  // save weak cache header identifiers (rfc7232 section 2)
-  data->m_etaglen = sizeof(data->m_etag);
-  header.valueForKey(TS_MIME_FIELD_ETAG, TS_MIME_LEN_ETAG, data->m_etag, &data->m_etaglen);
-  data->m_lastmodifiedlen = sizeof(data->m_lastmodified);
-  header.valueForKey(TS_MIME_FIELD_LAST_MODIFIED, TS_MIME_LEN_LAST_MODIFIED, data->m_lastmodified, &data->m_lastmodifiedlen);
+  save_identifiers(data, header);
 
   // Now we can set up the expected client response
   if (TS_HTTP_STATUS_PARTIAL_CONTENT == data->m_statustype) {
@@ -724,6 +778,16 @@ handle_server_resp(TSCont contp, TSEvent event, Data *const data)
       if (TS_PARSE_DONE == res) {
         if (!data->m_server_first_header_parsed) {
           HeaderState const state = handleFirstServerHeader(data, contp);
+
+          if (HeaderState::Restart == state) {
+            data->m_upstream.abort();
+            data->m_blocknum   = 0;
+            data->m_blockstate = BlockState::Pending;
+            if (!request_block(contp, data)) {
+              abort(contp, data);
+            }
+            return;
+          }
 
           data->m_server_first_header_parsed = true;
           switch (state) {

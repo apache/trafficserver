@@ -132,6 +132,17 @@ handle_client_req(TSCont contp, TSEvent event, Data *const data)
       rangebe            = Range(0, Range::maxval);
     }
 
+    // The block requests must not carry If-Range: it applies to the client range
+    if (!data->is_purge() && header.hasKey(TS_MIME_FIELD_IF_RANGE, TS_MIME_LEN_IF_RANGE)) {
+      char ifrangestr[8192];
+      int  ifrangelen = sizeof(ifrangestr);
+      header.valueForKey(TS_MIME_FIELD_IF_RANGE, TS_MIME_LEN_IF_RANGE, ifrangestr, &ifrangelen);
+      header.removeKey(TS_MIME_FIELD_IF_RANGE, TS_MIME_LEN_IF_RANGE);
+      if (hasRange) {
+        data->m_if_range.emplace(ifrangestr, ifrangelen);
+      }
+    }
+
     if (Config::RefType::First == conf->m_reftype) {
       data->m_blocknum = 0;
     } else {

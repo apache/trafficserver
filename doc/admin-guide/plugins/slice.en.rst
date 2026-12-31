@@ -72,7 +72,7 @@ In this case, the plugin will use the default behaviour:
 -  Default block size is 1mb (1048576 bytes).
 -  This plugin depends on the cache_range_requests plugin
    to perform actual parent fetching and block caching
-   and If-* conditional header evaluations.
+   and If-* conditional header evaluations, except ``If-Range``.
 
 Plugin Options
 --------------
@@ -306,6 +306,11 @@ Slice assembles a header based on the very first slice block response
 and sends it to the client.  If necessary it then skips over bytes in the
 first block and starts sending byte content, examining each block header
 and sends its bytes to the client until the client request is satisfied.
+
+For a range request, slice evaluates ``If-Range`` itself, against the first
+slice block response, and does not send it with the block requests.  If the
+validator does not match, the range is ignored and the client gets the whole
+object with a ``200``.
 
 Any extra bytes at the end of the last block are consumed by the
 Slice plugin to allow cache_range_requests to finish the block fetch to

@@ -25,6 +25,7 @@
 #include "Stage.h"
 
 #include <netinet/in.h>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -69,6 +70,8 @@ struct Data {
   TSHttpStatus m_statustype{TS_HTTP_STATUS_NONE}; // 200 or 206
 
   const char *m_method_type{nullptr}; // type of header request
+
+  std::optional<std::string> m_if_range; // client If-Range, checked against the first block
 
   Range m_req_range; // converted to half open interval
 
