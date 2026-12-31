@@ -1326,3 +1326,75 @@ TEST_CASE("S3AuthV4UtilParams: include missing content type", "[AWS][auth][utili
 
   ValidateBenchCanonicalRequest(api, /*signePayload */ false, &now, bench, include, exclude);
 }
+
+TEST_CASE("AwsAuthV4: non-S3 service with signed empty payload and double URI encoding", "[AWS][auth][utility]")
+{
+  time_t now = 1369353600; /* 5/24/2013 00:00:00 GMT */
+
+  const char *service     = "mediapackagev2";
+  const char *emptySha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+  StringMap regionMap;
+  regionMap["mediapackagev2.us-west-2.amazonaws.com"] = "us-west-2";
+
+  MockTsInterface api;
+  api._method.assign("GET");
+  api._host.assign("example.mediapackagev2.us-west-2.amazonaws.com");
+  api._path.assign("out/v1/my%20channel/index.m3u8");
+  api._query.assign("");
+  api._headers.insert(std::make_pair("Host", "example.mediapackagev2.us-west-2.amazonaws.com"));
+  api._headers.insert(std::make_pair("x-amz-content-sha256", emptySha256));
+  api._headers.insert(std::make_pair("x-amz-date", "20130524T000000Z"));
+
+  SECTION("double URI encoding enabled")
+  {
+    AwsAuthV4 util(api, &now, /* signPayload */ true, awsAccessKeyId, strlen(awsAccessKeyId), awsSecretAccessKey,
+                   strlen(awsSecretAccessKey), service, strlen(service), defaultIncludeHeaders, defaultExcludeHeaders, regionMap,
+                   /* doubleEncodeUri */ true);
+
+    CHECK(util.getPayloadHash() == emptySha256);
+    CHECK(util.getAuthorizationHeader() == "AWS4-HMAC-SHA256 "
+                                           "Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-west-2/mediapackagev2/aws4_request,"
+                                           "SignedHeaders=host;x-amz-content-sha256;x-amz-date,"
+                                           "Signature=633a0009fd8b56ad649893c1721df4f3076a7c0d32433a774a33396ada231a98");
+
+    String signedHeaders;
+    CHECK(getCanonicalRequestSha256Hash(api, true, defaultIncludeHeaders, defaultExcludeHeaders, signedHeaders, true) ==
+          "68ec05287fdcae5ca1e488a6369cb10441737235a1908d53567fd88a840757ba");
+  }
+
+  SECTION("double URI encoding disabled")
+  {
+    AwsAuthV4 util(api, &now, /* signPayload */ true, awsAccessKeyId, strlen(awsAccessKeyId), awsSecretAccessKey,
+                   strlen(awsSecretAccessKey), service, strlen(service), defaultIncludeHeaders, defaultExcludeHeaders, regionMap,
+                   /* doubleEncodeUri */ false);
+
+    CHECK(util.getAuthorizationHeader() == "AWS4-HMAC-SHA256 "
+                                           "Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-west-2/mediapackagev2/aws4_request,"
+                                           "SignedHeaders=host;x-amz-content-sha256;x-amz-date,"
+                                           "Signature=4c11b733c2c2054972801e1811974397ea74760b58f6cc2b000b9b35d19d07de");
+
+    String signedHeaders;
+    CHECK(getCanonicalRequestSha256Hash(api, true, defaultIncludeHeaders, defaultExcludeHeaders, signedHeaders, false) ==
+          "9e4718d3412ec0fb8a779968c70b9944f940442c45be84199f76111fdeb52733");
+  }
+
+  SECTION("plain path is identical with and without double URI encoding")
+  {
+    api._path.assign("out/v1/channel/index.m3u8");
+
+    AwsAuthV4 utilDouble(api, &now, /* signPayload */ true, awsAccessKeyId, strlen(awsAccessKeyId), awsSecretAccessKey,
+                         strlen(awsSecretAccessKey), service, strlen(service), defaultIncludeHeaders, defaultExcludeHeaders,
+                         regionMap, /* doubleEncodeUri */ true);
+    AwsAuthV4 utilSingle(api, &now, /* signPayload */ true, awsAccessKeyId, strlen(awsAccessKeyId), awsSecretAccessKey,
+                         strlen(awsSecretAccessKey), service, strlen(service), defaultIncludeHeaders, defaultExcludeHeaders,
+                         regionMap, /* doubleEncodeUri */ false);
+
+    const char *expected = "AWS4-HMAC-SHA256 "
+                           "Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-west-2/mediapackagev2/aws4_request,"
+                           "SignedHeaders=host;x-amz-content-sha256;x-amz-date,"
+                           "Signature=323e8843fb095c6f0319b41b73c4884f2a13bff79c967faa5f7370b2c4cb713d";
+    CHECK(utilDouble.getAuthorizationHeader() == expected);
+    CHECK(utilSingle.getAuthorizationHeader() == expected);
+  }
+}

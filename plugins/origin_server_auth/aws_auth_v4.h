@@ -100,7 +100,8 @@ class AwsAuthV4
 public:
   AwsAuthV4(TsInterface &api, time_t *now, bool signPayload, const char *awsAccessKeyId, size_t awsAccessKeyIdLen,
             const char *awsSecretAccessKey, size_t awsSecretAccessKeyLen, const char *awsService, size_t awsServiceLen,
-            const StringSet &includedHeaders, const StringSet &excludedHeaders, const StringMap &regionMap);
+            const StringSet &includedHeaders, const StringSet &excludedHeaders, const StringMap &regionMap,
+            bool doubleEncodeUri = false);
   const char *getDateTime(size_t *dateTimeLen);
   String      getPayloadHash();
   String      getAuthorizationHeader();
@@ -119,4 +120,5 @@ private:
   const StringSet &_includedHeaders;
   const StringSet &_excludedHeaders;
   const StringMap &_regionMap;
+  bool             _doubleEncodeUri = false;
 };

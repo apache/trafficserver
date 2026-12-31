@@ -128,7 +128,7 @@ String lowercase(const char *in, size_t inLen);
 String trimWhiteSpacesAndSqueezeInnerSpaces(const char *in, size_t inLen);
 
 String getCanonicalRequestSha256Hash(TsInterface &api, bool signPayload, const StringSet &includeHeaders,
-                                     const StringSet &excludeHeaders, String &signedHeaders);
+                                     const StringSet &excludeHeaders, String &signedHeaders, bool doubleEncodeUri = false);
 String getStringToSign(TsInterface &api, const char *dateTime, size_t dateTimeLen, const char *canonicalRequestSha256Hash,
                        size_t canonicalRequestSha256HashLen);
 String getStringToSign(const char *dateTime, size_t dateTimeLen, const char *region, size_t regionLen, const char *service,

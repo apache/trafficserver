@@ -105,6 +105,9 @@ Configuration options::
     --v4-include-headers=<comma-separated-list-of-headers-to-be-signed>
     --v4-exclude-headers=<comma-separated-list-of-headers-not-to-be-signed>
     --v4-region-map=region_map.config
+    --v4-service=<aws-service-name>
+    --v4-sign-payload=<true|false>
+    --v4-double-encode=<true|false>
 
 
 If the following option is used then the options could be specified in a file::
@@ -123,6 +126,9 @@ The ``s3_auth_v4.config`` config file could look like this::
     v4-include-headers=<comma-separated-list-of-headers-to-be-signed>
     v4-exclude-headers=<comma-separated-list-of-headers-not-to-be-signed>
     v4-region-map=region_map.config
+    v4-service=<aws-service-name>
+    v4-sign-payload=<true|false>
+    v4-double-encode=<true|false>
 
 Where the ``region_map.config`` defines the entry-point hostname to region mapping i.e.::
 
@@ -141,6 +147,27 @@ Where the ``region_map.config`` defines the entry-point hostname to region mappi
     : s3.amazonaws.com
 
 If ``--v4-region-map`` is not specified the plugin defaults to the mapping defined in `"Regions and Endpoints - S3" <http://docs.aws.amazon.com/general/latest/gr/rande.html#s3_region>`_
+
+``--v4-service`` sets the AWS SigV4 service name used in the credential scope and signing key (default: ``s3``),
+allowing the plugin to sign requests for other AWS services such as ``mediapackagev2``. Note that the built-in
+default region map only covers S3 endpoints (falling back to ``us-east-1``), so when signing for a non-S3
+service you should also supply a custom ``--v4-region-map``.
+
+``--v4-sign-payload`` controls whether ``x-amz-content-sha256`` carries the SHA-256 hash of an empty payload
+(``true``) or ``UNSIGNED-PAYLOAD`` (``false``). When unset, it defaults to ``false`` for ``s3`` and ``true``
+for any other ``--v4-service``.
+
+.. warning::
+
+   The plugin does not read the request body, so ``--v4-sign-payload=true`` always signs the hash of an empty
+   payload. A request with a body, such as a ``POST`` or ``PUT``, then fails the signature check at AWS. Use
+   ``--v4-sign-payload=true`` only for requests without a body.
+
+``--v4-double-encode`` controls whether the canonical URI path is URI-encoded twice (``true``, standard AWS
+SigV4) or once (``false``, the S3 exception). When unset, it defaults to ``false`` for ``s3`` and ``true`` for
+any other ``--v4-service``. The plugin signs the path as received and does not normalize it, while non-S3
+services remove ``.`` and ``..`` segments and merge repeated ``/`` before they check the signature, so a request
+with such a path fails the signature check.
 
 According to `Transferring Payload in a Single Chunk <http://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html>`_ specification
 the ``CanonicalHeaders`` list *must* include the ``Host`` header,  the ``Content-Type`` header if present in the request and all the ``x-amz-*`` headers
