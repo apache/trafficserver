@@ -29,6 +29,7 @@
 #define _XSTR(s) _STR(s)
 
 #include <string>
+#include <string_view>
 #include <sstream>
 #include <algorithm>
 
@@ -405,4 +406,94 @@ TEST_CASE("YamlSNIConfig accepts a tunnel destination of \"null\" written as a s
 
   CAPTURE(key, value);
   CHECK(load_route_value("route.example.com", key, value).empty());
+}
+
+namespace
+{
+/// A file with the addresses of an ip_allow setting, removed at the end of the test.
+class AddressFile
+{
+public:
+  explicit AddressFile(std::string_view content)
+  {
+    int const fd = mkstemp(_path);
+    REQUIRE(fd >= 0);
+    REQUIRE(write(fd, content.data(), content.size()) == static_cast<ssize_t>(content.size()));
+    close(fd);
+  }
+  ~AddressFile() { unlink(_path); }
+
+  char const *
+  path() const
+  {
+    return _path;
+  }
+
+private:
+  char _path[64] = "/tmp/test_YamlSNIConfig_addresses_XXXXXX";
+};
+
+/// Load an entry with the ip_allow setting @a value, and return the error of the loader, which is empty if there is none.
+std::string
+load_ip_allow(std::string_view value)
+{
+  AddressFile const config{std::string{"sni:\n- fqdn: allow.example.com\n  ip_allow: "}.append(value).append("\n")};
+  YamlSNIConfig     conf{};
+  std::stringstream errorstream;
+  errorstream << conf.loader(config.path());
+  return errorstream.str();
+}
+} // end anonymous namespace
+
+TEST_CASE("YamlSNIConfig accepts an ip_allow list")
+{
+  std::string value{
+    GENERATE("192.168.1.0/24,10.0.0.1", "10.0.0.1-10.0.0.9", "2001:db8::/32", "\"192.168.1.0/24 , 10.0.0.0/8 \"", "\"\"")};
+
+  CAPTURE(value);
+  CHECK(load_ip_allow(value).empty());
+}
+
+TEST_CASE("YamlSNIConfig accepts an ip_allow file")
+{
+  std::string       content{GENERATE("192.168.1.0/24\n10.0.0.1\n", "192.168.1.0/24,10.0.0.1", "192.168.1.0/24\r\n10.0.0.0/8\r\n",
+                                     "\n 192.168.1.0/24 \n\n10.0.0.1")};
+  AddressFile const file{content};
+
+  CAPTURE(content);
+  CHECK(load_ip_allow(std::string{"\"@"}.append(file.path()).append("\"")).empty());
+}
+
+TEST_CASE("YamlSNIConfig rejects an ip_allow list with an entry that is not an address")
+{
+  auto [value, entry] = GENERATE(table<std::string, std::string>({
+    {"office",                    "office"                   },
+    {"192.168.1.0/33",            "192.168.1.0/33"           },
+    {"192.168.1.0/24,10.0.0.256", "10.0.0.256"               },
+    {"192.168.1.0/24;10.0.0.0/8", "192.168.1.0/24;10.0.0.0/8"},
+    {"",                          "null"                     },
+  }));
+
+  CAPTURE(value);
+  CHECK(load_ip_allow(value).find("\"ip_allow\": \"" + entry + "\" is not an IP address, network, or range") != std::string::npos);
+}
+
+TEST_CASE("YamlSNIConfig rejects an ip_allow file that cannot be used")
+{
+  auto [content, error] = GENERATE(table<std::string, std::string>({
+    {"# office\n192.168.1.0/24\n", "\"# office\" is not an IP address, network, or range"},
+    {"",                           "no IP addresses in"                                  },
+    {"\n",                         "no IP addresses in"                                  },
+  }));
+  AddressFile const file{content};
+
+  CAPTURE(content);
+  CHECK(load_ip_allow(std::string{"\"@"}.append(file.path()).append("\"")).find(error) != std::string::npos);
+}
+
+TEST_CASE("YamlSNIConfig rejects an ip_allow file that cannot be read")
+{
+  CHECK(load_ip_allow("\"@\"").find("unable to load file") != std::string::npos);
+  CHECK(load_ip_allow("\"@/nonexistent/addresses.txt\"").find("unable to load file /nonexistent/addresses.txt") !=
+        std::string::npos);
 }

@@ -31,6 +31,7 @@
 
 #include "P_SSLUtils.h"
 #include "P_SSLConfig.h"
+#include "SNIActionPerformer.h"
 #include "SSLRPKUtils.h"
 #include "iocore/net/SSLSNIConfig.h"
 #include "iocore/net/SNIActionItem.h"
@@ -189,6 +190,10 @@ SNIConfigParams::load_sni_config()
 
     if (!load_verify_client_rpk_ca(item)) {
       return false;
+    }
+    // Watched so that a change of the addresses in the file is picked up by a configuration reload.
+    if (auto const path = SNI_IpAllow::list_file(item.ip_allow); !path.empty() && SSLConfigParams::load_ssl_file_cb != nullptr) {
+      SSLConfigParams::load_ssl_file_cb(path.c_str());
     }
     item.populate_sni_actions(element->actions);
     if (!set_next_hop_properties(item)) {

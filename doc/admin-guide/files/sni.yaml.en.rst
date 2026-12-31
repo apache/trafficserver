@@ -126,6 +126,12 @@ ip_allow                                 Inbound   Specify a list of client IP a
 
                                                    ``ip_allow: "@ip_dir/example.com.ip.txt"``
 
+                                                   A change of this file is picked up by ``traffic_ctl config reload``.
+
+                                                   :file:`sni.yaml` fails to load if the file cannot be read, if an entry is not
+                                                   an IP address, network, or range, or if there are no entries. An empty string is
+                                                   the same as no ``ip_allow``.
+
 verify_server_policy                     Outbound  One of the values :code:`DISABLED`, :code:`PERMISSIVE`, or :code:`ENFORCED`.
 
                                                    By default this is :ts:cv:`proxy.config.ssl.client.verify.server.policy`.

@@ -329,6 +329,19 @@ TEST_CASE("SNI_IpAllow with an empty list needs no connection", "[sni][ip_allow]
   CHECK(action.SNIAction(*ssl, no_context) == SSL_TLSEXT_ERR_OK);
 }
 
+TEST_CASE("SNI_IpAllow with a list that cannot be used lets nobody in", "[sni][ip_allow]")
+{
+  ScopedAclSubjects subjects{IpAllow::Subject::PEER};
+  std::string       allow_list{GENERATE("office", "@/nonexistent/addresses.txt")};
+  SNI_IpAllow       action{allow_list, server_name};
+  SSLObject         ssl;
+  int               policy = 0;
+
+  CAPTURE(allow_list);
+  CHECK(action.SNIAction(*ssl, no_context) == SSL_TLSEXT_ERR_ALERT_FATAL);
+  CHECK(action.TestClientSNIAction(server_name.c_str(), IpEndpoint{}, policy));
+}
+
 TEST_CASE("SNI_IpAllow refuses when it cannot find the connection", "[sni][ip_allow]")
 {
   ScopedAclSubjects subjects{IpAllow::Subject::PEER};

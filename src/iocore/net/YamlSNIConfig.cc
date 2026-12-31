@@ -638,6 +638,12 @@ template <> struct convert<YamlSNIConfig::Item> {
     }
     if (node[TS_ip_allow]) {
       item.ip_allow = node[TS_ip_allow].as<std::string>();
+      // Without this check, a list that cannot be used would only be noticed by the clients that it lets in or keeps out.
+      swoc::IPRangeSet ip_addrs;
+      if (auto const errata = SNI_IpAllow::load(item.ip_allow, ip_addrs); !errata.is_ok()) {
+        std::string msg;
+        throw YAML::ParserException(node[TS_ip_allow].Mark(), swoc::bwprint(msg, "\"ip_allow\": {}", errata.front().text()));
+      }
     }
     if (node[TS_valid_tls_versions_in]) {
       for (unsigned int i = 0; i < node[TS_valid_tls_versions_in].size(); i++) {

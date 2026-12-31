@@ -33,7 +33,9 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include "swoc/Errata.h"
 #include "swoc/TextView.h"
+#include "swoc/swoc_file.h"
 #include <vector>
 
 struct ClientTrust;
@@ -280,21 +282,30 @@ class SNI_IpAllow : public ActionItem
 {
   swoc::IPRangeSet ip_addrs;
   std::string      server_name;
+  bool             is_filtering{false}; ///< Whether ip_allow is set, so that only the clients in @c ip_addrs are let in.
 
 public:
-  SNI_IpAllow(std::string &ip_allow_list, const std::string &servername);
+  SNI_IpAllow(std::string_view ip_allow, std::string_view servername);
 
   int SNIAction(SSL &ssl, const Context &ctx) const override;
 
   bool TestClientSNIAction(const char *servrername, const IpEndpoint &ep, int &policy) const override;
 
-protected:
-  /** Load the map from @a text.
+  /** Load the addresses of an @c ip_allow value.
    *
-   * @param content A list of IP addresses in text form, separated by commas or newlines.
-   * @param server_name Server named, used only for debugging messages.
+   * @param ip_allow A list of IP addresses in text form, separated by commas or newlines, or the path of a file with such a
+   * list after a '@'. A path that is not absolute is relative to the configuration directory.
+   * @param ip_addrs The loaded addresses are added here.
+   * @return Why the value cannot be used: the file cannot be read, an entry is not an address, network, or range, or a value
+   * that is not empty has no entries.
    */
-  void load(swoc::TextView content, swoc::TextView server_name);
+  static swoc::Errata load(std::string_view ip_allow, swoc::IPRangeSet &ip_addrs);
+
+  /** Find the file that an @c ip_allow value names.
+   *
+   * @return The path of the file, or an empty path if @a ip_allow is itself the list.
+   */
+  static swoc::file::path list_file(std::string_view ip_allow);
 };
 
 /**
