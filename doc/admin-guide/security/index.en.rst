@@ -370,6 +370,17 @@ in :file:`records.yaml` file:
 Split DNS
 =========
 
+.. deprecated:: 11.0.0
+
+   Split DNS (:ts:cv:`proxy.config.dns.splitDNS.enabled`,
+   :ts:cv:`proxy.config.dns.splitdns.filename`, and :file:`splitdns.config`) is
+   deprecated in 11.0.0 with no replacement and will be removed in 12.0.0.
+   Starting in 11.0.0, |TS| no longer installs a default :file:`splitdns.config`
+   file, so you must create it before enabling Split DNS. Anyone who relies on
+   per-domain DNS server selection should comment on `issue #14242
+   <https://github.com/apache/trafficserver/issues/14242>`__ or write to
+   ``dev@trafficserver.apache.org``.
+
 The *Split DNS* option enables you to configure |TS| to use
 multiple DNS servers, as dictated by your security requirements. For
 example, you might configure |TS| to use one set of DNS

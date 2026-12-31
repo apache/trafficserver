@@ -16,6 +16,11 @@
 
 from tools.uranium.services import ATS, ATSFactory, Curl, DNSServer, OriginServer, ServiceFactory
 
+_SPLITDNS_DEPRECATION = (
+    "Split DNS (proxy.config.dns.splitDNS.enabled, proxy.config.dns.splitdns.filename, and splitdns.config) is deprecated in ATS "
+    "11.0.0"
+)
+
 
 def configure_dns(services: ServiceFactory) -> DNSServer:
     """Resolve the split DNS test hostname.
@@ -73,6 +78,7 @@ def verify_startup_configuration(*, _ats: ATS, _curl: Curl) -> None:
     result = _curl.get(_ats, "/foo/", options=f"--verbose")
     assert result.returncode == 0, result.output
     assert "HTTP/1.1 200 OK" in result.output
+    assert _ats.diags_log.read_text(errors="replace").count(_SPLITDNS_DEPRECATION) == 1
 
 
 def reload(*, _ats: ATS) -> None:
@@ -99,6 +105,7 @@ def reload(*, _ats: ATS) -> None:
     assert result.returncode == 0, result.output
     assert "splitdns.config" in result.stdout
     assert "success" in result.stdout
+    assert _ats.diags_log.read_text(errors="replace").count(_SPLITDNS_DEPRECATION) == 1
 
 
 def test_splitdns_reload(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:

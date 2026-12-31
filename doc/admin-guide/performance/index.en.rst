@@ -367,6 +367,16 @@ idle workloads, you may consider adjusting the polling timeout with
 SOCKS Timeouts
 ~~~~~~~~~~~~~~
 
+.. deprecated:: 11.0.0
+
+   SOCKS proxy support (:ts:cv:`proxy.config.socks.socks_needed`,
+   :ts:cv:`proxy.config.socks.accept_enabled`, the other ``proxy.config.socks.*``
+   settings, and ``socks.config``) is deprecated in 11.0.0 with no replacement
+   and will be removed in 12.0.0. Anyone who relies on SOCKS parent rules or
+   inbound SOCKS proxying should comment on `issue #14242
+   <https://github.com/apache/trafficserver/issues/14242>`__ or write to
+   ``dev@trafficserver.apache.org``.
+
 In |TS| configurations where SOCKS has been enabled, three timeouts are made
 available for tuning. Basic activity timeout for SOCKS server connections may
 be adjusted with :ts:cv:`proxy.config.socks.socks_timeout`, in seconds. Server

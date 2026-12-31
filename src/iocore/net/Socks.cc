@@ -461,6 +461,10 @@ loadSocksConfiguration(socks_conf_struct *socks_conf_stuff)
     return;
   }
 
+  Warning("SOCKS proxy support (proxy.config.socks.socks_needed, proxy.config.socks.accept_enabled, and socks.config) is "
+          "deprecated in ATS 11.0.0 with no replacement and will be removed in 12.0.0. Anyone who relies on SOCKS parent rules "
+          "or inbound SOCKS proxying should comment on issue #14242 or write to dev@trafficserver.apache.org.");
+
   socks_conf_stuff->default_version = RecGetRecordInt("proxy.config.socks.socks_version").value_or(0);
   Dbg(dbg_ctl_Socks, "Socks Version %d", socks_conf_stuff->default_version);
 
