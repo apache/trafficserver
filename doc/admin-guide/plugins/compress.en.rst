@@ -79,6 +79,10 @@ With no further options, this will enable the following default behavior:
 
 * Only objects greater than 1Kb will be compressed
 
+The plugin does not compress a response when the request or the response has
+the ``no-transform`` directive in ``Cache-Control``
+(:rfc:`9111#section-5.2.2.6`).
+
 Alternatively, a configuration may be specified (shown here using the sample
 configuration provided with the plugin's source)::
 

@@ -532,6 +532,37 @@ compress_transform(TSCont contp, TSEvent event, void * /* edata ATS_UNUSED */)
   return 0;
 }
 
+// A change of the content coding is a transformation, which no-transform forbids (RFC 9111 5.2.1.6
+// and 5.2.2.6).
+static bool
+has_no_transform(TSMBuffer bufp, TSMLoc hdr_loc)
+{
+  TSMLoc field = TSMimeHdrFieldFind(bufp, hdr_loc, TS_MIME_FIELD_CACHE_CONTROL, TS_MIME_LEN_CACHE_CONTROL);
+
+  while (field != TS_NULL_MLOC) {
+    int const count = TSMimeHdrFieldValuesCount(bufp, hdr_loc, field);
+
+    for (int i = 0; i < count; i++) {
+      int         len;
+      const char *value = TSMimeHdrFieldValueStringGet(bufp, hdr_loc, field, i, &len);
+
+      if (value != nullptr &&
+          ts::iequals(std::string_view{TS_HTTP_VALUE_NO_TRANSFORM, static_cast<size_t>(TS_HTTP_LEN_NO_TRANSFORM)},
+                      std::string_view{value, static_cast<size_t>(len)})) {
+        TSHandleMLocRelease(bufp, hdr_loc, field);
+        return true;
+      }
+    }
+
+    TSMLoc next = TSMimeHdrFieldNextDup(bufp, hdr_loc, field);
+
+    TSHandleMLocRelease(bufp, hdr_loc, field);
+    field = next;
+  }
+
+  return false;
+}
+
 // the only compressible method is currently GET or POST.
 static bool
 is_compressible_method(TSMBuffer cbuf, TSMLoc chdr)
@@ -597,6 +628,13 @@ is_content_compressible(TSHttpTxn txnp, bool server, HostConfiguration *host_con
 
   if (!is_compressible_method(cbuf, chdr)) {
     debug("method is not GET or POST, not compressible");
+    TSHandleMLocRelease(cbuf, TS_NULL_MLOC, chdr);
+    TSHandleMLocRelease(bufp, TS_NULL_MLOC, hdr_loc);
+    return 0;
+  }
+
+  if (has_no_transform(cbuf, chdr) || has_no_transform(bufp, hdr_loc)) {
+    info("the request or the response has no-transform, not compressible");
     TSHandleMLocRelease(cbuf, TS_NULL_MLOC, chdr);
     TSHandleMLocRelease(bufp, TS_NULL_MLOC, hdr_loc);
     return 0;

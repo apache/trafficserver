@@ -1,0 +1,150 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: "Verify that compress.so does not transform a no-transform message"
+  requires:
+    plugins: ["compress.so"]
+  server:
+    name: "compress-no-transform-origin"
+  client:
+    name: "compress-no-transform-client"
+  ats:
+    name: "compress-no-transform-ts"
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: "http|compress"
+    copy_to_config_dir:
+      - "etc/compress-cache-false.config"
+    plugin_config:
+      - "compress.so {CONFIG_DIR}/etc/compress-cache-false.config"
+    remap_config:
+      - "map / http://127.0.0.1:{SERVER_HTTP_PORT}/"
+
+sessions:
+- transactions:
+  # Without the directive, the plugin compresses the response.
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /plain
+      headers:
+        fields:
+          - [ uuid, plain ]
+          - [ Host, example.com ]
+          - [ Accept-Encoding, gzip ]
+
+    server-response:
+      status: 200
+      headers:
+        fields:
+          - [ Cache-Control, "max-age=3600" ]
+          - [ Content-Type, application/json ]
+          - [ Content-Length, 1024 ]
+        content:
+          encoding: plain
+          size: 1024
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+          - [ Content-Encoding, { value: gzip, as: equal } ]
+
+  # The response directive, from the origin.
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /response-directive
+      headers:
+        fields:
+          - [ uuid, response-directive ]
+          - [ Host, example.com ]
+          - [ Accept-Encoding, gzip ]
+
+    server-response:
+      status: 200
+      headers:
+        fields:
+          - [ Cache-Control, "max-age=3600, No-Transform" ]
+          - [ Content-Type, application/json ]
+          - [ Content-Length, 1024 ]
+        content:
+          encoding: plain
+          size: 1024
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+          - [ Content-Encoding, { as: absent } ]
+          - [ Content-Length, { value: 1024, as: equal } ]
+
+  # The response directive, from the cache.
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /response-directive
+      headers:
+        fields:
+          - [ uuid, response-directive-cached ]
+          - [ Host, example.com ]
+          - [ Accept-Encoding, gzip ]
+
+    server-response:
+      status: 500
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+          - [ Content-Encoding, { as: absent } ]
+          - [ Content-Length, { value: 1024, as: equal } ]
+
+  # The request directive.
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /request-directive
+      headers:
+        fields:
+          - [ uuid, request-directive ]
+          - [ Host, example.com ]
+          - [ Accept-Encoding, gzip ]
+          - [ Cache-Control, no-transform ]
+
+    server-response:
+      status: 200
+      headers:
+        fields:
+          - [ Cache-Control, "max-age=3600" ]
+          - [ Content-Type, application/json ]
+          - [ Content-Length, 1024 ]
+        content:
+          encoding: plain
+          size: 1024
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+          - [ Content-Encoding, { as: absent } ]
+          - [ Content-Length, { value: 1024, as: equal } ]
