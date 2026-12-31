@@ -79,6 +79,20 @@ enum class ParserState {
   ZstdCompressionLevel
 };
 
+namespace
+{
+  // A value other than "true" is false, and a value other than "true" or "false" is also an error.
+  bool
+  parse_bool(swoc::TextView token, swoc::TextView key, size_t lineno)
+  {
+    if (token != "true" && token != "false") {
+      error("\"%.*s\" is not \"true\" or \"false\" for %.*s at line %zu", static_cast<int>(token.size()), token.data(),
+            static_cast<int>(key.size()), key.data(), lineno);
+    }
+    return token == "true";
+  }
+} // namespace
+
 void
 Configuration::add_host_configuration(HostConfiguration *hc)
 {
@@ -333,8 +347,9 @@ Configuration::Parse(const char *path)
     return c;
   }
 
-  ParserState state  = ParserState::Start;
-  size_t      lineno = 0;
+  ParserState    state  = ParserState::Start;
+  size_t         lineno = 0;
+  swoc::TextView key; // The setting that the next token is the value of.
 
   swoc::TextView content_view(content);
   while (content_view) {
@@ -375,8 +390,9 @@ Configuration::Parse(const char *path)
           state = ParserState::Start;
         } else if (auto it = KeywordToStateMap.find(std::string_view(token.data(), token.size())); it != KeywordToStateMap.end()) {
           state = it->second;
+          key   = token;
         } else {
-          warning("failed to interpret \"%.*s\" at line %zu", static_cast<int>(token.size()), token.data(), lineno);
+          error("failed to interpret \"%.*s\" at line %zu", static_cast<int>(token.size()), token.data(), lineno);
         }
         break;
       case ParserState::CompressibleContentType:
@@ -384,19 +400,19 @@ Configuration::Parse(const char *path)
         state = ParserState::Start;
         break;
       case ParserState::ContentTypeIgnoreParameters:
-        current_host_configuration->set_content_type_ignore_parameters(token == "true");
+        current_host_configuration->set_content_type_ignore_parameters(parse_bool(token, key, lineno));
         state = ParserState::Start;
         break;
       case ParserState::RemoveAcceptEncoding:
-        current_host_configuration->set_remove_accept_encoding(token == "true");
+        current_host_configuration->set_remove_accept_encoding(parse_bool(token, key, lineno));
         state = ParserState::Start;
         break;
       case ParserState::Enable:
-        current_host_configuration->set_enabled(token == "true");
+        current_host_configuration->set_enabled(parse_bool(token, key, lineno));
         state = ParserState::Start;
         break;
       case ParserState::Cache:
-        current_host_configuration->set_cache(token == "true");
+        current_host_configuration->set_cache(parse_bool(token, key, lineno));
         state = ParserState::Start;
         break;
       case ParserState::RangeRequest:
@@ -404,7 +420,7 @@ Configuration::Parse(const char *path)
         state = ParserState::Start;
         break;
       case ParserState::Flush:
-        current_host_configuration->set_flush(token == "true");
+        current_host_configuration->set_flush(parse_bool(token, key, lineno));
         state = ParserState::Start;
         break;
       case ParserState::Allow:
@@ -416,6 +432,9 @@ Configuration::Parse(const char *path)
         uintmax_t      length = swoc::svtou(token, &parsed);
         if (parsed.size() == token.size()) {
           current_host_configuration->set_minimum_content_length(length);
+        } else {
+          error("\"%.*s\" is not a number for %.*s at line %zu", static_cast<int>(token.size()), token.data(),
+                static_cast<int>(key.size()), key.data(), lineno);
         }
         state = ParserState::Start;
         break;
@@ -477,7 +496,7 @@ Configuration::Parse(const char *path)
   }
 
   if (state != ParserState::Start) {
-    warning("the parser state indicates that data was expected when it reached the end of the file (%d)", static_cast<int>(state));
+    error("no value for %.*s at the end of the file", static_cast<int>(key.size()), key.data());
   }
 
   return c;
