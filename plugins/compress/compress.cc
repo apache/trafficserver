@@ -23,6 +23,8 @@
 
 #include <cstring>
 #include <cinttypes>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 
@@ -72,11 +74,24 @@ const char *dictionary = nullptr;
 
 static const char *global_hidden_header_name = nullptr;
 
-static TSMutex compress_config_mutex = nullptr;
+// The global configuration. A transaction copies the pointer, so a reload does not free the
+// configuration that the transaction uses.
+static std::mutex                     cur_config_mutex;
+static std::shared_ptr<Configuration> cur_config;
 
-// Current global configuration, and the previous one (for cleanup)
-Configuration *cur_config  = nullptr;
-Configuration *prev_config = nullptr;
+static std::shared_ptr<Configuration>
+global_configuration()
+{
+  std::lock_guard lock{cur_config_mutex};
+
+  return cur_config;
+}
+
+/// The configuration that a transaction selected when it read the request.
+struct TxnConfig {
+  std::shared_ptr<Configuration> config;
+  HostConfiguration             *hc;
+};
 
 namespace
 {
@@ -136,18 +151,15 @@ namespace
 } // namespace
 
 static Data *
-data_alloc(int compression_type, int compression_algorithms, HostConfiguration *hc)
+data_alloc(int compression_type, int compression_algorithms, const TxnConfig &txn_config)
 {
-  Data *data = static_cast<Data *>(TSmalloc(sizeof(Data)));
+  Data *data = new Data{};
 
-  data->downstream_vio         = nullptr;
-  data->downstream_buffer      = nullptr;
-  data->downstream_reader      = nullptr;
-  data->downstream_length      = 0;
   data->state                  = transform_state_initialized;
   data->compression_type       = compression_type;
   data->compression_algorithms = compression_algorithms;
-  data->hc                     = hc;
+  data->config                 = txn_config.config;
+  data->hc                     = txn_config.hc;
 
   // Initialize algorithm-specific compression contexts
   if ((compression_type & (COMPRESSION_TYPE_GZIP | COMPRESSION_TYPE_DEFLATE)) &&
@@ -195,7 +207,7 @@ data_destroy(Data *data)
   }
 #endif
 
-  TSfree(data);
+  delete data;
 }
 
 static TSReturnCode
@@ -1001,10 +1013,11 @@ weaken_unjudged_origin_not_modified(TSHttpTxn txnp, HostConfiguration *hc)
 }
 
 static void
-compress_transform_add(TSHttpTxn txnp, HostConfiguration *hc, int compress_type, int algorithms)
+compress_transform_add(TSHttpTxn txnp, const TxnConfig &txn_config, int compress_type, int algorithms)
 {
-  TSVConn connp;
-  Data   *data;
+  TSVConn            connp;
+  Data              *data;
+  HostConfiguration *hc = txn_config.hc;
 
   TSHttpTxnUntransformedRespCache(txnp, 1);
 
@@ -1018,7 +1031,7 @@ compress_transform_add(TSHttpTxn txnp, HostConfiguration *hc, int compress_type,
   }
 
   connp     = TSTransformCreate(compress_transform, txnp);
-  data      = data_alloc(compress_type, algorithms, hc);
+  data      = data_alloc(compress_type, algorithms, txn_config);
   data->txn = txnp;
 
   TSContDataSet(connp, data);
@@ -1026,12 +1039,13 @@ compress_transform_add(TSHttpTxn txnp, HostConfiguration *hc, int compress_type,
 }
 
 static void
-handle_compression_and_vary(TSCont contp, TSHttpTxn txnp, bool server, HostConfiguration *hc, int *compress_type, int *algorithms)
+handle_compression_and_vary(TSCont contp, TSHttpTxn txnp, bool server, const TxnConfig &txn_config, int *compress_type,
+                            int *algorithms)
 {
   // Check if content is compressible and add compression if client accepts it
   bool content_is_compressible;
-  if (transformable(txnp, server, hc, compress_type, algorithms, &content_is_compressible)) {
-    compress_transform_add(txnp, hc, *compress_type, *algorithms);
+  if (transformable(txnp, server, txn_config.hc, compress_type, algorithms, &content_is_compressible)) {
+    compress_transform_add(txnp, txn_config, *compress_type, *algorithms);
 
     // The response may still go out as a bodyless 304 that the transform never sees.
     TSCont etag_contp = TSContCreate(not_modified_etag_plugin, nullptr);
@@ -1050,24 +1064,18 @@ handle_compression_and_vary(TSCont contp, TSHttpTxn txnp, bool server, HostConfi
   }
 }
 
-HostConfiguration *
-find_host_configuration(TSHttpTxn /* txnp ATS_UNUSED */, TSMBuffer bufp, TSMLoc locp, Configuration *config)
+static HostConfiguration *
+find_host_configuration(TSMBuffer bufp, TSMLoc locp, Configuration &config)
 {
-  TSMLoc             fieldp = TSMimeHdrFieldFind(bufp, locp, TS_MIME_FIELD_HOST, TS_MIME_LEN_HOST);
-  int                strl   = 0;
-  const char        *strv   = nullptr;
-  HostConfiguration *host_configuration;
+  TSMLoc      fieldp = TSMimeHdrFieldFind(bufp, locp, TS_MIME_FIELD_HOST, TS_MIME_LEN_HOST);
+  int         strl   = 0;
+  const char *strv   = nullptr;
 
   if (fieldp) {
     strv = TSMimeHdrFieldValueStringGet(bufp, locp, fieldp, -1, &strl);
     TSHandleMLocRelease(bufp, locp, fieldp);
   }
-  if (config == nullptr) {
-    host_configuration = cur_config->find(strv, strl);
-  } else {
-    host_configuration = config->find(strv, strl);
-  }
-  return host_configuration;
+  return config.find(strv, strl);
 }
 
 static int
@@ -1076,7 +1084,8 @@ transform_plugin(TSCont contp, TSEvent event, void *edata)
   TSHttpTxn          txnp          = static_cast<TSHttpTxn>(edata);
   int                compress_type = COMPRESSION_TYPE_DEFAULT;
   int                algorithms    = ALGORITHM_DEFAULT;
-  HostConfiguration *hc            = static_cast<HostConfiguration *>(TSContDataGet(contp));
+  TxnConfig         *txn_config    = static_cast<TxnConfig *>(TSContDataGet(contp));
+  HostConfiguration *hc            = txn_config->hc;
 
   switch (event) {
   case TS_EVENT_HTTP_READ_RESPONSE_HDR:
@@ -1096,7 +1105,7 @@ transform_plugin(TSCont contp, TSEvent event, void *edata)
 
       keep_cached_etag_weak(txnp);
       weaken_unjudged_origin_not_modified(txnp, hc);
-      handle_compression_and_vary(contp, txnp, true, hc, &compress_type, &algorithms);
+      handle_compression_and_vary(contp, txnp, true, *txn_config, &compress_type, &algorithms);
     }
     break;
 
@@ -1122,7 +1131,7 @@ transform_plugin(TSCont contp, TSEvent event, void *edata)
     if (TS_ERROR != TSHttpTxnCacheLookupStatusGet(txnp, &obj_status) && (TS_CACHE_LOOKUP_HIT_FRESH == obj_status)) {
       if (hc != nullptr) {
         info("handling compression of cached object");
-        handle_compression_and_vary(contp, txnp, false, hc, &compress_type, &algorithms);
+        handle_compression_and_vary(contp, txnp, false, *txn_config, &compress_type, &algorithms);
       }
     } else {
       // Prepare for going to origin
@@ -1136,7 +1145,7 @@ transform_plugin(TSCont contp, TSEvent event, void *edata)
     break;
 
   case TS_EVENT_HTTP_TXN_CLOSE:
-    // Release the ocnif lease, and destroy this continuation
+    delete txn_config;
     TSContDestroy(contp);
     break;
 
@@ -1152,27 +1161,21 @@ transform_plugin(TSCont contp, TSEvent event, void *edata)
 /**
  * This handles a compress request
  * 1. Reads the client request header
- * 2. For global plugin, get host configuration from global config
- *    For remap plugin, get host configuration from configs populated through remap
+ * 2. Get the host configuration from @a config
  * 3. Check for Accept-Encoding header
  * 4. Check for Range header
  * 5. Schedules TS_HTTP_CACHE_LOOKUP_COMPLETE_HOOK and TS_HTTP_TXN_CLOSE_HOOK for
  *    further processing
  */
 static void
-handle_request(TSHttpTxn txnp, Configuration *config)
+handle_request(TSHttpTxn txnp, std::shared_ptr<Configuration> config)
 {
-  TSMBuffer          req_buf;
-  TSMLoc             req_loc;
-  HostConfiguration *hc;
+  TSMBuffer req_buf;
+  TSMLoc    req_loc;
 
   if (TSHttpTxnClientReqGet(txnp, &req_buf, &req_loc) == TS_SUCCESS) {
-    if (config == nullptr) {
-      hc = find_host_configuration(txnp, req_buf, req_loc, nullptr);
-    } else {
-      hc = find_host_configuration(txnp, req_buf, req_loc, config);
-    }
-    bool allowed = false;
+    HostConfiguration *hc      = find_host_configuration(req_buf, req_loc, *config);
+    bool               allowed = false;
 
     if (hc->enabled()) {
       if (hc->has_allows()) {
@@ -1187,13 +1190,13 @@ handle_request(TSHttpTxn txnp, Configuration *config)
     if (allowed) {
       TSCont transform_contp = TSContCreate(transform_plugin, nullptr);
 
-      TSContDataSet(transform_contp, (void *)hc);
+      TSContDataSet(transform_contp, new TxnConfig{std::move(config), hc});
 
       info("Kicking off compress plugin for request");
       normalize_accept_encoding(txnp, req_buf, req_loc);
       handle_range_request(req_buf, req_loc, hc);
       TSHttpTxnHookAdd(txnp, TS_HTTP_CACHE_LOOKUP_COMPLETE_HOOK, transform_contp);
-      TSHttpTxnHookAdd(txnp, TS_HTTP_TXN_CLOSE_HOOK, transform_contp); // To release the config
+      TSHttpTxnHookAdd(txnp, TS_HTTP_TXN_CLOSE_HOOK, transform_contp); // To release the configuration
     }
     TSHandleMLocRelease(req_buf, TS_NULL_MLOC, req_loc);
   }
@@ -1207,7 +1210,7 @@ transform_global_plugin(TSCont /* contp ATS_UNUSED */, TSEvent event, void *edat
   switch (event) {
   case TS_EVENT_HTTP_READ_REQUEST_HDR:
     // Handle compress request and use the global configs
-    handle_request(txnp, nullptr);
+    handle_request(txnp, global_configuration());
     break;
 
   default:
@@ -1222,20 +1225,12 @@ transform_global_plugin(TSCont /* contp ATS_UNUSED */, TSEvent event, void *edat
 static void
 load_global_configuration(TSCont contp)
 {
-  const char    *path      = static_cast<const char *>(TSContDataGet(contp));
-  Configuration *newconfig = Configuration::Parse(path);
-  Configuration *oldconfig = __sync_lock_test_and_set(&cur_config, newconfig);
+  const char                    *path      = static_cast<const char *>(TSContDataGet(contp));
+  std::shared_ptr<Configuration> newconfig = Configuration::Parse(path);
+  std::lock_guard                lock{cur_config_mutex};
 
-  debug("config swapped, old config %p", oldconfig);
-
-  // need a mutex for when there are multiple reloads going on
-  TSMutexLock(compress_config_mutex);
-  if (prev_config) {
-    debug("deleting previous configuration container, %p", prev_config);
-    delete prev_config;
-  }
-  prev_config = oldconfig;
-  TSMutexUnlock(compress_config_mutex);
+  cur_config.swap(newconfig);
+  debug("config swapped, old config %p", newconfig.get());
 }
 
 static int
@@ -1252,8 +1247,7 @@ management_update(TSCont contp, TSEvent event, void * /* edata ATS_UNUSED */)
 void
 TSPluginInit(int argc, const char *argv[])
 {
-  const char *config_path         = nullptr;
-  Compress::compress_config_mutex = TSMutexCreate();
+  const char *config_path = nullptr;
 
   if (argc > 2) {
     fatal("the compress plugin does not accept more than 1 plugin argument");
@@ -1316,8 +1310,7 @@ TSRemapNewInstance(int argc, char *argv[], void **instance, char * /* errbuf ATS
     Compress::global_hidden_header_name = init_hidden_header_name();
   }
 
-  Compress::Configuration *config = Compress::Configuration::Parse(config_path);
-  *instance                       = config;
+  *instance = new std::shared_ptr<Compress::Configuration>(Compress::Configuration::Parse(config_path));
 
   free((void *)config_path);
   info("Configuration loaded");
@@ -1328,8 +1321,7 @@ void
 TSRemapDeleteInstance(void *instance)
 {
   debug("Cleanup configs read from remap");
-  auto c = static_cast<Compress::Configuration *>(instance);
-  delete c;
+  delete static_cast<std::shared_ptr<Compress::Configuration> *>(instance);
 }
 
 TSRemapStatus
@@ -1339,9 +1331,8 @@ TSRemapDoRemap(void *instance, TSHttpTxn txnp, TSRemapRequestInfo * /* rri ATS_U
     info("No Rules configured, falling back to default");
   } else {
     info("Remap Rules configured for compress");
-    Compress::Configuration *config = static_cast<Compress::Configuration *>(instance);
     // Handle compress request and use the configs populated from remap instance
-    handle_request(txnp, config);
+    handle_request(txnp, *static_cast<std::shared_ptr<Compress::Configuration> *>(instance));
   }
   return TSREMAP_NO_REMAP;
 }

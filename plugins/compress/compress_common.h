@@ -75,16 +75,18 @@ struct ZstdStream {
 #endif
 
 struct Data {
-  TSHttpTxn                    txn;
-  Compress::HostConfiguration *hc;
-  TSVIO                        downstream_vio;
-  TSIOBuffer                   downstream_buffer;
-  TSIOBufferReader             downstream_reader;
-  int64_t                      downstream_length;
-  z_stream                     zstrm;
-  enum transform_state         state;
-  int                          compression_type;
-  int                          compression_algorithms;
+  TSHttpTxn txn;
+  /// Keeps @a hc alive: the transform can run after a reload replaces the configuration.
+  std::shared_ptr<Compress::Configuration> config;
+  Compress::HostConfiguration             *hc;
+  TSVIO                                    downstream_vio;
+  TSIOBuffer                               downstream_buffer;
+  TSIOBufferReader                         downstream_reader;
+  int64_t                                  downstream_length;
+  z_stream                                 zstrm;
+  enum transform_state                     state;
+  int                                      compression_type;
+  int                                      compression_algorithms;
 #if HAVE_BROTLI_ENCODE_H
   BrotliStream bstrm;
 #endif

@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -225,15 +226,15 @@ private:
                                                        TS_HTTP_STATUS_NOT_MODIFIED};
 };
 
-using HostContainer = std::vector<HostConfiguration *>;
+using HostContainer = std::vector<std::unique_ptr<HostConfiguration>>;
 
 class Configuration : private atscppapi::noncopyable
 {
   friend class HostConfiguration;
 
 public:
-  [[nodiscard]] static Configuration *Parse(const char *path);
-  [[nodiscard]] HostConfiguration    *find(const char *host, int host_length);
+  [[nodiscard]] static std::shared_ptr<Configuration> Parse(const char *path);
+  [[nodiscard]] HostConfiguration                    *find(const char *host, int host_length);
 
 private:
   explicit Configuration() {}
