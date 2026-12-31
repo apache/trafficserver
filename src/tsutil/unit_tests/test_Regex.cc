@@ -1428,7 +1428,7 @@ TEST_CASE("Regex warns when a policy-gate pattern is not a whole-subject match",
 
 TEST_CASE("Regex policy gate enforcement is stricter than a trailing dollar", "[libts][Regex][policy_gate]")
 {
-  // A subject reaching a *_regex rule in cache.config, parent.config or splitdns.config
+  // A subject reaching a *_regex rule in cache.yaml, parent.config or splitdns.config
   // has been through unescapifyStr(), which decodes %0A into a real newline. '$' is
   // satisfied before that byte; PCRE2_ENDANCHORED is not.
   //
@@ -1446,7 +1446,7 @@ TEST_CASE("Regex policy gate enforcement is stricter than a trailing dollar", "[
     DiagCapture              diags;
     Regex                    r;
 
-    REQUIRE(r.compile(pattern, 0, "cache.config url_regex"));
+    REQUIRE(r.compile(pattern, 0, "cache.yaml url_regex"));
     CHECK(r.exec(subject));
     CHECK(diags.count() == 0);
   }
@@ -1456,7 +1456,7 @@ TEST_CASE("Regex policy gate enforcement is stricter than a trailing dollar", "[
     PolicyGateAnchoringGuard guard{1};
     Regex                    r;
 
-    REQUIRE(r.compile(pattern, 0, "cache.config url_regex"));
+    REQUIRE(r.compile(pattern, 0, "cache.yaml url_regex"));
     CHECK_FALSE(r.exec(subject));
   }
 }
@@ -1548,7 +1548,7 @@ TEST_CASE("Regex policy gate documented rewrites preserve behavior", "[libts][Re
   SECTION("a subject containing a newline is the documented limitation")
   {
     // A %0A in a request URL is decoded by unescapifyStr() before the *_regex rules in
-    // cache.config, parent.config and splitdns.config are matched, and neither "." nor
+    // cache.yaml, parent.config and splitdns.config are matched, and neither "." nor
     // "$" treats a newline as an ordinary byte. So enforcement can change these, which
     // is why the guidance says to check such rules individually rather than claiming the
     // rewrites cover them.

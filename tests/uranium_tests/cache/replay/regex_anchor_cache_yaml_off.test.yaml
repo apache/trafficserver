@@ -18,48 +18,52 @@ meta:
   version: '1.0'
 
 urtest:
-  description: 'anchor_policy_rules=1 makes an unanchored cache.config url_regex rule inert'
+  description: 'anchor_policy_rules=0 keeps a cache.yaml url_regex rule applying and names it'
 
   dns:
-    name: 'dns-enforcing'
+    name: 'dns'
 
   server:
-    name: 'server-enforcing'
+    name: 'server'
 
   client:
-    name: 'client-enforcing'
+    name: 'client'
 
   ats:
-    name: 'ts-enforcing'
+    name: 'ts'
 
     records_config:
       proxy.config.diags.debug.enabled: 0
       proxy.config.url_remap.remap_required: 1
       proxy.config.http.cache.required_headers: 0
-      proxy.config.regex.anchor_policy_rules: 1
+      # The default. Stated explicitly so the test documents which state it covers.
+      proxy.config.regex.anchor_policy_rules: 0
 
     remap_config:
       - 'map http://cache.example.com/ http://127.0.0.1:{SERVER_HTTP_PORT}/'
 
-    cache_config:
-      # The same unanchored rule. Under enforcement it cannot match the whole URL, so
-      # the never-cache action never fires and the response is cached instead.
-      - 'url_regex=private action=never-cache'
+    cache_yaml:
+      cache:
+        # Unanchored, so it is satisfied by any URL containing it. The response is
+        # explicitly cacheable, so this rule is the only reason it is not cached.
+        - match:
+            url_regex: private
+          action:
+            cache: never
 
     log_validation:
       diags_log:
         contains:
-        # Enforcing still names the rule, at NOTE severity, so a rule added after the
-        # migration is visible rather than silently inert.
-        - expression: 'NOTE: \[regex-anchor\] \[CacheControl\] url_regex at .*cache\.config:[0-9]+ pattern .private.'
-          description: 'The anchored rule is recorded, not warned about'
-        excludes:
-        - expression: 'WARNING: \[regex-anchor\]'
-          description: 'Enforcing reports at NOTE severity, not WARNING'
+        # The label has to identify the directive, file and line, not just the module:
+        # host_regex and url_regex match different subjects, so which one it is decides
+        # the right rewrite.
+        - expression: '\[regex-anchor\] \[CacheControl\] url_regex at .*cache\.yaml:[0-9]+ pattern .private.'
+          description: 'The unanchored rule is named with its directive, file and line'
 
 sessions:
 - transactions:
 
+  # First request populates whatever the cache is going to hold.
   - client-request:
       method: GET
       url: /private/report.pdf
@@ -67,7 +71,7 @@ sessions:
       headers:
         fields:
         - [Host, cache.example.com]
-        - [uuid, inert-rule-first]
+        - [uuid, never-cache-first]
 
     server-response:
       status: 200
@@ -80,9 +84,8 @@ sessions:
     proxy-response:
       status: 200
 
-  # The never-cache rule is inert, so this is served from cache and the origin is not
-  # contacted a second time. That the rule stopped applying is the whole point of the
-  # migration guidance.
+  # The never-cache rule applies, because "private" appears in the URL, so this second
+  # request must reach the origin rather than being served from cache.
   - client-request:
       delay: 100ms
       method: GET
@@ -91,10 +94,7 @@ sessions:
       headers:
         fields:
         - [Host, cache.example.com]
-        - [uuid, inert-rule-second]
-
-    proxy-request:
-      expect: absent
+        - [uuid, never-cache-second]
 
     server-response:
       status: 200
@@ -103,6 +103,10 @@ sessions:
         fields:
         - [Content-Length, 16]
         - [Cache-Control, max-age=300]
+        - [X-Origin-Marker, second-origin-hit]
 
     proxy-response:
       status: 200
+      headers:
+        fields:
+        - [X-Origin-Marker, {value: second-origin-hit, as: equal}]

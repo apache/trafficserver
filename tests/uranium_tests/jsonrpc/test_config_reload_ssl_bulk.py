@@ -49,7 +49,6 @@ def configure_ats(ats_factory: ATSFactory) -> ATS:
     )
     ats.write_config_file("sni.yaml", 'sni:\n- fqdn: "*.example.com"\n  verify_client: NONE\n')
     ats.parent_config.add_line("# empty")
-    ats.cache_config.add_line("# empty")
     return ats
 
 
