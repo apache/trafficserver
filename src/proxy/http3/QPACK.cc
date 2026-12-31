@@ -271,12 +271,19 @@ QPACK::encode(uint64_t stream_id, HTTPHdr &header_set, MIOBuffer *header_block, 
   uint16_t base_index = this->_largest_known_received_index;
 
   // Compress headers and record the Required Insert Count they need
-  uint16_t       field_insert_count    = 0;
-  uint16_t       required_insert_count = 0;
-  uint16_t       smallest_reference    = 0;
-  IOBufferBlock *compressed_headers    = new_IOBufferBlock();
-  IOBufferBlock *current_block         = compressed_headers;
+  uint16_t         field_insert_count    = 0;
+  uint16_t         required_insert_count = 0;
+  SectionReference section_ref;
+  IOBufferBlock   *compressed_headers = new_IOBufferBlock();
+  IOBufferBlock   *current_block      = compressed_headers;
   compressed_headers->alloc(BUFFER_SIZE_INDEX_2K);
+
+  auto release_refs = [&]() {
+    for (uint32_t index : section_ref.indices) {
+      this->_dynamic_table.unref_entry(index);
+    }
+    section_ref.indices.clear();
+  };
 
   for (auto &field : header_set) {
     // The field encoders fail when the field does not fit in the space left in the block. Chain a block that is large
@@ -284,6 +291,7 @@ QPACK::encode(uint64_t stream_id, HTTPHdr &header_set, MIOBuffer *header_block, 
     int64_t required = max_encoded_field_size(field);
     if (required > current_block->write_avail()) {
       if (required > DEFAULT_MAX_BUFFER_SIZE) {
+        release_refs();
         compressed_headers->free();
         return -1;
       }
@@ -300,16 +308,22 @@ QPACK::encode(uint64_t stream_id, HTTPHdr &header_set, MIOBuffer *header_block, 
       current_block = next_block;
     }
 
-    int ret               = this->_encode_header(field, base_index, current_block, field_insert_count);
+    int ret               = this->_encode_header(field, base_index, current_block, field_insert_count, section_ref.indices);
     required_insert_count = std::max(required_insert_count, field_insert_count);
-    smallest_reference    = std::min(smallest_reference, field_insert_count);
     if (ret < 0) {
+      release_refs();
       compressed_headers->free();
       return ret;
     }
   }
-  struct EntryReference eref = {smallest_reference, required_insert_count};
-  this->_references.emplace(stream_id, eref);
+  // Decoders only acknowledge field sections with a non-zero Required Insert Count (RFC 9204 Section 4.4.1), so a section
+  // without one is never released by an acknowledgment and must not keep any reference.
+  if (required_insert_count > 0) {
+    section_ref.required_insert_count = required_insert_count;
+    this->_references[stream_id].push_back(std::move(section_ref));
+  } else {
+    release_refs();
+  }
 
   // Make an IOBufferBlock for Header Data Prefix
   IOBufferBlock *header_data_prefix = new_IOBufferBlock();
@@ -549,7 +563,7 @@ QPACK::_encode_prefix(uint16_t required_insert_count, uint16_t base, IOBufferBlo
 
 int
 QPACK::_encode_header(const MIMEField &field, uint16_t base_index, IOBufferBlock *compressed_header,
-                      uint16_t &required_insert_count)
+                      uint16_t &required_insert_count, std::vector<uint32_t> &referenced_indices)
 {
   required_insert_count = 0;
 
@@ -576,6 +590,7 @@ QPACK::_encode_header(const MIMEField &field, uint16_t base_index, IOBufferBlock
           this->_write_duplicate(current_index);
           QPACKDebug("Wrote Duplicate: current_index=%d", current_index);
           this->_dynamic_table.ref_entry(current_index);
+          referenced_indices.push_back(current_index);
         }
       }
     } else if (lookup_result_static.match_type == XpackLookupResult::MatchType::NAME) {
@@ -600,6 +615,7 @@ QPACK::_encode_header(const MIMEField &field, uint16_t base_index, IOBufferBlock
             this->_write_duplicate(current_index);
             QPACKDebug("Wrote Duplicate: current_index=%d", current_index);
             this->_dynamic_table.ref_entry(current_index);
+            referenced_indices.push_back(current_index);
           }
         }
       } else {
@@ -611,6 +627,7 @@ QPACK::_encode_header(const MIMEField &field, uint16_t base_index, IOBufferBlock
             this->_write_duplicate(current_index);
             QPACKDebug("Wrote Duplicate: current_index=%d", current_index);
             this->_dynamic_table.ref_entry(current_index);
+            referenced_indices.push_back(current_index);
           }
         } else {
           // Insert both the name and the value
@@ -662,6 +679,7 @@ QPACK::_encode_header(const MIMEField &field, uint16_t base_index, IOBufferBlock
     }
     if (ret == 0) {
       this->_dynamic_table.ref_entry(lookup_result_dynamic.index);
+      referenced_indices.push_back(lookup_result_dynamic.index);
       required_insert_count = lookup_result_dynamic.index + 1;
     }
   } else if (lookup_result_static.match_type == XpackLookupResult::MatchType::NAME) {
@@ -685,6 +703,7 @@ QPACK::_encode_header(const MIMEField &field, uint16_t base_index, IOBufferBlock
     }
     if (ret == 0) {
       this->_dynamic_table.ref_entry(lookup_result_dynamic.index);
+      referenced_indices.push_back(lookup_result_dynamic.index);
       required_insert_count = lookup_result_dynamic.index + 1;
     }
   } else {
@@ -1247,27 +1266,41 @@ QPACK::_update_largest_known_received_index_by_insert_count(uint16_t insert_coun
 }
 
 void
-QPACK::_update_largest_known_received_index_by_stream_id(uint64_t stream_id)
+QPACK::_acknowledge_section(uint64_t stream_id)
 {
   auto it = this->_references.find(stream_id);
-  if (it == this->_references.end()) {
+  if (it == this->_references.end() || it->second.empty()) {
     return;
   }
-  if (it->second.largest > this->_largest_known_received_index) {
-    this->_largest_known_received_index = it->second.largest;
+
+  SectionReference &section = it->second.front();
+  if (section.required_insert_count > this->_largest_known_received_index) {
+    this->_largest_known_received_index = section.required_insert_count;
+  }
+  for (uint32_t index : section.indices) {
+    this->_dynamic_table.unref_entry(index);
+  }
+  if (it->second.size() == 1) {
+    this->_references.erase(it);
+  } else {
+    it->second.erase(it->second.begin());
   }
 }
 
 void
-QPACK::_update_reference_counts(uint64_t stream_id)
+QPACK::_cancel_stream_references(uint64_t stream_id)
 {
   auto it = this->_references.find(stream_id);
   if (it == this->_references.end()) {
     return;
   }
-  if (it->second.smallest) {
-    this->_dynamic_table.unref_entry(it->second.smallest);
+
+  for (const SectionReference &section : it->second) {
+    for (uint32_t index : section.indices) {
+      this->_dynamic_table.unref_entry(index);
+    }
   }
+  this->_references.erase(it);
 }
 
 bool
@@ -1343,30 +1376,30 @@ QPACK::_on_write_ready(VIO *vio)
 int
 QPACK::_on_decoder_stream_read_ready(IOBufferReader &reader)
 {
-  if (reader.is_read_avail_more_than(0)) {
+  while (reader.is_read_avail_more_than(0)) {
     uint8_t buf;
     reader.memcpy(&buf, 1);
     if (buf & 0x80) { // Header Acknowledgement
       uint64_t stream_id;
-      if (this->_read_header_acknowledgement(reader, stream_id) >= 0) {
-        QPACKDebug("Received Header Acknowledgement: stream_id=%" PRIu64, stream_id);
-        this->_update_largest_known_received_index_by_stream_id(stream_id);
-        this->_update_reference_counts(stream_id);
-        this->_references.erase(stream_id);
+      if (this->_read_header_acknowledgement(reader, stream_id) < 0) {
+        break;
       }
+      QPACKDebug("Received Header Acknowledgement: stream_id=%" PRIu64, stream_id);
+      this->_acknowledge_section(stream_id);
     } else if (buf & 0x40) { // Stream Cancellation
       uint64_t stream_id;
-      if (this->_read_stream_cancellation(reader, stream_id) >= 0) {
-        QPACKDebug("Received Stream Cancellation: stream_id=%" PRIu64, stream_id);
-        this->_update_reference_counts(stream_id);
-        this->_references.erase(stream_id);
+      if (this->_read_stream_cancellation(reader, stream_id) < 0) {
+        break;
       }
+      QPACKDebug("Received Stream Cancellation: stream_id=%" PRIu64, stream_id);
+      this->_cancel_stream_references(stream_id);
     } else { // Table State Synchronize
       uint16_t insert_count;
-      if (this->_read_table_state_synchronize(reader, insert_count) >= 0) {
-        QPACKDebug("Received Table State Synchronize: inserted_count=%d", insert_count);
-        this->_update_largest_known_received_index_by_insert_count(insert_count);
+      if (this->_read_table_state_synchronize(reader, insert_count) < 0) {
+        break;
       }
+      QPACKDebug("Received Table State Synchronize: inserted_count=%d", insert_count);
+      this->_update_largest_known_received_index_by_insert_count(insert_count);
     }
   }
 

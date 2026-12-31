@@ -925,6 +925,35 @@ struct QPACKTestAccess {
     free_MIOBuffer(buffer);
   }
 
+  static void
+  read_decoder_stream(QPACK &qpack, const uint8_t *instructions, size_t len)
+  {
+    MIOBuffer      *buffer = new_MIOBuffer(BUFFER_SIZE_INDEX_4K);
+    IOBufferReader *reader = buffer->alloc_reader();
+
+    buffer->write(instructions, len);
+    qpack._on_decoder_stream_read_ready(*reader);
+    free_MIOBuffer(buffer);
+  }
+
+  static void
+  set_dynamic_table_capacity(QPACK &qpack, uint32_t capacity)
+  {
+    qpack._dynamic_table.update_maximum_size(capacity);
+  }
+
+  static uint32_t
+  entries_inserted(const QPACK &qpack)
+  {
+    return qpack._dynamic_table.entries_inserted();
+  }
+
+  static uint16_t
+  largest_known_received_index(const QPACK &qpack)
+  {
+    return qpack._largest_known_received_index;
+  }
+
   // The instructions QPACK has queued for its decoder stream that the stream has not taken yet.
   static std::vector<uint8_t>
   queued_decoder_stream_instructions(QPACK &qpack)
@@ -1902,4 +1931,245 @@ TEST_CASE("Only a header block with a non-zero Required Insert Count is acknowle
 
   qpack.reset();
   hdr.destroy();
+}
+
+namespace
+{
+
+int
+encode_fields(QPACK &encoder, uint64_t stream_id, std::initializer_list<std::pair<std::string_view, std::string_view>> fields)
+{
+  HTTPHdr hdr;
+  hdr.create(HTTPType::RESPONSE);
+  for (auto [name, value] : fields) {
+    MIMEField *field = hdr.field_create(name);
+    hdr.field_attach(field);
+    hdr.field_value_set(field, value);
+  }
+
+  MIOBuffer *header_block     = new_MIOBuffer(BUFFER_SIZE_INDEX_4K);
+  uint64_t   header_block_len = 0;
+  int        ret              = encoder.encode(stream_id, hdr, header_block, header_block_len);
+
+  free_MIOBuffer(header_block);
+  hdr.destroy();
+  return ret;
+}
+
+} // namespace
+
+TEST_CASE("Encoder releases all dynamic table references on Section Acknowledgment", "[qpack-encoder-refs]")
+{
+  QUICApplicationDriver driver;
+  auto                  encoder = std::make_unique<QPACK>(driver.get_connection(), UINT32_MAX, 128, 1, MAX_FIELD_SIZE);
+  QPACKTestAccess::set_dynamic_table_capacity(*encoder, 128);
+
+  // Each entry takes 32 + 9 + 15 = 56 bytes, so two entries (112 bytes) fill the 128-byte table.
+  REQUIRE(encode_fields(*encoder, 1,
+                        {
+                          {"x-entry-a", "0123456789abcde"},
+                          {"x-entry-b", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 2);
+
+  // While stream 1 is unacknowledged, both entries remain referenced and cannot be evicted.
+  REQUIRE(encode_fields(*encoder, 2,
+                        {
+                          {"x-entry-c", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 2);
+
+  // Section Acknowledgment for stream 1 (0x80 | 1) releases both references.
+  const uint8_t ack_stream_1[] = {0x81};
+  QPACKTestAccess::read_decoder_stream(*encoder, ack_stream_1, sizeof(ack_stream_1));
+  CHECK(QPACKTestAccess::largest_known_received_index(*encoder) == 2);
+
+  // Now the table can evict the unreferenced entries and insert two new ones.
+  REQUIRE(encode_fields(*encoder, 3,
+                        {
+                          {"x-entry-c", "0123456789abcde"},
+                          {"x-entry-d", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 4);
+}
+
+TEST_CASE("Encoder tracks multiple field sections per stream in FIFO order", "[qpack-encoder-refs]")
+{
+  QUICApplicationDriver driver;
+  auto                  encoder = std::make_unique<QPACK>(driver.get_connection(), UINT32_MAX, 128, 1, MAX_FIELD_SIZE);
+  QPACKTestAccess::set_dynamic_table_capacity(*encoder, 128);
+
+  // A static-only section has Required Insert Count 0 and must not consume a future Section Acknowledgment.
+  REQUIRE(encode_fields(*encoder, 4,
+                        {
+                          {":status", "100"}
+  }) == 0);
+  REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 0);
+
+  // Two dynamic sections on the same stream (e.g., 1xx followed by final response), each taking 56 bytes.
+  REQUIRE(encode_fields(*encoder, 4,
+                        {
+                          {"x-entry-a", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 1);
+  REQUIRE(encode_fields(*encoder, 4,
+                        {
+                          {"x-entry-b", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 2);
+
+  // First Section Acknowledgment for stream 4 releases only the oldest section (entry 0).
+  const uint8_t ack_stream_4[] = {0x84};
+  QPACKTestAccess::read_decoder_stream(*encoder, ack_stream_4, sizeof(ack_stream_4));
+  CHECK(QPACKTestAccess::largest_known_received_index(*encoder) == 1);
+
+  // Entry 0 can be evicted, but entry 1 is still referenced, so only one new 56-byte entry fits.
+  REQUIRE(encode_fields(*encoder, 5,
+                        {
+                          {"x-entry-c", "0123456789abcde"},
+                          {"x-entry-d", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 3);
+
+  // Second Section Acknowledgment for stream 4 releases the second section (entry 1).
+  QPACKTestAccess::read_decoder_stream(*encoder, ack_stream_4, sizeof(ack_stream_4));
+  CHECK(QPACKTestAccess::largest_known_received_index(*encoder) == 2);
+
+  // Acknowledge stream 5 as well, then two fresh entries fit by evicting both entry 1 and entry 2.
+  const uint8_t ack_stream_5[] = {0x85};
+  QPACKTestAccess::read_decoder_stream(*encoder, ack_stream_5, sizeof(ack_stream_5));
+  REQUIRE(encode_fields(*encoder, 6,
+                        {
+                          {"x-entry-e", "0123456789abcde"},
+                          {"x-entry-f", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 5);
+}
+
+TEST_CASE("Stream Cancellation releases all sections for a stream without advancing known received count", "[qpack-encoder-refs]")
+{
+  QUICApplicationDriver driver;
+  auto                  encoder = std::make_unique<QPACK>(driver.get_connection(), UINT32_MAX, 128, 1, MAX_FIELD_SIZE);
+  QPACKTestAccess::set_dynamic_table_capacity(*encoder, 128);
+
+  REQUIRE(encode_fields(*encoder, 8,
+                        {
+                          {"x-entry-a", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(encode_fields(*encoder, 8,
+                        {
+                          {"x-entry-b", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 2);
+
+  // Stream Cancellation for stream 8 (0x40 | 8) releases both sections and leaves largest known received index at 0.
+  const uint8_t cancel_stream_8[] = {0x48};
+  QPACKTestAccess::read_decoder_stream(*encoder, cancel_stream_8, sizeof(cancel_stream_8));
+  CHECK(QPACKTestAccess::largest_known_received_index(*encoder) == 0);
+
+  REQUIRE(encode_fields(*encoder, 9,
+                        {
+                          {"x-entry-c", "0123456789abcde"},
+                          {"x-entry-d", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 4);
+}
+
+TEST_CASE("Encoder keeps a shared entry pinned until every referencing stream releases it", "[qpack-encoder-refs]")
+{
+  QUICApplicationDriver driver;
+  auto                  encoder = std::make_unique<QPACK>(driver.get_connection(), UINT32_MAX, 128, 1, MAX_FIELD_SIZE);
+  QPACKTestAccess::set_dynamic_table_capacity(*encoder, 128);
+
+  // Stream 1 inserts entry 0 and entry 1 (112 bytes total), taking one reference on each.
+  REQUIRE(encode_fields(*encoder, 1,
+                        {
+                          {"x-entry-a", "0123456789abcde"},
+                          {"x-entry-b", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 2);
+
+  // Stream 2 references entry 0 twice (exact match + repeated field), bringing entry 0's ref_count to 3.
+  REQUIRE(encode_fields(*encoder, 2,
+                        {
+                          {"x-entry-a", "0123456789abcde"},
+                          {"x-entry-a", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 2);
+
+  // Acknowledging only stream 1 leaves entry 0 still referenced by stream 2, so entry 0 cannot be evicted yet.
+  const uint8_t ack_stream_1[] = {0x81};
+  QPACKTestAccess::read_decoder_stream(*encoder, ack_stream_1, sizeof(ack_stream_1));
+  REQUIRE(encode_fields(*encoder, 3,
+                        {
+                          {"x-entry-c", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 2);
+
+  // Acknowledging stream 2 releases both of its references to entry 0; now entry 0 and entry 1 can both be evicted.
+  const uint8_t ack_stream_2[] = {0x82};
+  QPACKTestAccess::read_decoder_stream(*encoder, ack_stream_2, sizeof(ack_stream_2));
+  REQUIRE(encode_fields(*encoder, 4,
+                        {
+                          {"x-entry-c", "0123456789abcde"},
+                          {"x-entry-d", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 4);
+}
+
+TEST_CASE("Decoder stream processes multiple instructions in a single read", "[qpack-encoder-refs]")
+{
+  QUICApplicationDriver driver;
+  auto                  encoder = std::make_unique<QPACK>(driver.get_connection(), UINT32_MAX, 128, 1, MAX_FIELD_SIZE);
+  QPACKTestAccess::set_dynamic_table_capacity(*encoder, 128);
+
+  // Fill the 128-byte table across two streams, then acknowledge both in one buffer.
+  REQUIRE(encode_fields(*encoder, 1,
+                        {
+                          {"x-entry-a", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(encode_fields(*encoder, 2,
+                        {
+                          {"x-entry-b", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(QPACKTestAccess::entries_inserted(*encoder) == 2);
+
+  const uint8_t ack_streams_1_and_2[] = {0x81, 0x82};
+  QPACKTestAccess::read_decoder_stream(*encoder, ack_streams_1_and_2, sizeof(ack_streams_1_and_2));
+  CHECK(QPACKTestAccess::largest_known_received_index(*encoder) == 2);
+
+  // Both entries are now unreferenced and can be evicted by two new entries on streams 3 and 4.
+  // Stream 4 also references entry 2 (x-entry-c) so entry 2 has ref_count == 2 (streams 3 and 4).
+  REQUIRE(encode_fields(*encoder, 3,
+                        {
+                          {"x-entry-c", "0123456789abcde"}
+  }) == 0);
+  REQUIRE(encode_fields(*encoder, 4,
+                        {
+                          {"x-entry-c", "0123456789abcde"},
+                          {"x-entry-d", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 4);
+
+  // Stream Cancellation followed by a late Section Acknowledgment for stream 3 in one buffer must release
+  // stream 3's reference only once, leaving entry 2 pinned by stream 4.
+  const uint8_t cancel_then_ack_stream_3[] = {0x43, 0x83};
+  QPACKTestAccess::read_decoder_stream(*encoder, cancel_then_ack_stream_3, sizeof(cancel_then_ack_stream_3));
+  CHECK(QPACKTestAccess::largest_known_received_index(*encoder) == 2);
+
+  REQUIRE(encode_fields(*encoder, 5,
+                        {
+                          {"x-entry-e", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 4);
+
+  // Releasing stream 4 drops the remaining references so both entries can be evicted.
+  const uint8_t ack_stream_4[] = {0x84};
+  QPACKTestAccess::read_decoder_stream(*encoder, ack_stream_4, sizeof(ack_stream_4));
+  REQUIRE(encode_fields(*encoder, 6,
+                        {
+                          {"x-entry-e", "0123456789abcde"},
+                          {"x-entry-f", "0123456789abcde"}
+  }) == 0);
+  CHECK(QPACKTestAccess::entries_inserted(*encoder) == 6);
 }

@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 #include "swoc/IntrusiveDList.h"
 
@@ -268,18 +269,20 @@ private:
     DecodeReport *_prev = nullptr;
   };
 
-  struct EntryReference {
-    uint16_t smallest;
-    uint16_t largest;
+  /// Dynamic table references held by a single encoded field section.
+  struct SectionReference {
+    uint16_t              required_insert_count = 0; ///< Required Insert Count of the encoded field section.
+    std::vector<uint32_t> indices; ///< Absolute dynamic table indices, one per ref_entry() call (duplicates intended).
   };
 
   std::unordered_map<QUICStreamId, QUICStreamVCAdapter::IOInfo> _streams;
   XpackDynamicTable                                             _dynamic_table;
-  std::map<uint64_t, struct EntryReference>                     _references;
-  uint32_t                                                      _max_field_section_size = 0;
-  uint32_t                                                      _header_field_max_size  = 0;
-  uint16_t                                                      _max_table_size         = 0;
-  uint16_t                                                      _max_blocking_streams   = 0;
+  std::map<uint64_t, std::vector<SectionReference>>
+           _references; ///< Per-stream unacknowledged field sections in encode order (oldest first for Section Acknowledgment).
+  uint32_t _max_field_section_size = 0;
+  uint32_t _header_field_max_size  = 0;
+  uint16_t _max_table_size         = 0;
+  uint16_t _max_blocking_streams   = 0;
 
   Continuation *_event_handler = nullptr;
   // Whether a header block with @a required_insert_count references dynamic table entries not yet inserted.
@@ -301,9 +304,8 @@ private:
 
   uint16_t _largest_known_received_index = 0;
   void     _update_largest_known_received_index_by_insert_count(uint16_t insert_count);
-  void     _update_largest_known_received_index_by_stream_id(uint64_t stream_id);
-
-  void _update_reference_counts(uint64_t stream_id);
+  void     _acknowledge_section(uint64_t stream_id);
+  void     _cancel_stream_references(uint64_t stream_id);
 
   // Encoder Stream
   int _read_insert_with_name_ref(IOBufferReader &reader, bool &is_static, uint64_t &index, Arena &arena, char **value,
@@ -341,9 +343,9 @@ private:
   // post-base indices count from @a base.
   int _encode_prefix(uint16_t required_insert_count, uint16_t base, IOBufferBlock *prefix);
   // @a required_insert_count is set to one more than the absolute index of the dynamic table entry the field references, or to
-  // zero if it references none.
-  int _encode_header(const MIMEField &field, uint16_t base_index, IOBufferBlock *compressed_header,
-                     uint16_t &required_insert_count);
+  // zero if it references none. Any dynamic table index passed to ref_entry() is appended to @a referenced_indices.
+  int _encode_header(const MIMEField &field, uint16_t base_index, IOBufferBlock *compressed_header, uint16_t &required_insert_count,
+                     std::vector<uint32_t> &referenced_indices);
   int _encode_indexed_header_field(uint16_t index, uint16_t base_index, bool dynamic_table, IOBufferBlock *compressed_header);
   int _encode_indexed_header_field_with_postbase_index(uint16_t index, uint16_t base_index, bool never_index,
                                                        IOBufferBlock *compressed_header);
