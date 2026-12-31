@@ -105,8 +105,14 @@ public:
    */
   std::optional<VerifyScopeDigest> const &get_verify_scope_digest() const;
 
-  void set_valid_tls_version_min(int min);
-  void set_valid_tls_version_max(int max);
+  /**
+   * Restrict the connection to a range of TLS versions, given as offsets from TLS 1.0.
+   *
+   * A negative value leaves that end of the range where the global settings put it. At least one of
+   * the values must not be negative.
+   */
+  void set_valid_tls_version_range(int min, int max);
+
   void set_valid_tls_protocols(unsigned long proto_mask, unsigned long max_mask);
   void set_legacy_cipher_suite(std::string const &cipher_suite);
   void set_cipher_suite(std::string const &cipher_suite);

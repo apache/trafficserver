@@ -431,8 +431,7 @@ TLSValidProtocols::SNIAction(SSL &ssl, const Context & /* ctx ATS_UNUSED */) con
   if (this->min_ver >= 0 || this->max_ver >= 0) {
     const char *servername = snis->get_sni_server_name();
     Dbg(dbg_ctl_ssl_sni, "TLSValidProtocol min=%d, max=%d, fqdn [%s]", this->min_ver, this->max_ver, servername);
-    tbs->set_valid_tls_version_min(this->min_ver);
-    tbs->set_valid_tls_version_max(this->max_ver);
+    tbs->set_valid_tls_version_range(this->min_ver, this->max_ver);
   } else {
     if (!unset) {
       const char *servername = snis->get_sni_server_name();

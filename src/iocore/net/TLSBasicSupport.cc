@@ -30,13 +30,40 @@
 #endif                    // OPENSSL_IS_BORINGSSL
 #include "tsutil/DbgCtl.h"
 
+#include <algorithm>
+#include <array>
 #include <cinttypes>
+#include <utility>
 
 int TLSBasicSupport::_ex_data_index = -1;
 
 namespace
 {
 DbgCtl dbg_ctl_ssl{"ssl"};
+
+// The lowest and the highest TLS version that @a ssl accepts, as offsets from TLS 1.0. If it accepts
+// none, the pair is inverted, so that a limit specified for one end decides the range alone.
+std::pair<int, int>
+get_enabled_version_range(SSL *ssl)
+{
+  constexpr std::array NO_VERSION{SSL_OP_NO_TLSv1, SSL_OP_NO_TLSv1_1, SSL_OP_NO_TLSv1_2, SSL_OP_NO_TLSv1_3};
+  constexpr int        LAST = NO_VERSION.size() - 1;
+
+  // 0 means no limit
+  int const  min     = SSL_get_min_proto_version(ssl);
+  int const  max     = SSL_get_max_proto_version(ssl);
+  auto const options = SSL_get_options(ssl);
+
+  std::pair<int, int> range{LAST, 0};
+  for (int i = 0; i <= LAST; ++i) {
+    int const version = TLS1_VERSION + i;
+    if ((min == 0 || version >= min) && (max == 0 || version <= max) && (options & NO_VERSION[i]) == 0) {
+      range.first  = std::min(range.first, i);
+      range.second = std::max(range.second, i);
+    }
+  }
+  return range;
+}
 
 #if defined(OPENSSL_IS_BORINGSSL) || HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS || HAVE_SSL_GET_NEGOTIATED_GROUP
 // Counts a handshake against the key exchange group @a ssl negotiated, or against OTHER when that
@@ -343,32 +370,24 @@ TLSBasicSupport::set_valid_tls_protocols(unsigned long proto_mask, unsigned long
 }
 
 void
-TLSBasicSupport::set_valid_tls_version_min(int min)
+TLSBasicSupport::set_valid_tls_version_range(int min, int max)
 {
   auto ssl = this->_get_ssl_object();
 
-  // Ignore available versions set by SSL_(CTX_)set_options if a ragne is specified
-  SSL_clear_options(ssl, SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1 | SSL_OP_NO_TLSv1_2 | SSL_OP_NO_TLSv1_3);
-
-  int ver = 0;
-  if (min >= 0) {
-    ver = TLS1_VERSION + min;
+  if (min < 0 || max < 0) {
+    auto const [current_min, current_max] = get_enabled_version_range(ssl);
+    // An unspecified limit gives way only if the range would be empty otherwise.
+    if (min < 0) {
+      min = std::min(current_min, max);
+    } else {
+      max = std::max(current_max, min);
+    }
   }
-  SSL_set_min_proto_version(ssl, ver);
-}
 
-void
-TLSBasicSupport::set_valid_tls_version_max(int max)
-{
-  auto ssl = this->_get_ssl_object();
-  // Ignore available versions set by SSL_(CTX_)set_options if a ragne is specified
+  // Ignore available versions set by SSL_(CTX_)set_options if a range is specified
   SSL_clear_options(ssl, SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1 | SSL_OP_NO_TLSv1_2 | SSL_OP_NO_TLSv1_3);
-
-  int ver = 0;
-  if (max >= 0) {
-    ver = TLS1_VERSION + max;
-  }
-  SSL_set_max_proto_version(ssl, ver);
+  SSL_set_min_proto_version(ssl, TLS1_VERSION + min);
+  SSL_set_max_proto_version(ssl, TLS1_VERSION + max);
 }
 
 void

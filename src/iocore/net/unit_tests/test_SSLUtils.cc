@@ -87,7 +87,86 @@ protected:
     return 0;
   }
 };
+
+class SSLBoundTLSBasicSupport : public TestTLSBasicSupport
+{
+public:
+  explicit SSLBoundTLSBasicSupport(SSL *ssl) : _ssl(ssl) {}
+
+protected:
+  SSL *
+  _get_ssl_object() const override
+  {
+    return _ssl;
+  }
+
+private:
+  SSL *_ssl;
+};
+
+constexpr int NO_LIMIT = -1; ///< The setting is not specified.
+constexpr int V1_0     = 0;
+constexpr int V1_1     = 1;
+constexpr int V1_2     = 2;
+constexpr int V1_3     = 3;
+
+constexpr uint64_t NO_VERSION_MASK = SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1 | SSL_OP_NO_TLSv1_2 | SSL_OP_NO_TLSv1_3;
+
+/// What proxy.config.ssl.TLSv1 and proxy.config.ssl.TLSv1_1 add to a context by default.
+constexpr uint64_t DEFAULT_OPTIONS = SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1;
+
+struct VersionRangeCase {
+  char const *description;  ///< What the case exercises.
+  uint64_t    options;      ///< The versions that the global settings disable one by one.
+  int         global_min;   ///< The global minimum.
+  int         global_max;   ///< The global maximum.
+  int         min;          ///< The minimum for the connection.
+  int         max;          ///< The maximum for the connection.
+  int         expected_min; ///< The lowest version that the connection accepts.
+  int         expected_max; ///< The highest version that the connection accepts.
+};
 } // namespace
+
+TEST_CASE("A TLS version range keeps the global limit for the end that it does not specify", "[TLSBasicSupport]")
+{
+  auto const test = GENERATE(values<VersionRangeCase>({
+    {"both ends",                             DEFAULT_OPTIONS,                     V1_2,     V1_2,     V1_0,     V1_1,     V1_0, V1_1},
+    {"maximum over default versions",         DEFAULT_OPTIONS,                     V1_0,     NO_LIMIT, NO_LIMIT, V1_2,     V1_2, V1_2},
+    {"highest maximum over default versions", DEFAULT_OPTIONS,                     V1_0,     NO_LIMIT, NO_LIMIT, V1_3,     V1_2, V1_3},
+    {"maximum over a global minimum",         0,                                   V1_3,     NO_LIMIT, NO_LIMIT, V1_3,     V1_3, V1_3},
+    {"maximum below the global minimum",      0,                                   V1_3,     NO_LIMIT, NO_LIMIT, V1_2,     V1_2, V1_2},
+    {"maximum above the global maximum",      DEFAULT_OPTIONS,                     NO_LIMIT, V1_2,     NO_LIMIT, V1_3,     V1_2, V1_3},
+    {"minimum over default versions",         DEFAULT_OPTIONS,                     V1_0,     NO_LIMIT, V1_3,     NO_LIMIT, V1_3, V1_3},
+    {"lowest minimum over default versions",  DEFAULT_OPTIONS,                     V1_0,     NO_LIMIT, V1_0,     NO_LIMIT, V1_0, V1_3},
+    {"minimum over a global maximum",         0,                                   V1_0,     V1_2,     V1_1,     NO_LIMIT, V1_1, V1_2},
+    {"minimum with TLS 1.3 disabled",         DEFAULT_OPTIONS | SSL_OP_NO_TLSv1_3, V1_0,     NO_LIMIT, V1_2,     NO_LIMIT, V1_2, V1_2},
+    {"minimum above the global maximum",      0,                                   V1_0,     V1_2,     V1_3,     NO_LIMIT, V1_3, V1_3},
+    {"maximum with every version disabled",   NO_VERSION_MASK,                     V1_0,     NO_LIMIT, NO_LIMIT, V1_2,     V1_2, V1_2},
+    {"minimum with every version disabled",   NO_VERSION_MASK,                     V1_0,     NO_LIMIT, V1_2,     NO_LIMIT, V1_2, V1_2},
+  }));
+  CAPTURE(test.description, test.options, test.global_min, test.global_max, test.min, test.max);
+
+  std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx{SSL_CTX_new(TLS_server_method()), SSL_CTX_free};
+  REQUIRE(ctx != nullptr);
+  SSL_CTX_clear_options(ctx.get(), NO_VERSION_MASK);
+  SSL_CTX_set_options(ctx.get(), test.options);
+  SSL_CTX_set_min_proto_version(ctx.get(), test.global_min == NO_LIMIT ? 0 : TLS1_VERSION + test.global_min);
+  SSL_CTX_set_max_proto_version(ctx.get(), test.global_max == NO_LIMIT ? 0 : TLS1_VERSION + test.global_max);
+
+  std::unique_ptr<SSL, decltype(&SSL_free)> ssl{SSL_new(ctx.get()), SSL_free};
+  REQUIRE(ssl != nullptr);
+  SSLBoundTLSBasicSupport tbs{ssl.get()};
+
+  // The action runs again for the second ClientHello after a HelloRetryRequest.
+  int const calls = GENERATE(1, 2);
+  for (int i = 0; i < calls; ++i) {
+    tbs.set_valid_tls_version_range(test.min, test.max);
+  }
+
+  CHECK(SSL_get_min_proto_version(ssl.get()) == TLS1_VERSION + test.expected_min);
+  CHECK(SSL_get_max_proto_version(ssl.get()) == TLS1_VERSION + test.expected_max);
+  CHECK((SSL_get_options(ssl.get()) & NO_VERSION_MASK) == 0);
+}
 
 TEST_CASE("TLS signature algorithms retain wire order and omit GREASE")
 {
