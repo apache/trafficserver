@@ -27,9 +27,12 @@ operations.
 Installation
 ============
 
-Add the following line to :file:`plugin.config`::
+Add the following entry to :file:`plugin.yaml`:
 
-    memory_profile.so
+.. code-block:: yaml
+
+   plugins:
+     - path: memory_profile.so
 
 In addition, |TS| must be able to read jemalloc configuration
 information either through the ``MALLOC_CONF`` environment variable

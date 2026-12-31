@@ -39,8 +39,8 @@ Description
 :func:`TSPluginInit` must be defined by all plugins. It should be at global
 scope (not in any namespace). Traffic Server
 calls this initialization routine when it loads the plugin and sets
-:arg:`argc` and :arg:`argv` appropriately based on the values in
-:file:`plugin.config`.
+:arg:`argc` and :arg:`argv` appropriately based on the ``params`` of its
+entry in :file:`plugin.yaml`.
 
 :arg:`argc` is a count of the number of arguments in the argument vector,
 :arg:`argv`. The count is at least one because the first argument in the

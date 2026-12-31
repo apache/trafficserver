@@ -43,6 +43,9 @@ you must enable experimental plugins when building |TS| by passing the
 ``-DBUILD_EXPERIMENTAL_PLUGINS=ON`` to the ``cmake`` command when building.
 
 
-Once built, add the following line to :file:`plugin.config` and restart |TS| to use it::
+Once built, add the following entry to :file:`plugin.yaml` and restart |TS| to use it:
 
-    header_freq.so
+.. code-block:: yaml
+
+   plugins:
+     - path: header_freq.so

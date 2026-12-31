@@ -30,15 +30,22 @@ Content-type is changed to 'image/webp' or 'image/jpeg' on successful transforma
 Installation
 ============
 
-Add the following line to :file:`plugin.config`::
+Add the following entry to :file:`plugin.yaml`, keeping only the arguments you need:
 
-    webp_transform.so [convert_to_jpeg] [convert_to_webp] [max_buffer_size=<size>]
+.. code-block:: yaml
+
+   plugins:
+     - path: webp_transform.so
+       params:
+         - convert_to_jpeg
+         - convert_to_webp
+         - max_buffer_size=<size>
 
 
 Plugin Arguments
 ================
 
-The plugin is configured with space-separated arguments. All are optional.
+The plugin is configured with ``params`` arguments. All are optional.
 
 ``convert_to_webp``
     Convert ``image/jpeg`` and ``image/png`` responses to ``image/webp`` for

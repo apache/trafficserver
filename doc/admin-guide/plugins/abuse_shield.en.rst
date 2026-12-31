@@ -39,19 +39,31 @@ Enable the experimental plugin and build it with CMake::
    cmake -B build -DENABLE_ABUSE_SHIELD=ON
    cmake --build build --target abuse_shield
 
-Add the plugin and its YAML configuration to plugin.config::
+Add the plugin and its YAML configuration to :file:`plugin.yaml`:
 
-   abuse_shield.so abuse_shield.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: abuse_shield.so
+       params:
+         - abuse_shield.yaml
 
 A relative configuration path is resolved from the |TS| configuration
 directory.
 
 Fingerprint rules also require the global JAx plugin to be loaded before
 Abuse Shield. Each JAx fingerprint publishes to the registry named by
-``global.fingerprint_registry``::
+``global.fingerprint_registry``:
 
-   jax_fingerprint.so jax_fingerprint.yaml
-   abuse_shield.so abuse_shield.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: jax_fingerprint.so
+       params:
+         - jax_fingerprint.yaml
+     - path: abuse_shield.so
+       params:
+         - abuse_shield.yaml
 
 with ``jax_fingerprint.yaml`` exporting to that registry:
 
@@ -199,8 +211,8 @@ JAx owns all registry memory for the VConn lifetime.
 .. important::
 
    Since ``abuse_shield`` relies upon the JAx plugin for JA fingerprint
-   values, the JAx plugin line must precede Abuse Shield in
-   :file:`plugin.config`. This ensures their hooks publish values before Abuse
+   values, the JAx plugin entry must precede Abuse Shield in
+   :file:`plugin.yaml`. This ensures their hooks publish values before Abuse
    Shield evaluates them. A missing or incompatible named registry is a
    startup error.
 

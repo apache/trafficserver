@@ -27,15 +27,20 @@ to the new `statichit` plugin instead.
 
 This is a simple plugin, to provide basic (but configurable) health checks.
 This is a server intercept plugin, and it takes one single configuration
-option in plugin.config, the configuration file name.
+option in :file:`plugin.yaml`, the configuration file name.
 
 Configuration
 =============
 
-To enable the healthchecks plugin, insert the following line in
-:file:`plugin.config`::
+To enable the healthchecks plugin, insert the following entry in
+:file:`plugin.yaml`:
 
-    healthchecks.so <healthcheck-configuration-file>
+.. code-block:: yaml
+
+   plugins:
+     - path: healthchecks.so
+       params:
+         - <healthcheck-configuration-file>
 
 The required ``<healthcheck-configuration-file>`` may reference either an
 absolute or relative path to the file containing the healthcheck configuration.

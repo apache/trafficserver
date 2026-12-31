@@ -43,15 +43,20 @@ with command-line options (see `Command-Line Configuration`_). A relative path t
 file is resolved from the |TS| configuration directory. You can use the plugin as a global plugin,
 a remap plugin, or both.
 
-To use the plugin as a global plugin, add the following line to :file:`plugin.config`::
+To use the plugin as a global plugin, add the following entry to :file:`plugin.yaml`:
 
-    jax_fingerprint.so jax_fingerprint.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: jax_fingerprint.so
+       params:
+         - jax_fingerprint.yaml
 
 To use the plugin as a remap plugin, append the following to a remap rule in :file:`remap.config`::
 
     @plugin=jax_fingerprint.so @pparam=jax_fingerprint_remap.yaml
 
-To use the plugin in a hybrid setup, load it both in :file:`plugin.config` and in
+To use the plugin in a hybrid setup, load it both in :file:`plugin.yaml` and in
 :file:`remap.config`, without setting ``standalone`` in either configuration. See
 `Plugin Behavior`_ for how to choose between these setups.
 
@@ -159,7 +164,7 @@ Each fingerprint entry supports the following keys.
     session, which the plugin needs in order to free the copy, and JA3 and JA4 are not generated
     for QUIC connections.
 
-    .. note:: This key is only supported in the configuration loaded from :file:`plugin.config`.
+    .. note:: This key is only supported in a configuration loaded as a global plugin, not from a remap rule.
        Log fields are global and must be registered before log formats are parsed at startup. If
        you use a remap-only setup, you must also load the plugin globally with ``log_field`` to
        register the log field.
@@ -170,9 +175,9 @@ Command-Line Configuration
 
 Instead of a configuration file, the plugin accepts command-line options that configure a single
 fingerprint. To generate more than one fingerprint this way, list the plugin once per method in
-:file:`plugin.config`, or once per method on a remap rule. |TS| logs a warning when the same plugin
-is loaded more than once from :file:`plugin.config`; a configuration file configures any number of
-methods from a single line instead.
+:file:`plugin.yaml`, or once per method on a remap rule. |TS| logs a warning when the same plugin
+is loaded more than once from :file:`plugin.yaml`; a configuration file configures any number of
+methods from a single entry instead.
 
 Each option corresponds to the configuration file key of the same name, with dashes in place of
 underscores:
@@ -191,24 +196,39 @@ Option                                Configuration file key
 ``--log-field <symbol>``              ``log_field``
 ====================================  ===================================================
 
-For example, the following :file:`plugin.config` lines add JA3 and JA4 fingerprints to every
-request::
+For example, the following :file:`plugin.yaml` entries add JA3 and JA4 fingerprints to every
+request:
 
-    jax_fingerprint.so --method JA3 --standalone --header x-ja3
-    jax_fingerprint.so --method JA4 --standalone --header x-ja4
+.. code-block:: yaml
+
+   plugins:
+     - path: jax_fingerprint.so
+       params:
+         - --method
+         - JA3
+         - --standalone
+         - --header
+         - x-ja3
+     - path: jax_fingerprint.so
+       params:
+         - --method
+         - JA4
+         - --standalone
+         - --header
+         - x-ja4
 
 and the following remap rule adds a JA4H fingerprint to the requests that match it::
 
     map / http://origin.example/ @plugin=jax_fingerprint.so @pparam=--method=JA4H @pparam=--standalone @pparam=--header=x-ja4h
 
 A plugin configured with command-line options has no configuration file to reload, so changing its
-settings requires a restart for :file:`plugin.config`, or a :file:`remap.config` reload for a remap
+settings requires a restart for :file:`plugin.yaml`, or a :file:`remap.config` reload for a remap
 rule.
 
 Reloading the Configuration
 ---------------------------
 
-A configuration file loaded from :file:`plugin.config` can be re-read without restarting |TS| by
+A configuration file loaded from :file:`plugin.yaml` can be re-read without restarting |TS| by
 sending the plugin a message::
 
     traffic_ctl plugin msg jax_fingerprint.reload
@@ -226,7 +246,7 @@ entries, in the same order, with the same ``method``, ``standalone``, ``export``
 ``log_filename``, and ``log_field`` values as the configuration loaded at startup. A reload that
 changes any of these, or that fails to load, is rejected with an error in :file:`diags.log` and the
 current configuration stays in effect. A successful reload is noted in :file:`diags.log`. If the
-plugin is listed more than once in :file:`plugin.config`, each line reloads its own configuration
+plugin is listed more than once in :file:`plugin.yaml`, each entry reloads its own configuration
 file.
 
 For example, to start fingerprinting connections for a new service, add its server name to the
@@ -288,7 +308,7 @@ ClientHello fingerprint is computed once even when more than one plugin uses it.
           export: security.fingerprints
 
 Consumers should use an explicit registry name to make the relationship clear, and must be loaded
-after the JAx plugin in :file:`plugin.config`.
+after the JAx plugin in :file:`plugin.yaml`.
 
 The export registry is an in-process, read-only view stored in a named |TS|
 user-argument slot. The registry contains length-delimited method/value
@@ -366,9 +386,14 @@ Enable JA4 fingerprinting for every request
 This configuration adds an x-ja4 header to every request and logs each fingerprint to the
 ``jax_ja4`` log file.
 
-**plugin.config**::
+**plugin.yaml**:
 
-    jax_fingerprint.so jax_fingerprint.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: jax_fingerprint.so
+       params:
+         - jax_fingerprint.yaml
 
 **jax_fingerprint.yaml**:
 
@@ -408,9 +433,14 @@ This configuration adds an x-my-ja4 header to requests that match the remap rule
 was established for either abc.example or xyz.example. The global plugin generates the fingerprint
 when the TLS connection is established, and the remap plugin adds the header.
 
-**plugin.config**::
+**plugin.yaml**:
 
-    jax_fingerprint.so jax_fingerprint.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: jax_fingerprint.so
+       params:
+         - jax_fingerprint.yaml
 
 **jax_fingerprint.yaml**:
 
@@ -442,9 +472,14 @@ Log multiple fingerprints in the access log
 This configuration registers custom log fields for JA3, JA4, and JA4H fingerprints and records
 them in the access log.
 
-**plugin.config**::
+**plugin.yaml**:
 
-    jax_fingerprint.so jax_fingerprint.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: jax_fingerprint.so
+       params:
+         - jax_fingerprint.yaml
 
 **jax_fingerprint.yaml**:
 

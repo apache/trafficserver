@@ -29,7 +29,7 @@ option, currently Linux and BSD.
 Plugin Options
 --------------
 
-The following options may be specified in :file:`plugin.config`:
+The following options may be specified in :file:`plugin.yaml`:
 
 .. NOTE: if the option name is not long enough, docutils will not
    add the colspan attribute and the options table formatting will
@@ -150,9 +150,16 @@ Examples:
 
 This example logs the simple TCP information to ``tcp-metrics.log``
 at the start of a TCP connection and once for each HTTP
-transaction thereafter::
+transaction thereafter:
 
-  tcpinfo.so --log-file=tcp-metrics --log-level=1 --hooks=ssn_start,txn_start
+.. code-block:: yaml
+
+   plugins:
+     - path: tcpinfo.so
+       params:
+         - --log-file=tcp-metrics
+         - --log-level=1
+         - --hooks=ssn_start,txn_start
 
 The file ``tcp-metrics.log`` will contain the following log format (with client and server both on 127.0.0.1)::
 

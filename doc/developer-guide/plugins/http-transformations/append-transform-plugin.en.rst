@@ -25,11 +25,14 @@ Append Transform Plugin
 The append_transform plugin appends text to the body of an HTTP
 response. It obtains this text from a file; the name of the file
 containing the append text is a parameter you specify in
-``plugin.config``, as follows:
+:file:`plugin.yaml`, as follows:
 
-::
+.. code-block:: yaml
 
-    append_transform.so path/to/file
+   plugins:
+     - path: append_transform.so
+       params:
+         - path/to/file
 
 The append_transform plugin is based on ``null_transform.cc``. The only
 difference is that after the plugin feeds the document through the
@@ -131,7 +134,7 @@ what the function does:
    Does the following:
 
    -  Checks to make sure that the required configuration information
-      (the append text filename) is entered in ``plugin.config``
+      (the append text filename) is entered in :file:`plugin.yaml`
       correctly.
 
    -  If there is a filename, then ``TSPluginInit`` calls load to load

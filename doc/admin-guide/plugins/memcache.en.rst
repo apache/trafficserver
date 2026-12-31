@@ -34,9 +34,14 @@ This plugin implements the memcache protocol for cache contents.
 Installation
 ============
 
-Add the following line to :file:`plugin.config`::
+Add the following entry to :file:`plugin.yaml`:
 
-    tsmemcache.so 11211
+.. code-block:: yaml
+
+   plugins:
+     - path: tsmemcache.so
+       params:
+         - 11211
 
 In this case, the plugin will use the default behaviour:
 
@@ -45,20 +50,31 @@ In this case, the plugin will use the default behaviour:
    not reachable from other hosts on the network
 -  Write memcache data to the cache in the background (without waiting)
 
-To bind the listener to a specific address, pass it as a second argument::
+To bind the listener to a specific address, pass it as a second argument:
 
-    tsmemcache.so 11211 127.0.0.1
+.. code-block:: yaml
+
+   plugins:
+     - path: tsmemcache.so
+       params:
+         - 11211
+         - 127.0.0.1
 
 See `Security`_ before binding to any non-loopback address.
 
 Configuration
 =============
 
-Alternatively, a configuration can also be specified::
+Alternatively, a configuration can also be specified:
 
-    tsmemcache.so <path-to-plugin>/sample.tsmemcache.config
+.. code-block:: yaml
 
-After modifying plugin.config, restart |TS| (sudo traffic_ctl
+   plugins:
+     - path: tsmemcache.so
+       params:
+         - <path-to-plugin>/sample.tsmemcache.config
+
+After modifying :file:`plugin.yaml`, restart |TS| (sudo traffic_ctl
 server restart) the configuration is also re-read when a management
 update is given (sudo traffic_ctl config reload)
 

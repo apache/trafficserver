@@ -57,10 +57,14 @@ when building.
 Config File
 ===========
 
-STEK Share is a global plugin. Its configuration file uses YAML, and is given as an argument to the plugin in :file:`plugin.config`.
+STEK Share is a global plugin. Its configuration file uses YAML, and is given as an argument to the plugin in :file:`plugin.yaml`.
 
-::
-  stek_share.so etc/trafficserver/example_server_conf.yaml
+.. code-block:: yaml
+
+   plugins:
+     - path: stek_share.so
+       params:
+         - etc/trafficserver/example_server_conf.yaml
 
 Available options:
 

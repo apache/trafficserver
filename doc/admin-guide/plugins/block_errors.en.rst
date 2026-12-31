@@ -34,13 +34,24 @@ The existing connection that experience errors and is over the error limit will 
 Configuration
 =============
 
-To enable the `block_errors` plugin, insert the following line in :file:`plugin.config`:
+To enable the `block_errors` plugin, insert the following entry in :file:`plugin.yaml`:
 
-    block_errors.so
+.. code-block:: yaml
 
-Additional configuration options are available and can be set in :file:`plugin.config`:
+   plugins:
+     - path: block_errors.so
 
-    block_errors.so <error limit> <timeout> <shutdown> <enable>
+Additional configuration options are available and can be set in :file:`plugin.yaml`:
+
+.. code-block:: yaml
+
+   plugins:
+     - path: block_errors.so
+       params:
+         - <error limit>
+         - <timeout>
+         - <shutdown>
+         - <enable>
 
 - ``error limit``: The number of errors allowed before blocking the client. Default: 1000 (per minute)
 - ``timeout``: The time in minutes to block the client. Default: 4 (minutes)
@@ -50,7 +61,15 @@ Additional configuration options are available and can be set in :file:`plugin.c
 Example Configuration
 =====================
 
-    block_errors.so 1000 4 0 1
+.. code-block:: yaml
+
+   plugins:
+     - path: block_errors.so
+       params:
+         - 1000
+         - 4
+         - 0
+         - 1
 
 Run Time Configuration
 ======================

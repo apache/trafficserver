@@ -34,7 +34,7 @@ Plugin Configuration
 .. program:: traffic_dump.so
 
 ``traffic_dump.so``
-  ``Traffic Dump`` is a global plugin and is configured via :file:`plugin.config`.
+  ``Traffic Dump`` is a global plugin and is configured via :file:`plugin.yaml`.
 
    .. option:: --logdir <path_to_dump>
 

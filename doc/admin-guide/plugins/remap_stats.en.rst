@@ -28,9 +28,12 @@ This global plugin adds remap stats to the Traffic Server statistics.
 Installation
 ============
 
-Add the following line to :file:`plugin.config`::
+Add the following entry to :file:`plugin.yaml`:
 
-    remap_stats.so
+.. code-block:: yaml
+
+   plugins:
+     - path: remap_stats.so
 
 In this case, the plugin will use the default behaviour:
 

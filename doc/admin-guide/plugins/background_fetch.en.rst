@@ -31,9 +31,15 @@ This plugin functions as either a global or per remap plugin, and it takes an op
 specifying a config file with inclusion or exclusion criteria. The config file can be specified both
 via an absolute path or via a relative path to the install dir
 
-To activate the plugin in global mode, in :file:`plugin.config`, simply add::
+To activate the plugin in global mode, in :file:`plugin.yaml`, simply add:
 
-   background_fetch.so --config <config-file>
+.. code-block:: yaml
+
+   plugins:
+     - path: background_fetch.so
+       params:
+         - --config
+         - <config-file>
 
 To activate the plugin in per remap mode, in :file:`remap.config`, simply append the
 below to the specific remap line::

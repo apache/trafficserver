@@ -78,6 +78,7 @@ extern "C" int plock(int);
 #endif
 
 #include "Crash.h"
+#include "records/LegacyConfigFiles.h"
 #include "tscore/signals.h"
 #include "../iocore/net/P_Net.h"
 #if TS_USE_QUIC == 1
@@ -822,7 +823,7 @@ initialize_records()
 //     function used at startup, to re-parse the file.
 //
 // Static/non-reloadable files (storage.config, socks.config, volume.config,
-// plugin.config, jsonrpc.yaml) are registered via register_static_file() for
+// plugin.yaml or plugin.config, jsonrpc.yaml) are registered via register_static_file() for
 // inventory purposes (filemanager.get_files_registry RPC endpoint and future work).
 //
 void
@@ -853,7 +854,9 @@ register_config_files()
   // Static (non-reloadable) files only.
   reg.register_static_file("storage", ts::filename::STORAGE, {}, true);
   reg.register_static_file("socks", ts::filename::SOCKS, "proxy.config.socks.socks_config_file");
-  reg.register_static_file("plugin", ts::filename::PLUGIN);
+  // Name the file the loader reads, which is the deprecated plugin.config when it is the only one present.
+  reg.register_static_file("plugin",
+                           std::filesystem::path{resolve_legacy_config_path(ts::filename::PLUGIN_YAML)}.filename().string());
   reg.register_static_file("jsonrpc", ts::filename::JSONRPC, "proxy.config.jsonrpc.filename");
 }
 
@@ -2198,6 +2201,12 @@ main(int /* argc ATS_UNUSED */, const char **argv)
   }
 
   DebugCapabilities(dbg_ctl_privileges); // Can do this now, logging is up.
+
+  // A command checks only the files it reads, which for verify_config may be in
+  // the directory it names rather than the installed one.
+  if (!command_flag) {
+    check_legacy_config_files();
+  }
 
 // Check if we should do mlockall()
 #if defined(MCL_FUTURE)

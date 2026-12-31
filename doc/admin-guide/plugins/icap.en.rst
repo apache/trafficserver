@@ -39,11 +39,17 @@ To make this plugin available, you must enable experimental plugins when
 building |TS| by passing the ``-DBUILD_EXPERIMENTAL_PLUGINS=ON`` to the ``cmake``
 command when building.
 
-To use this plugin, you need to compile the plugin and add the following line in plugin.config (assuming the compiled plugin library is called icap_plugin.so):
+To use this plugin, you need to compile the plugin and add the following entry to :file:`plugin.yaml` (assuming the compiled plugin library is called icap_plugin.so):
 
-.. code-block:: text
+.. code-block:: yaml
 
-   icap_plugin.so scanner_server_ip scanner_server_port avoid_port debug_enable
+   plugins:
+     - path: icap_plugin.so
+       params:
+         - scanner_server_ip
+         - scanner_server_port
+         - avoid_port
+         - debug_enable
 
 There are 4 parameters to this plugin: the scanner_server_ip and scanner_server_port (standard ICAP port is 1344) is required to initiate connection to the ICAP server, and the avoid_port is specified to avoid processing traffic that appears on particular ports (e.g, requests passed via the parent select and already checked).  Parameter debug_enable will enable debug mode, which, in cases of ICAP server connection error or ICAP server too busy to handle the request, will return the origin response body to the client instead of an error message.
 

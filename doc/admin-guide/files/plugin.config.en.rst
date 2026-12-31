@@ -25,17 +25,17 @@ plugin.config
 
 .. warning::
 
-   **Use** :file:`plugin.yaml` **instead.** The :file:`plugin.config` format is
-   maintained for backward compatibility but :file:`plugin.yaml` is the
-   recommended way to configure global plugins. It supports disabling plugins
-   without deleting lines, explicit load ordering, and inline configuration.
-
-   If :file:`plugin.yaml` exists in the configuration directory, |TS| will load
-   plugins from it and ignore :file:`plugin.config` entirely.
+   :file:`plugin.config` is deprecated in favor of :file:`plugin.yaml`.
+   |TS| still reads :file:`plugin.config` when it is the only global plugin
+   file, logging a warning with the command that converts it, but a future
+   release will not. |TS| refuses to start when :file:`plugin.config` and
+   :file:`plugin.yaml` are both present in the configuration directory,
+   since it cannot tell which one lists the intended plugins.
 
    See :doc:`plugin.yaml.en` for the full reference.
 
-   **Migrating:** use ``traffic_ctl`` to convert an existing file automatically:
+   **Migrating:** use ``traffic_ctl`` to convert an existing file, then remove
+   :file:`plugin.config`:
 
    .. code-block:: bash
 

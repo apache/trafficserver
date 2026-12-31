@@ -58,9 +58,12 @@ Configuration
 
 This plugin can be used as either global plugin or remap plugin.
 It can be enabled globally for |TS| by adding the following to your
-:file:`plugin.config`::
+:file:`plugin.yaml`:
 
-   compress.so
+.. code-block:: yaml
+
+   plugins:
+     - path: compress.so
 
 With no further options, this will enable the following default behavior:
 
@@ -80,9 +83,14 @@ With no further options, this will enable the following default behavior:
 * Only objects greater than 1Kb will be compressed
 
 Alternatively, a configuration may be specified (shown here using the sample
-configuration provided with the plugin's source)::
+configuration provided with the plugin's source):
 
-   compress.so <path-to-plugin>/sample.compress.config
+.. code-block:: yaml
+
+   plugins:
+     - path: compress.so
+       params:
+         - <path-to-plugin>/sample.compress.config
 
 This can be used as remap plugin by pointing to config file in remap rule
 :file:`remap.config`::
@@ -399,9 +407,14 @@ might create a configuration with the following options::
    compressible-content-type image/x-icon
 
 Assuming the above options are in a file at ``/etc/trafficserver/compress.config``
-the plugin would be enabled for |TS| in :file:`plugin.config` as::
+the plugin would be enabled for |TS| in :file:`plugin.yaml` as:
 
-   compress.so /etc/trafficserver/compress.config
+.. code-block:: yaml
+
+   plugins:
+     - path: compress.so
+       params:
+         - /etc/trafficserver/compress.config
 
 Alternatively, the compress plugin can be used as a remap plugin: ::
 

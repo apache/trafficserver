@@ -52,10 +52,18 @@ when building.
 Configuration
 =============
 
-This plugin is enabled via the :file:`plugin.config` configuration file, with
-two required arguments: the path to a rules file, and the path to a log file::
+This plugin is enabled via the :file:`plugin.yaml` configuration file, with
+two required arguments: the path to a rules file, and the path to a log file:
 
-    regex_revalidate.so -c <path to rules> -l <path to log>
+.. code-block:: yaml
+
+   plugins:
+     - path: regex_revalidate.so
+       params:
+         - -c
+         - <path to rules>
+         - -l
+         - <path to log>
 
 The rule configuration file format is described below in `Revalidation Rules`_.
 
@@ -67,9 +75,18 @@ existing ones modified without requiring a service restart.
 
 The configuration parameter `--disable-timed-updates` or `-d` may be used to configure
 the plugin to disable timed config file change checks.  With timed checks disabled,
-config file changes are checked are only when ``traffic_ctl config reload`` is run.::
+config file changes are checked are only when ``traffic_ctl config reload`` is run.
 
-    regex_revalidate.so -d -c <path to rules> -l <path to log>
+.. code-block:: yaml
+
+   plugins:
+     - path: regex_revalidate.so
+       params:
+         - -d
+         - -c
+         - <path to rules>
+         - -l
+         - <path to log>
 
 The configuration parameter `--state-file` or `-f` may be used to configure
 the plugin to maintain a state file with the last loaded configuration.
@@ -79,16 +96,33 @@ issue new IMS requests to their parents for matching rules.
 
 This option allows the revalidate rule "epoch" times to be retained between ATS
 restarts.  This state file by default is placed in var/trafficserver/<filename>
-but an absolute path may be specified as well. Syntax is as follows::
+but an absolute path may be specified as well. Syntax is as follows:
 
-    regex_revalidate.so -d -c <path to rules> -f <path to state file>
+.. code-block:: yaml
+
+   plugins:
+     - path: regex_revalidate.so
+       params:
+         - -d
+         - -c
+         - <path to rules>
+         - -f
+         - <path to state file>
 
 The configuration parameter `--match-header` or `-m` may be used to
 populate a supplied client request header name with a base64 encoded
 version of the matched revalidation rule.  This can be useful for checking
-if the plugin has modified cache status. Syntax is a follows::
+if the plugin has modified cache status. Syntax is a follows:
 
-    regex_revalidate.so -c <path to rules> -m <header name>
+.. code-block:: yaml
+
+   plugins:
+     - path: regex_revalidate.so
+       params:
+         - -c
+         - <path to rules>
+         - -m
+         - <header name>
 
 Revalidation Rules
 ==================

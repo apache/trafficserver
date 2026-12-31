@@ -65,7 +65,7 @@ Installation
 
 The `Money Trace` plugin can be either a :term:`remap plugin` or
 :term:`global plugin`.  Enable it by adding ``money_trace.so`` to your
-:file:`remap.config` file or :file:`plugin.config`.
+:file:`remap.config` file or :file:`plugin.yaml`.
 
 Here is an example remap.config entry:
 

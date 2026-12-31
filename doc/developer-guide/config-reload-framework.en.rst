@@ -632,7 +632,7 @@ Composite Configs
 =================
 
 Some config modules coordinate multiple sub-configs. For example, ``SSLClientCoordinator`` owns
-``sni.yaml`` and ``ssl_multicert.config`` as children.
+``sni.yaml`` and ``ssl_multicert.yaml`` as children.
 
 Pattern:
 
@@ -655,7 +655,7 @@ Pattern:
 
        config::ConfigRegistry::Get_Instance().add_file_and_node_dependency(
            "ssl_client_coordinator", "ssl_multicert",
-           "proxy.config.ssl.server.multicert.filename", "ssl_multicert.config", false);
+           "proxy.config.ssl.server.multicert.filename", "ssl_multicert.yaml", false);
    }
 
    void SSLClientCoordinator::reconfigure(ConfigContext ctx) {
@@ -929,7 +929,7 @@ What NOT to Register
 ====================
 
 Not every config file needs a **reload handler**. Startup-only configs that are never reloaded at
-runtime (e.g. ``storage.yaml``, ``plugin.config``) should be registered via
+runtime (e.g. ``storage.yaml``, ``plugin.yaml``) should be registered via
 ``register_static_file()`` — this gives them visibility in the registry and RPC endpoints, but
 does not wire any reload handler or trigger records. Do not use ``register_config()`` for files
 that have no runtime reload support.

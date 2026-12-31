@@ -48,7 +48,7 @@ Configuration
 
 The Stale Response plugin supports being used as either a global plugin or as a
 remap plugin. To configure |TS| to use the Stale Response plugin, simply add it
-to either the :file:`plugin.config` to configure it as a global plugin and
+to either the :file:`plugin.yaml` to configure it as a global plugin and
 restart traffic-server or add it to the desired remap lines in the
 :file:`remap.config` and reload |TS|. The following configurations are available
 for the plugin:
@@ -106,9 +106,17 @@ Example
 
 To configure the plugin as a global plugin with a default
 ``stale-while-revalidate`` and a default ``stale-if-error`` of 30 seconds, add
-the following to :file:`plugin.config`::
+the following to :file:`plugin.yaml`:
 
-    stale_response.so --stale-while-revalidate-default 30 --stale-if-error-default 30
+.. code-block:: yaml
+
+   plugins:
+     - path: stale_response.so
+       params:
+         - --stale-while-revalidate-default
+         - 30
+         - --stale-if-error-default
+         - 30
 
 To configure the plugin the same way as a remap config plugin, add the following
 to an appropriate remap entry in :file:`remap.config`::

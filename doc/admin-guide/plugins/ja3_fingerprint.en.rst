@@ -46,7 +46,7 @@ Plugin Configuration
 ====================
 .. program:: ja3_fingerprint.so
 
-``ja3_fingerprint`` can be used as a global/remap plugin and is configured via :file:`plugin.config`
+``ja3_fingerprint`` can be used as a global/remap plugin and is configured via :file:`plugin.yaml`
 or :file:`remap.config`.
 
 .. option:: --ja3raw

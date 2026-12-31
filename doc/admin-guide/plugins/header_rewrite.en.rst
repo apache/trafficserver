@@ -81,9 +81,15 @@ Enabling Globally
 
 This plugin may be enabled globally, so that the conditions and header
 rewriting rules are evaluated for every request made to your |TS| instance.
-This is done by adding the following line to your :file:`plugin.config`::
+This is done by adding the following entry to your :file:`plugin.yaml`:
 
-  header_rewrite.so config_file_1.conf config_file_2.conf ...
+.. code-block:: yaml
+
+   plugins:
+     - path: header_rewrite.so
+       params:
+         - config_file_1.conf
+         - config_file_2.conf
 
 You may specify multiple configuration files. Their rules will be evaluated in
 the order the files are listed.
@@ -98,7 +104,7 @@ The plugin takes an optional switches.
  ``--inbound-ip-source <value>``       The source of IP address for the client.
 ====================================== ==================================================================================================
 
-Please note that these optional switches needs to appear before config files like you would do on UNIX command lines.
+Please note that these optional switches need to appear in ``params`` before config files like you would do on UNIX command lines.
 
 ``--geo-db-path``
 ~~~~~~~~~~~~~~~~~
@@ -1843,7 +1849,7 @@ context, evaluates prior to `SEND_REQUEST_HDR_HOOK`_ and allows the rewrite to
 evaluate as part of the remapping.
 
 Because this hook is valid only within a remapping context, for configuration
-files shared by both the global :file:`plugin.config` and individual remapping
+files shared by both the global :file:`plugin.yaml` and individual remapping
 entries in :file:`remap.config`, this hook condition will force the subsequent
 ruleset(s) to be valid only for remapped transactions.
 
