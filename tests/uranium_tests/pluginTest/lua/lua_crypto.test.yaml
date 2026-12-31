@@ -1,0 +1,115 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+meta:
+    version: '1.0'
+
+urtest:
+  description: "Verify the Lua digest and HMAC functions against known answers"
+  requires:
+    plugins: ["tslua.so"]
+  dns:
+    name: "lua-crypto-dns"
+    process_config:
+      default: "127.0.0.1"
+  server:
+    name: "lua-crypto-origin"
+  client:
+    name: "lua-crypto-client"
+  ats:
+    name: "lua-crypto-ts"
+    process_config:
+      enable_cache: false
+    copy_to_config_dir:
+      - "crypto.lua"
+    remap_config:
+      - "map / http://backend.example.com:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/crypto.lua"
+
+# Expected values are the RFC 1321 and FIPS 180 "abc" digests and the RFC 2202 and
+# RFC 4231 HMAC test cases (key "Jefe", and a 20-byte key of 0x0b), plus HMAC-SHA256
+# with an empty key and message.
+sessions:
+
+- transactions:
+  # Two transactions on one session, so the second runs with contexts the first left in the thread's caches.
+  - client-request:
+      method: GET
+      url: /crypto/first
+      version: '1.1'
+      headers:
+        fields:
+        - [ Host, www.example.com ]
+        - [ uuid, crypto-first ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 16 ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-MD5, { value: 900150983cd24fb0d6963f7d28e17f72, as: equal } ]
+        - [ X-MD5-Empty, { value: d41d8cd98f00b204e9800998ecf8427e, as: equal } ]
+        - [ X-MD5-Bin, { value: kAFQmDzST7DWlj99KOF/cg==, as: equal } ]
+        - [ X-SHA1, { value: a9993e364706816aba3e25717850c26c9cd0d89d, as: equal } ]
+        - [ X-SHA1-Bin, { value: qZk+NkcGgWq6PiVxeFDCbJzQ2J0=, as: equal } ]
+        - [ X-SHA256, { value: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad, as: equal } ]
+        - [ X-SHA256-Bin, { value: ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=, as: equal } ]
+        - [ X-HMAC-MD5, { value: 750c783e6ab0b503eaa86e310a5db738, as: equal } ]
+        - [ X-HMAC-SHA1, { value: effcdf6ae5eb2fa2d27416d5f184df9c259a7c79, as: equal } ]
+        - [ X-HMAC-SHA256-Jefe, { value: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843, as: equal } ]
+        - [ X-HMAC-SHA256-0b, { value: b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7, as: equal } ]
+        - [ X-HMAC-SHA256-Empty, { value: b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad, as: equal } ]
+        - [ X-HMAC-SHA256-Jefe-Again, { value: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843, as: equal } ]
+
+
+  - client-request:
+      method: GET
+      url: /crypto/second
+      version: '1.1'
+      headers:
+        fields:
+        - [ Host, www.example.com ]
+        - [ uuid, crypto-second ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 16 ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-MD5, { value: 900150983cd24fb0d6963f7d28e17f72, as: equal } ]
+        - [ X-MD5-Empty, { value: d41d8cd98f00b204e9800998ecf8427e, as: equal } ]
+        - [ X-MD5-Bin, { value: kAFQmDzST7DWlj99KOF/cg==, as: equal } ]
+        - [ X-SHA1, { value: a9993e364706816aba3e25717850c26c9cd0d89d, as: equal } ]
+        - [ X-SHA1-Bin, { value: qZk+NkcGgWq6PiVxeFDCbJzQ2J0=, as: equal } ]
+        - [ X-SHA256, { value: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad, as: equal } ]
+        - [ X-SHA256-Bin, { value: ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=, as: equal } ]
+        - [ X-HMAC-MD5, { value: 750c783e6ab0b503eaa86e310a5db738, as: equal } ]
+        - [ X-HMAC-SHA1, { value: effcdf6ae5eb2fa2d27416d5f184df9c259a7c79, as: equal } ]
+        - [ X-HMAC-SHA256-Jefe, { value: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843, as: equal } ]
+        - [ X-HMAC-SHA256-0b, { value: b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7, as: equal } ]
+        - [ X-HMAC-SHA256-Empty, { value: b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad, as: equal } ]
+        - [ X-HMAC-SHA256-Jefe-Again, { value: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843, as: equal } ]

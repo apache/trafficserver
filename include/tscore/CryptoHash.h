@@ -24,7 +24,7 @@
 
 #include "tsutil/ts_bw_format.h"
 #include "tscore/ink_memory.h"
-#include <openssl/evp.h>
+#include <cstddef>
 #include <string_view>
 
 /// Apache Traffic Server commons.
@@ -144,12 +144,13 @@ public:
 
     /// Convenience overload.
     bool finalize(CryptoHash *hash);
-
-  protected:
-    EVP_MD_CTX *_ctx = nullptr;
   };
 
   CryptoContext();
+
+  // The hasher in _base owns a hash context, pooled or held by value, which a byte-wise copy would share.
+  CryptoContext(CryptoContext const &)            = delete;
+  CryptoContext &operator=(CryptoContext const &) = delete;
 
   /// Update the hash with @a data of @a length bytes.
   bool update(void const *data, int length);
@@ -173,9 +174,12 @@ public:
 
   ~CryptoContext();
 
+  /// Room for the largest hasher. One that holds a TLS library digest context by value needs close to 300 bytes on
+  /// some BoringSSL builds, and CryptoContext is used as a short-lived local.
+  static size_t constexpr OBJ_SIZE = 512;
+
 private:
-  static size_t constexpr OBJ_SIZE = 256;
-  char _base[OBJ_SIZE];
+  alignas(std::max_align_t) char _base[OBJ_SIZE];
 };
 
 inline bool

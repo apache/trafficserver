@@ -25,10 +25,7 @@
 
 #include "tscore/ink_defs.h"
 #include "fetch_policy.h"
-#include <openssl/sha.h>
-#ifndef HAVE_SHA1
-#include <openssl/evp.h>
-#endif
+#include "tsutil/Digest.h"
 
 /* Here reusing some of the classes used in cache_promote plugin.
  * @todo: this was done in interest of time, see if LRU is what we really need, can we do it differently / better? */
@@ -49,19 +46,14 @@ public:
   void
   init(const char *data, int len)
   {
-    // SHA1() is deprecated on OpenSSL 3, but it's faster than its replacement.
-#ifdef HAVE_SHA1
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-    SHA1(reinterpret_cast<const unsigned char *>(data), len, _hash);
-#pragma GCC diagnostic pop
-#else
-    EVP_Digest(data, len, _hash, nullptr, EVP_sha1(), nullptr);
-#endif
+    if (!ts::Digest::hash(ts::DigestAlgorithm::SHA1, data, len, _hash)) {
+      // Every URL then shares one LRU slot, which throttles prefetches rather than letting them run unchecked.
+      memset(_hash, 0, sizeof(_hash));
+    }
   }
 
 private:
-  u_char _hash[SHA_DIGEST_LENGTH];
+  u_char _hash[ts::digest_size(ts::DigestAlgorithm::SHA1)];
 };
 
 struct LruHashHasher {

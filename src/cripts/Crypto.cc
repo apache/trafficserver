@@ -20,6 +20,7 @@
 
 #include "cripts/Lulu.hpp"
 #include "cripts/Preamble.hpp"
+#include "tsutil/Digest.h"
 
 // From ATS, seems high ...
 #define ENCODED_LEN(len) (((int)ceil(1.34 * (len) + 5)) + 1)
@@ -112,12 +113,12 @@ Crypto::Escape::Decode(cripts::string_view str)
 Crypto::SHA256
 Crypto::SHA256::Encode(cripts::string_view str)
 {
-  SHA256_CTX     ctx;
   Crypto::SHA256 digest;
 
-  SHA256_Init(&ctx);
-  SHA256_Update(&ctx, str.data(), str.size());
-  SHA256_Final(digest._hash, &ctx);
+  static_assert(sizeof(digest._hash) >= ts::digest_size(ts::DigestAlgorithm::SHA256));
+  if (!ts::Digest::hash(ts::DigestAlgorithm::SHA256, str.data(), str.size(), digest._hash)) {
+    TSError("[cripts] Unable to compute the SHA256 digest");
+  }
 
   return digest; // RVO via the move constructor
 }
@@ -125,12 +126,12 @@ Crypto::SHA256::Encode(cripts::string_view str)
 Crypto::SHA512
 Crypto::SHA512::Encode(cripts::string_view str)
 {
-  SHA512_CTX     ctx;
   Crypto::SHA512 digest;
 
-  SHA512_Init(&ctx);
-  SHA512_Update(&ctx, str.data(), str.size());
-  SHA512_Final(digest._hash, &ctx);
+  static_assert(sizeof(digest._hash) >= ts::digest_size(ts::DigestAlgorithm::SHA512));
+  if (!ts::Digest::hash(ts::DigestAlgorithm::SHA512, str.data(), str.size(), digest._hash)) {
+    TSError("[cripts] Unable to compute the SHA512 digest");
+  }
 
   return digest; // RVO via the move constructor
 }
@@ -138,12 +139,12 @@ Crypto::SHA512::Encode(cripts::string_view str)
 Crypto::MD5
 Crypto::MD5::Encode(cripts::string_view str)
 {
-  MD5_CTX     ctx;
   Crypto::MD5 digest;
 
-  MD5_Init(&ctx);
-  MD5_Update(&ctx, str.data(), str.size());
-  MD5_Final(digest._hash, &ctx);
+  static_assert(sizeof(digest._hash) >= ts::digest_size(ts::DigestAlgorithm::MD5));
+  if (!ts::Digest::hash(ts::DigestAlgorithm::MD5, str.data(), str.size(), digest._hash)) {
+    TSError("[cripts] Unable to compute the MD5 digest");
+  }
 
   return digest; // RVO via the move constructor
 }
@@ -210,8 +211,10 @@ Crypto::HMAC::SHA256::Encrypt(cripts::string_view str, const cripts::string &key
 {
   Crypto::HMAC::SHA256 retval;
 
-  ::HMAC(EVP_sha256(), key.data(), key.size(), reinterpret_cast<const unsigned char *>(str.data()), str.size(), retval._hash,
-         nullptr);
+  static_assert(sizeof(retval._hash) >= ts::digest_size(ts::DigestAlgorithm::SHA256));
+  if (!ts::Hmac::hash(ts::DigestAlgorithm::SHA256, key.data(), key.size(), str.data(), str.size(), retval._hash)) {
+    TSError("[cripts] Unable to compute the HMAC-SHA256");
+  }
 
   return retval;
 }

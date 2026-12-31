@@ -25,8 +25,6 @@
 #include <sys/types.h>
 #include <ctime>
 #include <openssl/crypto.h>
-#include <openssl/hmac.h>
-#include <openssl/evp.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -37,6 +35,7 @@
 #include <memory>
 #include <string>
 
+#include "tsutil/Digest.h"
 #include "tsutil/Regex.h"
 
 #include <ts/ts.h>
@@ -790,23 +789,22 @@ TSRemapDoRemap(void *ih, TSHttpTxn txnp, TSRemapRequestInfo *rri)
             /* calculate the expected the signature with the right algorithm */
             switch (algorithm) {
             case USIG_HMAC_SHA1:
-              HMAC(EVP_sha1(), reinterpret_cast<const unsigned char *>(cfg->keys[keyindex]), strlen(cfg->keys[keyindex]),
-                   reinterpret_cast<const unsigned char *>(signed_part), strlen(signed_part), sig, &sig_len);
-              if (sig_len != SHA1_SIG_SIZE) {
-                Dbg(dbg_ctl, "sig_len: %d", sig_len);
-                err_log(url, url_len, "Calculated sig len !=  SHA1_SIG_SIZE !");
+              static_assert(SHA1_SIG_SIZE == ts::digest_size(ts::DigestAlgorithm::SHA1));
+              if (!ts::Hmac::hash(ts::DigestAlgorithm::SHA1, cfg->keys[keyindex], strlen(cfg->keys[keyindex]), signed_part,
+                                  strlen(signed_part), sig)) {
+                err_log(url, url_len, "Could not calculate the HMAC-SHA1 signature");
                 goto deny;
               }
-
+              sig_len = SHA1_SIG_SIZE;
               break;
             case USIG_HMAC_MD5:
-              HMAC(EVP_md5(), reinterpret_cast<const unsigned char *>(cfg->keys[keyindex]), strlen(cfg->keys[keyindex]),
-                   reinterpret_cast<const unsigned char *>(signed_part), strlen(signed_part), sig, &sig_len);
-              if (sig_len != MD5_SIG_SIZE) {
-                Dbg(dbg_ctl, "sig_len: %d", sig_len);
-                err_log(url, url_len, "Calculated sig len !=  MD5_SIG_SIZE !");
+              static_assert(MD5_SIG_SIZE == ts::digest_size(ts::DigestAlgorithm::MD5));
+              if (!ts::Hmac::hash(ts::DigestAlgorithm::MD5, cfg->keys[keyindex], strlen(cfg->keys[keyindex]), signed_part,
+                                  strlen(signed_part), sig)) {
+                err_log(url, url_len, "Could not calculate the HMAC-MD5 signature");
                 goto deny;
               }
+              sig_len = MD5_SIG_SIZE;
               break;
             default:
               err_log(url, url_len, "Algorithm not supported");

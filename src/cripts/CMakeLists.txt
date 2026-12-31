@@ -62,6 +62,11 @@ add_library(cripts SHARED ${CPP_FILES})
 add_library(ts::cripts ALIAS cripts)
 
 target_link_libraries(cripts PUBLIC libswoc::libswoc OpenSSL::Crypto fmt::fmt PkgConfig::PCRE2 yaml-cpp::yaml-cpp)
+# A static tsutil would give libcripts its own digest state, which traffic_server's reload would not reach, so in that
+# case its symbols resolve from traffic_server, like the plugin API's.
+if(BUILD_SHARED_LIBS)
+  target_link_libraries(cripts PRIVATE ts::tsutil)
+endif()
 set_target_properties(cripts PROPERTIES PUBLIC_HEADER "${CRIPTS_PUBLIC_HEADERS}")
 
 set_target_properties(

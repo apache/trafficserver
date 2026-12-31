@@ -27,9 +27,9 @@
 #include "tscore/ink_assert.h"
 #include "tscore/ink_platform.h"
 #include "tscore/CryptoHash.h"
-#include "tscore/SHA256.h"
 
 #if TS_ENABLE_FIPS == 1
+#include "tscore/SHA256.h"
 CryptoContext::HashType CryptoContext::Setting = CryptoContext::SHA256;
 #else
 #include "tscore/MD5.h"
@@ -44,11 +44,13 @@ CryptoContext::CryptoContext()
 #if TS_ENABLE_FIPS == 0
   case MD5:
     static_assert(OBJ_SIZE >= sizeof(MD5Context));
+    static_assert(alignof(MD5Context) <= alignof(std::max_align_t));
     new (_base) MD5Context;
     break;
 #else
   case SHA256:
     static_assert(OBJ_SIZE >= sizeof(SHA256Context));
+    static_assert(alignof(SHA256Context) <= alignof(std::max_align_t));
     new (_base) SHA256Context;
     break;
 #endif
