@@ -123,6 +123,14 @@ NetVConnection *NetVCAccess(const SSL *ssl);
  */
 void ssl_set_session_ticket_enabled(SSL *ssl, bool is_enabled);
 
+#if TS_HAS_TLS_SESSION_TICKET
+/** Apply the session ticket settings that sni.yaml has for @a ssl's connection.
+
+    @return false if a setting could not be applied, in which case the caller must fail the handshake.
+ */
+bool ssl_apply_sni_session_ticket_properties(SSL *ssl);
+#endif
+
 void setClientCertLevel(SSL *ssl, uint8_t certLevel);
 void setClientCertCACerts(SSL *ssl, const char *file, const char *dir);
 

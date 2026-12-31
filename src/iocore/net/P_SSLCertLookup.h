@@ -25,6 +25,7 @@
 
 #include "iocore/eventsystem/ConfigProcessor.h"
 #include "iocore/net/SSLTypes.h"
+#include "iocore/net/TLSBasicSupport.h"
 #include "records/RecCore.h"
 #include "tsutil/Bravo.h"
 #include <cstddef>
@@ -165,6 +166,8 @@ struct SSLCertLookup : public ConfigInfo {
   std::unique_ptr<SSLContextStorage> ec_storage;
 
   bool is_valid = true;
+  /// The scope of the client CA in the contexts, for the QUIC connections that verify against the default context's.
+  TLSBasicSupport::ClientCAScope client_ca_scope;
   /// Some entry offers or pins RFC 7250 raw public keys, so on OpenSSL certificate selection has to
   /// run before the library negotiates certificate types.
   bool     has_raw_public_keys = false;

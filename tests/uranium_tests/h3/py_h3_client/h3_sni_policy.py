@@ -18,7 +18,7 @@
 """Send one HTTP/3 request and report whether the server's policy for the server name let it through.
 
 Prints one line, "status=<code> resumed=<bool>" once a response arrives or "refused error=<code>" if the server closes the
-connection first, and exits with status 0 in both cases.
+connection first, and exits with status 0 in both cases. With --count-tickets the first line ends in " tickets=<count>".
 """
 
 from __future__ import annotations
@@ -105,7 +105,12 @@ async def request(args: argparse.Namespace) -> str:
             if args.save_ticket:
                 await asyncio.wait_for(received.wait(), TICKET_TIMEOUT)
                 args.save_ticket.write_bytes(pickle.dumps(tickets[0]))
-            return f"status={response.status} resumed={connection.was_resumed}"
+            outcome = f"status={response.status} resumed={connection.was_resumed}"
+            if args.count_tickets:
+                # The server sends its tickets as the handshake ends, so they have arrived once it answers this.
+                await connection.ping()
+                outcome += f" tickets={len(tickets)}"
+            return outcome
     except (ConnectionError, RuntimeError):
         if client is None or client.termination is None:
             raise
@@ -120,6 +125,7 @@ def main() -> int:
     parser.add_argument("--certificate", type=Path, help="client certificate, with its key beside it in a .key file")
     parser.add_argument("--save-ticket", type=Path, help="file to save the server's session ticket to")
     parser.add_argument("--offer-ticket", type=Path, help="file holding a session ticket to offer")
+    parser.add_argument("--count-tickets", action="store_true", help="report how many session tickets the server sent")
     print(asyncio.run(request(parser.parse_args())))
     return 0
 

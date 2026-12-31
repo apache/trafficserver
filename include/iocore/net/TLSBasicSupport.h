@@ -105,6 +105,28 @@ public:
    */
   std::optional<VerifyScopeDigest> const &get_verify_scope_digest() const;
 
+  /// Identifies the client CA of a configuration, from proxy.config.ssl.CA.cert.filename.
+  struct ClientCAScope {
+    std::optional<VerifyScopeDigest> digest;            ///< Digest of the CA, or no value where none is configured.
+    bool                             has_failed{false}; ///< Whether a CA is configured but could not be digested.
+  };
+
+  /**
+   * Pins the scope of the configured client CA that this connection verifies against.
+   *
+   * It applies where sni.yaml selects no CA store. A connection that takes its store from a certificate
+   * configuration has to take the scope from there too, because a reload publishes SSLConfig separately
+   * and can fail to replace the certificate configuration.
+   *
+   * @param scope The scope belonging to the installed store.
+   */
+  void pin_client_ca_scope(ClientCAScope const &scope);
+
+  /**
+   * @return The scope recorded by pin_client_ca_scope(), or no value where the current SSLConfig's applies.
+   */
+  std::optional<ClientCAScope> const &get_pinned_client_ca_scope() const;
+
   void set_valid_tls_version_min(int min);
   void set_valid_tls_version_max(int max);
   void set_valid_tls_protocols(unsigned long proto_mask, unsigned long max_mask);
@@ -153,6 +175,7 @@ private:
   X509_STORE_CTX                  *_cert_to_verify = nullptr;
   std::optional<VerifyScopeDigest> _verify_scope_digest;
   bool                             _verify_scope_digest_failed = false;
+  std::optional<ClientCAScope>     _pinned_client_ca_scope;
 
   ink_hrtime                         _tls_handshake_begin_time     = 0;
   ink_hrtime                         _tls_handshake_end_time       = 0;

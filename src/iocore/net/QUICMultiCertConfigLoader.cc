@@ -51,6 +51,8 @@ QUICCertConfig::reconfigure(ConfigContext ctx)
   SSLConfig::scoped_config params;
   SSLCertLookup           *lookup = new SSLCertLookup();
 
+  lookup->client_ca_scope = {params->clientCADigest, params->clientCADigestFailed};
+
   CfgLoadInProgress(ctx, "(quic) %s loading ...", params->configFilePath);
 
   QUICMultiCertConfigLoader loader(params);
@@ -216,7 +218,8 @@ select_quic_sni_context(SSL *ssl, std::string_view servername)
 /** Verify the client of @a ssl against the global client CA of the current configuration.
 
     The connection inherits the SSL_CTX the listener was created with, which a configuration reload does not
-    replace, and SSL_set_SSL_CTX() does nothing on a QUIC connection.
+    replace, and SSL_set_SSL_CTX() does nothing on a QUIC connection. The CA's scope is taken from the same
+    configuration: when a reload fails to replace it, SSLConfig already has the scope of the new CA.
 
     @return false if the CA could not be set, in which case the caller must fail the handshake.
  */
@@ -229,6 +232,10 @@ use_current_client_ca(SSL *ssl)
   if (ctx == nullptr || SSL_set1_verify_cert_store(ssl, SSL_CTX_get_cert_store(ctx.get())) != 1) {
     Dbg(dbg_ctl_quic, "failed to set the current client CA on ssl=%p", ssl);
     return false;
+  }
+
+  if (auto *tbs = TLSBasicSupport::getInstance(ssl); tbs != nullptr) {
+    tbs->pin_client_ca_scope(lookup->client_ca_scope);
   }
 
   // The names sent to the client when a certificate is requested. Where the configuration has none, this
@@ -354,12 +361,20 @@ QUICMultiCertConfigLoader::_set_handshake_callbacks(SSL_CTX *ctx)
       auto const  sni        = servername == nullptr ? std::string_view{} : std::string_view{servername};
       remember_quic_sni(ssl, sni);
 
-      if (!select_quic_sni_context(ssl, sni) || !applySNISettingsAfterCertHooks(ssl)) {
+      if (!select_quic_sni_context(ssl, sni)) {
         return 0;
       }
+    // Unlike applySNISettingsAfterCertHooks(), this leaves the client CA alone. Selecting the context did not
+    // discard the one the SNI actions loaded, and loading its file again could install a different CA than
+    // the one the session is bound to.
+#if TS_HAS_TLS_SESSION_TICKET
+      if (!ssl_apply_sni_session_ticket_properties(ssl)) {
+        return 0;
+      }
+#endif
 
-      // The client CA was loaded again just now. If that failed, the session would claim the scope of a
-      // client CA that is not the one in force.
+      // As with TLS over TCP, a connection whose sni.yaml client CA could not be loaded is refused even
+      // where a client certificate is not requested.
       auto const *tbs = TLSBasicSupport::getInstance(ssl);
 
       return tbs == nullptr || tbs->verify_scope_digest_failed() ? 0 : 1;

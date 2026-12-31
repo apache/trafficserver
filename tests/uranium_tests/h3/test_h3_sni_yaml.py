@@ -15,15 +15,15 @@
 #  limitations under the License.
 """Verify that HTTP/3 connections get the sni.yaml actions for their server name."""
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
-import shutil
 import sys
 
 import pytest
 
-from tools.uranium.services import ATS, ATSFactory, ServiceFactory
+from tools.uranium.services import ATS, ATSFactory, ServiceFactory, wait_for_file_lines
 
 TEST_DIRECTORY = Path(__file__).parent
 SSL_DIRECTORY = TEST_DIRECTORY.parent / "tls" / "ssl"
@@ -35,6 +35,8 @@ REFUSED_BY_ACTION = "refused error=0x150"  # internal_error
 REFUSED_UNKNOWN_CA = "refused error=0x130"  # unknown_ca
 REFUSED_NO_CERTIFICATE = "refused error=0x174"  # certificate_required
 REFUSED_BY_PLUGIN = "refused error=0x150"  # internal_error
+
+MULTICERT = {"ssl_multicert": [{"dest_ip": "*", "ssl_cert_name": "server.pem", "ssl_key_name": "server.key"}]}
 
 SNI_YAML = """sni:
 - fqdn: quic-off.example.com
@@ -90,7 +92,7 @@ def start_ats(
     ats = ats_factory.create("ts", enable_tls=True, enable_quic=True, enable_cache=False)
     ats.set_startup_timeout(60)
     ats.copy_to_ssl(*(SSL_DIRECTORY / name for name in ("server.pem", "server.key", "aaa-ca.pem", "bbb-ca.pem", "signer.pem")))
-    ats.set_ssl_multicert_yaml({"ssl_multicert": [{"dest_ip": "*", "ssl_cert_name": "server.pem", "ssl_key_name": "server.key"}]})
+    ats.set_ssl_multicert_yaml(MULTICERT)
     ats.remap_config.add_line(f"map / http://127.0.0.1:{origin.port}/")
     ats.records.update(
         {
@@ -121,6 +123,7 @@ def fetch(
     certificate: str | None = None,
     save_ticket: Path | None = None,
     offer_ticket: Path | None = None,
+    has_ticket_count: bool = False,
 ) -> str:
     """Send one HTTP/3 request and return the client's description of its outcome.
 
@@ -129,6 +132,7 @@ def fetch(
     :param certificate: Client certificate basename in the TLS tests' directory, or None to present none.
     :param save_ticket: File to save a session ticket to.
     :param offer_ticket: File holding a session ticket to offer.
+    :param has_ticket_count: Add the number of session tickets the proxy issued to the description.
     """
     command = [sys.executable, TEST_DIRECTORY / "py_h3_client" / "h3_sni_policy.py", str(ats.https_port), server_name]
     if certificate is not None:
@@ -137,9 +141,34 @@ def fetch(
         command += ["--save-ticket", save_ticket]
     if offer_ticket is not None:
         command += ["--offer-ticket", offer_ticket]
+    if has_ticket_count:
+        command.append("--count-tickets")
     result = ats.run(*command)
     assert result.returncode == 0, result.output
     return result.stdout.strip()
+
+
+def replace_file(path: Path, content: bytes) -> None:
+    """Replace a configuration file so that Traffic Server sees that it changed.
+
+    :param path: File to replace.
+    :param content: New contents of the file.
+    """
+    # Reloads compare modification times, which may have a resolution of one second.
+    mtime = path.stat().st_mtime + 2
+    path.write_bytes(content)
+    os.utime(path, (mtime, mtime))
+
+
+def reload(ats: ATS, token: str, *, is_valid: bool = True) -> None:
+    """Reload the configuration and wait until it is in force or has been rejected.
+
+    :param ats: Running proxy.
+    :param token: Unique name for the reload.
+    :param is_valid: Whether the reload is expected to succeed.
+    """
+    result = ats.traffic_ctl("config", "reload", "-m", "-t", token, "-w", "1", "-r", "0.5", "-T", "30s")
+    assert (result.returncode == 0) == is_valid, result.output
 
 
 @pytest.mark.parametrize("has_paused_hook", (False, True), ids=("no-hook", "paused-client-hello"))
@@ -226,13 +255,74 @@ def test_h3_global_client_ca_reload(ats_factory: ATSFactory, services: ServiceFa
 
     assert fetch(ats, "global-ca.example.com", certificate="signed-foo", save_ticket=ticket) == SERVED
 
-    old_mtime = bundle.stat().st_mtime
-    shutil.copyfile(SSL_DIRECTORY / "bbb-ca.pem", bundle)
-    os.utime(bundle, (old_mtime + 2, old_mtime + 2))
-    result = ats.traffic_ctl("config", "reload", "-m", "-t", "replace-ca", "-w", "1", "-r", "0.5", "-T", "30s")
-    assert result.returncode == 0, result.output
+    replace_file(bundle, (SSL_DIRECTORY / "bbb-ca.pem").read_bytes())
+    reload(ats, "replace-ca")
 
     assert fetch(ats, "global-ca.example.com", offer_ticket=ticket) == REFUSED_NO_CERTIFICATE
     assert fetch(ats, "global-ca.example.com", certificate="signed-foo") == REFUSED_UNKNOWN_CA
     assert fetch(ats, "global-ca.example.com", certificate="bbb-signed") == SERVED
     assert fetch(ats, "aaa.example.com", certificate="aaa-signed") == SERVED
+
+
+def test_h3_failed_reload_client_ca(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """A session is bound to the client CA that verified it, not to one from a reload that failed to replace it.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+    ats = start_ats(ats_factory, services)
+    ats.allow_errors(r"missing\.(pem|key)|failed to load|SSL::\d+:error:")
+    ticket = ats.run_directory / "global.ticket"
+    multicert = ats.ssl_multicert_config.path
+    valid_multicert = multicert.read_bytes()
+
+    # The certificate configuration, which holds the client CA store, fails to load and stays as it was.
+    replace_file(ats.ssl_directory / "signer.pem", (SSL_DIRECTORY / "bbb-ca.pem").read_bytes())
+    replace_file(multicert, valid_multicert.replace(b"server.", b"missing."))
+    reload(ats, "broken-certificate", is_valid=False)
+    assert fetch(ats, "global-ca.example.com", certificate="bbb-signed") == REFUSED_UNKNOWN_CA
+    assert fetch(ats, "global-ca.example.com", certificate="signed-foo", save_ticket=ticket) == SERVED
+    assert fetch(ats, "global-ca.example.com", offer_ticket=ticket) == RESUMED
+
+    replace_file(multicert, valid_multicert)
+    reload(ats, "repaired-certificate")
+    assert fetch(ats, "global-ca.example.com", certificate="bbb-signed") == SERVED
+    assert fetch(ats, "global-ca.example.com", offer_ticket=ticket) == REFUSED_NO_CERTIFICATE
+
+
+def test_h3_client_ca_replaced_during_handshake(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """A handshake uses one client CA throughout, even if the CA's file is replaced before the handshake ends.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+    ats = start_ats(ats_factory, services, has_paused_hook=True)
+
+    with ThreadPoolExecutor() as executor:
+        outcome = executor.submit(fetch, ats, "aaa.example.com", certificate="aaa-signed")
+        # The hook runs after the SNI actions have loaded the CA, and pauses the handshake for two seconds.
+        wait_for_file_lines(ats.traffic_out, "Client Hello callback 0", 1)
+        replace_file(ats.ssl_directory / "aaa-ca.pem", (SSL_DIRECTORY / "bbb-ca.pem").read_bytes())
+        assert outcome.result() == SERVED
+
+    assert fetch(ats, "aaa.example.com", certificate="aaa-signed") == REFUSED_UNKNOWN_CA
+    assert fetch(ats, "aaa.example.com", certificate="bbb-signed") == SERVED
+
+
+def test_h3_tickets_disabled_by_reload(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Once a reload disables session tickets for a host, it neither accepts the tickets it issued nor issues new ones.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+    ats = start_ats(ats_factory, services)
+    ticket = ats.run_directory / "open.ticket"
+    sni_yaml = ats.config_directory / "sni.yaml"
+    open_entry = b"- fqdn: open.example.com\n"
+
+    assert fetch(ats, "open.example.com", save_ticket=ticket, has_ticket_count=True) == f"{SERVED} tickets=2"
+    assert fetch(ats, "open.example.com", offer_ticket=ticket) == RESUMED
+
+    replace_file(sni_yaml, sni_yaml.read_bytes().replace(open_entry, open_entry + b"  ssl_ticket_enabled: 0\n"))
+    reload(ats, "disable-tickets")
+    assert fetch(ats, "open.example.com", offer_ticket=ticket, has_ticket_count=True) == f"{SERVED} tickets=0"

@@ -304,7 +304,6 @@ static DbgCtl dbg_ctl_ssl_verify{"ssl_verify"};
 
 #if TS_HAS_TLS_SESSION_TICKET
 static bool ssl_context_enable_ticket_callback(SSL_CTX *ctx);
-static bool ssl_apply_sni_session_ticket_properties(SSL *ssl);
 static bool ssl_set_session_ticket_number(SSL *ssl, size_t num_tickets);
 #endif
 
@@ -1234,7 +1233,7 @@ ssl_set_session_ticket_number(SSL *ssl, size_t num_tickets)
 #endif
 }
 
-static bool
+bool
 ssl_apply_sni_session_ticket_properties(SSL *ssl)
 {
   auto snis = TLSSNISupport::getInstance(ssl);
@@ -1938,16 +1937,22 @@ bind_session_id_context_to_verify_scope(SSL *ssl)
       return true;
     }
     // Otherwise proxy.config.ssl.CA.cert.filename applies, digested when that configuration loaded.
-    SSLConfig::scoped_config params;
+    TLSBasicSupport::ClientCAScope scope;
 
-    if (params->clientCADigestFailed) {
+    if (auto const &pinned = tbs->get_pinned_client_ca_scope(); pinned.has_value()) {
+      scope = *pinned;
+    } else {
+      SSLConfig::scoped_config params;
+
+      scope = {params->clientCADigest, params->clientCADigestFailed};
+    }
+    if (scope.has_failed) {
       return false;
     }
-    if (params->clientCADigest.has_value()) {
-      update(params->clientCADigest->data(), params->clientCADigest->size());
-      return true;
+    // Where no global bundle is configured, there is no trust-anchor term to add.
+    if (scope.digest.has_value()) {
+      update(scope.digest->data(), scope.digest->size());
     }
-    // No global bundle is configured, so there is no trust-anchor term to add.
     return true;
   };
 
