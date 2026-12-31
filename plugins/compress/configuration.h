@@ -125,8 +125,8 @@ public:
   {
     remove_accept_encoding_ = x;
   }
-  [[nodiscard]] std::string
-  host()
+  [[nodiscard]] const std::string &
+  host() const
   {
     return host_;
   }

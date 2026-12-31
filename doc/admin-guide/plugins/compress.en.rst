@@ -94,6 +94,11 @@ configuration file. Options may be used globally, or may be specified on a
 per-site basis by preceding them with a `[<site>]` line, where `<site>` is the
 client-facing domain for which the options should apply.
 
+The comparison of ``<site>`` with the ``Host`` header of the request ignores
+case. A ``<site>`` with no port applies to each port of that domain. A
+``<site>`` with a port, for example ``[www.example.com:8080]``, applies to
+that port only.
+
 Per site configuration for remap plugin should be ignored.
 
 cache
