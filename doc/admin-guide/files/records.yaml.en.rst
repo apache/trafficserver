@@ -5337,10 +5337,11 @@ SSL Termination
   circumstances this setting can improve response latency by reducing
   buffering at the SSL layer. This setting accepts ``-1`` for dynamic
   sizing, ``0`` for the default behavior, or a fixed maximum between
-  ``1`` and ``16383`` bytes.
+  ``1`` and ``16384`` bytes.
 
-  The default of ``0`` means to always write all available data into
-  a single SSL record.
+  The default of ``0`` means to pass all available data to the TLS
+  library in each write; the library splits it into records of up to
+  ``16384`` bytes, the largest a TLS record can carry.
 
   A value of ``-1`` means TLS record size is dynamically determined. The
   strategy employed is to use small TLS records that fit into a single

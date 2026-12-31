@@ -397,6 +397,7 @@ CacheVC::openReadFromWriter(int event, Event *e)
       if (writer_lock_retry < read_while_writer_max_retries(params)) {
         VC_SCHED_WRITER_RETRY(read_while_writer_retry_delay(params));
       } else {
+        MUTEX_RELEASE(lock);
         return openReadFromWriterFailure(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<Event *>(-err));
       }
     } else {
@@ -446,12 +447,14 @@ CacheVC::openReadFromWriter(int event, Event *e)
   MUTEX_RELEASE(lock);
 
   if (!write_vc->io.ok()) {
+    MUTEX_RELEASE(writer_lock);
     return openReadFromWriterFailure(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<Event *>(-err));
   }
   if (frag_type == CACHE_FRAG_TYPE_HTTP) {
     DDbg(dbg_ctl_cache_read_agg, "%p: key: %X http passed stage 1, closed: %d, frag: %d", this, first_key.slice32(1),
          write_vc->closed, write_vc->fragment);
     if (!write_vc->alternate.valid()) {
+      MUTEX_RELEASE(writer_lock);
       return openReadFromWriterFailure(CACHE_EVENT_OPEN_READ_FAILED, reinterpret_cast<Event *>(-err));
     }
     alternate.copy(&write_vc->alternate);
@@ -462,6 +465,9 @@ CacheVC::openReadFromWriter(int event, Event *e)
                reinterpret_cast<intptr_t>(write_vc), cod->num_writers, write_vc->total_len);
     if (!(write_vc->f.update && write_vc->total_len == 0)) {
       key = write_vc->earliest_key;
+      // The writer's own alternate keeps the key of the body it replaces until the writer closes. The user of this reader can
+      // base an update on this alternate, so its key has to name the body that its length describes.
+      alternate.object_key_set(key);
       if (!write_vc->closed) {
         alternate.object_size_set(write_vc->vio.nbytes);
       } else {

@@ -18,12 +18,12 @@
 import sys
 from pathlib import Path
 import pytest
-from tools.uranium.services import ATSFactory, ServiceFactory
+from tools.uranium.services import ATSFactory, ServiceFactory, wait_for_file_lines
 
 
 @pytest.mark.parametrize("method", ("POST", "GET"))
 def test_dechunk_post_half_close(ats_factory: ATSFactory, services: ServiceFactory, method: str) -> None:
-    """Drain a delayed final chunk without leaving a cleared write VIO active.
+    """Drain a delayed final chunk without leaving a cleared write VIO active, and still complete the transaction.
 
     :param ats_factory: Proxy factory.
     :param services: Custom origin factory.
@@ -45,9 +45,18 @@ def test_dechunk_post_half_close(ats_factory: ATSFactory, services: ServiceFacto
             "proxy.config.http.default_buffer_water_mark": 1,
             "proxy.config.http.default_buffer_size": 8,
             "proxy.config.net.sock_send_buffer_size_in": 4096,
+            "proxy.config.log.max_secs_per_buffer": 1,
         }
     )
     ats.remap_config.add_line(f"map / http://127.0.0.1:{port}/")
+    ats.set_logging_yaml(
+        {
+            "logging": {
+                "formats": [{"name": "transaction", "format": "%<cqhm> %<pssc>"}],
+                "logs": [{"filename": "transaction", "format": "transaction"}],
+            }
+        }
+    )
     origin.start()
     ats.start()
     result = ats.run(
@@ -67,5 +76,7 @@ def test_dechunk_post_half_close(ats_factory: ATSFactory, services: ServiceFacto
     assert result.returncode == 0, result.output
     assert "status: HTTP/1.1 200" in result.stdout, result.output
     assert "body bytes: 24000" in result.stdout, result.output
+    # The transaction log entry is written only once the tunnel reports completion to the state machine.
+    wait_for_file_lines(ats.log_directory / "transaction.log", rf"^{method} 200$", 1)
     ats.stop()
     assert ("session half close" in ats.traffic_out.read_text()) == (method == "POST")

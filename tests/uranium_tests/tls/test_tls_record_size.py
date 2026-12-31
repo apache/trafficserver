@@ -14,6 +14,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
+from dataclasses import dataclass
 from pathlib import Path
 import sys
 
@@ -22,6 +23,49 @@ import pytest
 from tools.uranium.services import ATS, ATSFactory, OriginServer, ProcessService, ServiceFactory
 
 TEST_DIRECTORY = Path(__file__).parent
+
+MAX_RECORD = "proxy.config.ssl.max_record_size"
+RECORD_DEFAULT = 0  # Records are sized by the TLS library.
+DYNAMIC = -1  # Small records for the first ~1 MB, then full ones.
+# The largest plaintext a TLS record may carry, 2^14, and so the upper bound of the setting's accepted range.
+TLS_MAX_PLAINTEXT_RECORD = 16384
+LARGEST_CLAMP = TLS_MAX_PLAINTEXT_RECORD
+MIB = 1024 * 1024
+# Dynamic sizing restarts with small records after one second without writes.
+IDLE_PAST_RESET = 2.0
+NO_IDLE = 0.0
+
+
+@dataclass(frozen=True)
+class SizingCase:
+    description: str  # What the case exercises.
+    max_record: int  # The configured proxy.config.ssl.max_record_size.
+    body_length: int  # Response body length in bytes.
+    second_request_after: float | None = None  # Idle seconds before a second request on the connection, if any.
+
+
+SIZING_CASES = (
+    SizingCase("fixed clamp", 4096, MIB),
+    SizingCase("largest fixed clamp", LARGEST_CLAMP, MIB),
+    SizingCase("default sizing", RECORD_DEFAULT, MIB),
+    SizingCase("dynamic sizing restarts small after an idle period", DYNAMIC, 2 * MIB, IDLE_PAST_RESET),
+    SizingCase("dynamic sizing stays large without an idle period", DYNAMIC, 2 * MIB, NO_IDLE),
+)
+
+
+@dataclass(frozen=True)
+class RangeCase:
+    description: str  # What the case exercises.
+    configured: int  # The value written to records.yaml.
+    effective: int  # The value Traffic Server should run with.
+
+
+RANGE_CASES = (
+    RangeCase("below the dynamic sentinel is rejected", DYNAMIC - 1, RECORD_DEFAULT),
+    RangeCase("smallest fixed clamp is accepted", 1, 1),
+    RangeCase("largest fixed clamp is accepted", LARGEST_CLAMP, LARGEST_CLAMP),
+    RangeCase("above the largest fixed clamp is rejected", LARGEST_CLAMP + 1, RECORD_DEFAULT),
+)
 
 
 def configure_origin(services: ServiceFactory, *, _body_length: int) -> OriginServer:
@@ -64,20 +108,26 @@ def configure_ats(ats_factory: ATSFactory, *, _max_record: int, _origin: OriginS
         )
     )
     ats.remap_config.add_line(f"map / http://127.0.0.1:{_origin.port}")
-    ats.records.update({"proxy.config.ssl.max_record_size": _max_record})
+    ats.records.update({MAX_RECORD: _max_record})
     return ats
 
 
-def configure_client(services: ServiceFactory, *, _ats: ATS, _body_length: int, _max_record: int) -> ProcessService:
+def configure_client(services: ServiceFactory, *, _ats: ATS, _case: SizingCase) -> ProcessService:
     """Create the client that inspects TLS records on the wire.
 
     :param _ats: Test-local ats configured by the test.
-    :param _body_length: Test-local body length configured by the test.
-    :param _max_record: Test-local max record configured by the test.
+    :param _case: The sizing strategy and traffic to check.
     :param services: Factory owning support services and their cleanup.
     """
 
-    option = ("--dynamic",) if _max_record == -1 else ("--max-record", str(_max_record))
+    if _case.max_record == DYNAMIC:
+        options: tuple[str, ...] = ("--dynamic",)
+    elif _case.max_record == RECORD_DEFAULT:
+        options = ("--default",)
+    else:
+        options = ("--max-record", str(_case.max_record))
+    if _case.second_request_after is not None:
+        options += ("--second-request-after", str(_case.second_request_after))
     return services.process(
         "client",
         (
@@ -89,38 +139,53 @@ def configure_client(services: ServiceFactory, *, _ats: ATS, _body_length: int, 
             "ex.test",
             "--path",
             "/obj",
-            *option,
+            *options,
             "--expect-bytes",
-            str(_body_length),
+            str(_case.body_length),
         ),
     )
 
 
-@pytest.mark.parametrize(("max_record", "body_length"), ((4096, 1024 * 1024), (-1, 2 * 1024 * 1024)))
-def test_tls_record_size(
-    ats_factory: ATSFactory,
-    services: ServiceFactory,
-    max_record: int,
-    body_length: int,
-) -> None:
-    """TLS records follow the configured fixed or dynamic sizing strategy.
+def verify_effective_max_record(ats: ATS, expected: int) -> None:
+    """Verify Traffic Server runs with the expected proxy.config.ssl.max_record_size.
+
+    :param ats: Running Traffic Server instance.
+    :param expected: The value the record should hold.
+    """
+
+    result = ats.traffic_ctl("config", "get", MAX_RECORD)
+    assert result.returncode == 0, result.output
+    assert f"{MAX_RECORD}: {expected}" in result.stdout.splitlines(), result.output
+
+
+@pytest.mark.parametrize("case", SIZING_CASES, ids=lambda case: case.description)
+def test_tls_record_size(ats_factory: ATSFactory, services: ServiceFactory, case: SizingCase) -> None:
+    """TLS records follow the configured default, fixed or dynamic sizing strategy.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
-    :param max_record: Maximum TLS record size in bytes.
-    :param body_length: Response body length in bytes.
+    :param case: The sizing strategy and traffic to check.
     """
-    _origin = configure_origin(services, _body_length=body_length)
-    _ats = configure_ats(ats_factory, _max_record=max_record, _origin=_origin)
-    _client = configure_client(services, _ats=_ats, _body_length=body_length, _max_record=max_record)
+    _origin = configure_origin(services, _body_length=case.body_length)
+    _ats = configure_ats(ats_factory, _max_record=case.max_record, _origin=_origin)
+    _client = configure_client(services, _ats=_ats, _case=case)
 
     _origin.start()
     _ats.start()
+    verify_effective_max_record(_ats, case.max_record)
     result = _client.run(timeout=60)
     assert result.returncode == 0, result.output
-    if max_record == -1:
-        assert "PASS: TLS records ramp from small to large after the dynamic threshold" in result.output
-        traffic_out = _ats.traffic_out.read_text(errors="replace")
-        assert "proxy.config.ssl.max_record_size" not in traffic_out or "Validity Check error" not in traffic_out
-    else:
-        assert "PASS: every application-data record is within the configured clamp" in result.output
+    assert "PASS: application-data records follow the configured sizing strategy" in result.output
+
+
+@pytest.mark.parametrize("case", RANGE_CASES, ids=lambda case: case.description)
+def test_max_record_size_range(ats_factory: ATSFactory, case: RangeCase) -> None:
+    """Values outside the accepted range fall back to the default.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param case: The configured value and the value Traffic Server should run with.
+    """
+    ats = ats_factory.create("ts")
+    ats.records.update({MAX_RECORD: case.configured})
+    ats.start()
+    verify_effective_max_record(ats, case.effective)

@@ -1761,7 +1761,7 @@ HttpTunnel::consumer_handler(int event, HttpTunnelConsumer *c)
 
       // Sometimes producer needs synthetic VC_EVENT_READ_READY event to resume after hitting high water mark
       if (p->is_handling_chunked_content() && p->chunked_handler.is_read_avail()) {
-        this->producer_handler(VC_EVENT_READ_READY, p);
+        sm_callback = this->producer_handler(VC_EVENT_READ_READY, p);
       }
     }
 
