@@ -191,13 +191,12 @@ TEST_CASE("YamlConfig handles bad ports appropriately.")
 
 namespace
 {
-// Load an sni.yaml holding one route whose value is written as value, which can
-// be empty, and return the loader's error text, which is empty when the file
-// loads.
+// Load an sni.yaml holding one key whose value is written as value, which can be
+// empty, and return the loader's error text, which is empty when the file loads.
 std::string
-load_route_value(std::string const &fqdn, std::string const &key, std::string const &value)
+load_value(std::string const &fqdn, std::string const &key, std::string const &value)
 {
-  char path[] = "/tmp/test_YamlSNIConfig_route_XXXXXX";
+  char path[] = "/tmp/test_YamlSNIConfig_value_XXXXXX";
   int  fd     = mkstemp(path);
   REQUIRE(fd >= 0);
   std::string body = "sni:\n- fqdn: \"" + fqdn + "\"\n  " + key + ":" + (value.empty() ? "" : " " + value) + "\n";
@@ -215,7 +214,7 @@ load_route_value(std::string const &fqdn, std::string const &key, std::string co
 std::string
 load_route(std::string const &fqdn, std::string const &key, std::string const &destination)
 {
-  return load_route_value(fqdn, key, "\"" + destination + "\"");
+  return load_value(fqdn, key, "\"" + destination + "\"");
 }
 
 std::string
@@ -241,7 +240,42 @@ no_destination_error(std::string const &fqdn, std::string const &key)
 {
   return "fqdn \"" + fqdn + "\": " + key + " has no tunnel destination";
 }
+
+struct NameCase {
+  char const *key;   ///< A key whose value is one of a fixed set of names.
+  char const *value; ///< The value as written.
+  char const *error; ///< What the loader says about the value.
+};
 } // namespace
+
+TEST_CASE("YamlSNIConfig refuses a name that a key does not know")
+{
+  auto const test = GENERATE(values<NameCase>({
+    {"verify_client",            "strict",             "unknown value \"strict\"" },
+    {"verify_server_policy",     "ENFORCE",            "unknown value \"ENFORCE\""},
+    {"verify_server_properties", "BOTH",               "unknown value \"BOTH\""   },
+    {"host_sni_policy",          "ENFORCE",            "unknown value \"ENFORCE\""},
+    {"valid_tls_version_min_in", "TLSv1.3",            "unknown value \"TLSv1.3\""},
+    {"valid_tls_version_max_in", "TLSv1.2",            "unknown value \"TLSv1.2\""},
+    {"valid_tls_versions_in",    "[TLSv1_2, TLSv1.3]", "unknown value \"TLSv1.3\""},
+  }));
+  CAPTURE(test.key, test.value);
+
+  CHECK(load_value("host.example.com", test.key, test.value).find(test.error) != std::string::npos);
+}
+
+TEST_CASE("YamlSNIConfig accepts the names that a key knows")
+{
+  auto [key, value] = GENERATE(table<std::string, std::string>({
+    {"host_sni_policy",          "ENFORCED"          },
+    {"valid_tls_version_min_in", "TLSv1_3"           },
+    {"valid_tls_version_max_in", "TLSv1"             },
+    {"valid_tls_versions_in",    "[TLSv1_1, TLSv1_2]"},
+  }));
+  CAPTURE(key, value);
+
+  CHECK(load_value("host.example.com", key, value).empty());
+}
 
 TEST_CASE("YamlSNIConfig accepts a tunnel destination port the tunnel reads as written")
 {
@@ -394,8 +428,7 @@ TEST_CASE("YamlSNIConfig rejects a null tunnel destination")
                              "!!null backend.example.com:443")};
 
   CAPTURE(key, value);
-  CHECK(load_route_value("route.example.com", key, value).find(no_destination_error("route.example.com", key)) !=
-        std::string::npos);
+  CHECK(load_value("route.example.com", key, value).find(no_destination_error("route.example.com", key)) != std::string::npos);
 }
 
 TEST_CASE("YamlSNIConfig accepts a tunnel destination of \"null\" written as a string")
@@ -404,5 +437,5 @@ TEST_CASE("YamlSNIConfig accepts a tunnel destination of \"null\" written as a s
   std::string value{GENERATE("\"null\"", "!!str null")};
 
   CAPTURE(key, value);
-  CHECK(load_route_value("route.example.com", key, value).empty());
+  CHECK(load_value("route.example.com", key, value).empty());
 }
