@@ -224,9 +224,8 @@ check_openssl_is_boringssl(SSLLIB_IS_BORINGSSL BORINGSSL_VERSION "${OPENSSL_INCL
 check_openssl_is_awslc(SSLLIB_IS_AWSLC AWSLC_VERSION "${OPENSSL_INCLUDE_DIR}")
 
 if(SSLLIB_IS_BORINGSSL)
-  # The consensus is a commit newer than a1843d660b47116207877614af53defa767be46a
-  # The commit that changes API_VERSION to 27 is actually a little bit older than the commit but still a reasonable commit
-  set(min_bssl "27")
+  # BORINGSSL_API_VERSION is 45 at BoringSSL release 0.20261105.0 (3dc4b63808921e914a3fb1fa61869abc3938781b).
+  set(min_bssl "45")
   if(BORINGSSL_VERSION VERSION_LESS "${min_bssl}")
     message(FATAL_ERROR "BoringSSL API version >= ${min_bssl} or another SSL library required")
   endif()
