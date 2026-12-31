@@ -48,6 +48,7 @@
 #include "tscore/ink_inet.h"
 #include "tscore/ink_sock.h"
 #include <netinet/udp.h>
+#include <cerrno>
 #ifdef HAVE_SO_TXTIME
 #include <linux/net_tstamp.h>
 #endif
@@ -1053,28 +1054,23 @@ UDPQueue::SendPackets()
 
   bytesThisSlot = INT_MAX;
 
-#ifdef UIO_MAXIOV
-  constexpr int N_MAX_PACKETS = UIO_MAXIOV; // The limit comes from sendmmsg
-#else
-  constexpr int N_MAX_PACKETS = 1024;
-#endif
-  UDPPacket *packets[N_MAX_PACKETS];
-  int        nsent;
-  int        npackets;
+  // A packet is at least one message.
+  constexpr int N_MAX_PACKETS = MAX_MESSAGES_PER_SEND;
+  UDPPacket    *packets[N_MAX_PACKETS];
+  int           npackets;
+  bool          stalled;
 
 sendPackets:
-  nsent         = 0;
   npackets      = 0;
+  stalled       = false;
   bytesThisPipe = bytesThisSlot;
 
   while ((bytesThisPipe > 0) && (pipeInfo.firstPacket(send_threshold_time))) {
     p      = pipeInfo.getFirstPacket();
     pktLen = p->getPktLength();
 
-    if (p->p.conn->shouldDestroy()) {
-      goto next_pkt;
-    }
-    if (p->p.conn->GetSendGenerationNumber() != p->p.reqGenerationNum) {
+    if (pipeInfo.IsCancelledPacket(p)) {
+      p->free();
       goto next_pkt;
     }
 
@@ -1088,15 +1084,13 @@ sendPackets:
   }
 
   if (npackets > 0) {
-    nsent = SendMultipleUDPPackets(packets, npackets);
-  }
-  for (int i = 0; i < nsent; ++i) {
-    packets[i]->free();
+    stalled = send_batch(packets, npackets);
   }
 
   bytesThisSlot -= bytesUsed;
 
-  if ((bytesThisSlot > 0) && nsent) {
+  // A socket without room stops the queue until the next service, so the packets not taken yet stay queued.
+  if ((bytesThisSlot > 0) && npackets > 0 && !stalled) {
     // redistribute the slack...
     now = ink_get_hrtime();
     if (pipeInfo.firstPacket(now) == nullptr) {
@@ -1109,6 +1103,46 @@ sendPackets:
     pipeInfo.FreeCancelledPackets(g_udp_periodicCleanupSlots);
     lastCleanupTime = now;
   }
+}
+
+// Releases every packet it is given, sent or not. QUIC builds them: its loss recovery sends the frames of a lost packet
+// again in new packets, and a lost Retry or Version Negotiation packet is recovered when the client sends its Initial
+// again. Keeping a packet whose destination keeps failing would hold up the queue behind it.
+bool
+UDPQueue::send_batch(UDPPacket **p, int n)
+{
+  bool stalled = false;
+
+  for (int start = 0; start < n;) {
+    // sendmmsg() takes one socket, so each run of packets for one socket goes in calls of its own.
+    int const fd  = p[start]->p.conn->getFd();
+    int       end = start + 1;
+    while (end < n && p[end]->p.conn->getFd() == fd) {
+      ++end;
+    }
+
+    for (int next = start; next < end;) {
+      int       err  = 0;
+      int const done = SendMultipleUDPPackets(p + next, end - next, err);
+      if (done > 0) {
+        next += done;
+      } else if (done < 0 && (err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS)) {
+        // The socket has no room: the rest of this run is dropped.
+        stalled = true;
+        break;
+      } else {
+        // The first packet's destination failed: it is dropped and the rest go on.
+        ++next;
+      }
+    }
+
+    for (int i = start; i < end; ++i) {
+      p[i]->free();
+    }
+    start = end;
+  }
+
+  return stalled;
 }
 
 void
@@ -1285,27 +1319,58 @@ UDPQueue::send(UDPPacket *p)
   outQueue.push(p);
 }
 
+#ifdef HAVE_SENDMMSG
 int
-UDPQueue::SendMultipleUDPPackets(UDPPacket **p, uint16_t n)
+UDPQueue::send_messages(int fd, struct mmsghdr *msgvec, unsigned int vlen)
+{
+  return ::sendmmsg(fd, msgvec, vlen, 0);
+}
+#endif
+
+int
+UDPQueue::SendMultipleUDPPackets(UDPPacket **p, int n, int &err)
 {
 #ifdef HAVE_SENDMMSG
-  struct mmsghdr *msgvec;
-  int             msgvec_size;
+  ink_assert(n > 0 && n <= MAX_MESSAGES_PER_SEND);
 
 #ifdef SOL_UDP
   union udp_segment_hdr {
     char           buf[CMSG_SPACE(sizeof(uint16_t))];
     struct cmsghdr align;
   };
-  if (use_udp_gso) {
-    msgvec_size = sizeof(struct mmsghdr) * n;
-  } else {
-    msgvec_size = sizeof(struct mmsghdr) * n * 64;
-  }
-
+  bool const gso = use_udp_gso;
 #else
-  msgvec_size = sizeof(struct mmsghdr) * n * 64;
+  bool const gso = false;
 #endif
+
+  // The whole packets that fit in one call. With GSO, or without a segment size, a packet is one message; otherwise it
+  // is a message per segment. A message without a segment size takes an iovec per block of the packet's chain.
+  int messages[MAX_MESSAGES_PER_SEND];
+  int npackets  = 0;
+  int nmessages = 0;
+  int niovecs   = 0;
+  for (; npackets < n; ++npackets) {
+    UDPPacket *packet = p[npackets];
+    int        m      = 1;
+    int        iovecs = 1;
+    if (packet->p.segment_size > 0) {
+      int64_t const size = packet->p.chain->size();
+      m                  = gso ? 1 : static_cast<int>((size + packet->p.segment_size - 1) / packet->p.segment_size);
+      iovecs             = m;
+    } else {
+      iovecs = 0;
+      for (IOBufferBlock *b = packet->p.chain.get(); b != nullptr; b = b->next.get()) {
+        ++iovecs;
+      }
+    }
+    if (npackets > 0 && nmessages + m > MAX_MESSAGES_PER_SEND) {
+      break;
+    }
+    messages[npackets]  = m;
+    nmessages          += m;
+    niovecs            += iovecs;
+  }
+  int const msgvec_size = sizeof(struct mmsghdr) * nmessages;
 
 #if defined(SOL_UDP) || defined(HAVE_SO_TXTIME) // to avoid unused variables compiler warning.
   uint8_t msg_ctrl[0
@@ -1319,23 +1384,24 @@ UDPQueue::SendMultipleUDPPackets(UDPPacket **p, uint16_t n)
   memset(msg_ctrl, 0, sizeof(msg_ctrl));
 #endif // defined(SOL_UDP) || defined(HAVE_SO_TXTIME)
 
-  // The sizeof(struct msghdr) is 56 bytes or so. It can be too big to stack (alloca).
-  IOBufferBlock *tmp = new_IOBufferBlock();
-  tmp->alloc(iobuffer_size_to_index(msgvec_size, BUFFER_SIZE_INDEX_1M));
-  msgvec = reinterpret_cast<struct mmsghdr *>(tmp->buf());
+  // The sizeof(struct msghdr) is 56 bytes or so. It can be too big to stack (alloca). The blocks are freed on every
+  // return.
+  Ptr<IOBufferBlock> msgvec_block = make_ptr(new_IOBufferBlock());
+  msgvec_block->alloc(iobuffer_size_to_index(msgvec_size, BUFFER_SIZE_INDEX_1M));
+  struct mmsghdr *msgvec = reinterpret_cast<struct mmsghdr *>(msgvec_block->buf());
   memset(msgvec, 0, msgvec_size);
 
   // The sizeof(struct iove) is 16 bytes or so. It can be too big to stack (alloca).
-  int            iovec_size = sizeof(struct iovec) * n * 64;
-  IOBufferBlock *tmp2       = new_IOBufferBlock();
-  tmp2->alloc(iobuffer_size_to_index(iovec_size, BUFFER_SIZE_INDEX_1M));
-  struct iovec *iovec = reinterpret_cast<struct iovec *>(tmp2->buf());
+  int const          iovec_size  = sizeof(struct iovec) * niovecs;
+  Ptr<IOBufferBlock> iovec_block = make_ptr(new_IOBufferBlock());
+  iovec_block->alloc(iobuffer_size_to_index(iovec_size, BUFFER_SIZE_INDEX_1M));
+  struct iovec *iovec = reinterpret_cast<struct iovec *>(iovec_block->buf());
   memset(iovec, 0, iovec_size);
   int iovec_used = 0;
 
   int vlen = 0;
   int fd   = p[0]->p.conn->getFd();
-  for (int i = 0; i < n; ++i) {
+  for (int i = 0; i < npackets; ++i) {
     UDPPacket     *packet;
     struct msghdr *msg;
     struct iovec  *iov;
@@ -1426,69 +1492,48 @@ UDPQueue::SendMultipleUDPPackets(UDPPacket **p, uint16_t n)
       msg              = &msgvec[vlen].msg_hdr;
       msg->msg_name    = reinterpret_cast<caddr_t>(&packet->to.sa);
       msg->msg_namelen = ats_ip_size(packet->to);
-      iov              = &iovec[iovec_used++];
+      iov              = &iovec[iovec_used];
       iov_len          = 0;
       for (IOBufferBlock *b = packet->p.chain.get(); b != nullptr; b = b->next.get()) {
         iov[iov_len].iov_base = static_cast<caddr_t>(b->start());
         iov[iov_len].iov_len  = b->size();
         iov_len++;
       }
-      msg->msg_iov    = iov;
-      msg->msg_iovlen = iov_len;
+      iovec_used      += iov_len;
+      msg->msg_iov     = iov;
+      msg->msg_iovlen  = iov_len;
       vlen++;
     }
   }
 
-  if (vlen == 0) {
-    return 0;
-  }
+  ink_assert(vlen == nmessages && iovec_used == niovecs);
 
-  int res = ::sendmmsg(fd, msgvec, vlen, 0);
+  int const res = this->send_messages(fd, msgvec, vlen);
   if (res < 0) {
+    err = errno;
 #ifdef SOL_UDP
-    if (use_udp_gso && errno == EIO) {
+    if (use_udp_gso && err == EIO) {
       Warning("Disabling UDP GSO due to an error");
       Dbg(dbg_ctl_udp_send, "Disabling UDP GSO due to an error");
       use_udp_gso = false;
-      return SendMultipleUDPPackets(p, n);
-    } else {
-      Dbg(dbg_ctl_udp_send, "udp_gso=%d res=%d errno=%d", use_udp_gso, res, errno);
-      return res;
-    }
-#else
-    Dbg(dbg_ctl_udp_send, "res=%d errno=%d", res, errno);
-    return res;
-#endif
-  }
-
-  if (res > 0) {
-#ifdef SOL_UDP
-    if (use_udp_gso) {
-      ink_assert(res <= n);
-      Dbg(dbg_ctl_udp_send, "Sent %d messages by processing %d UDPPackets (GSO)", res, n);
-    } else {
-#endif
-      int i    = 0;
-      int nmsg = res;
-      for (i = 0; i < n && res > 0; ++i) {
-        if (p[i]->p.segment_size == 0) {
-          res -= 1;
-        } else {
-          res -= (p[i]->p.chain.get()->size() / p[i]->p.segment_size) + ((p[i]->p.chain.get()->size() % p[i]->p.segment_size) != 0);
-        }
-      }
-      Dbg(dbg_ctl_udp_send, "Sent %d messages by processing %d UDPPackets", nmsg, i);
-      res = i;
-#ifdef SOL_UDP
+      return SendMultipleUDPPackets(p, n, err);
     }
 #endif
+    Dbg(dbg_ctl_udp_send, "udp_gso=%d res=%d errno=%d", gso, res, err);
+    return -1;
   }
-  tmp->free();
-  tmp2->free();
 
-  return res;
+  // The packets whose messages all went out, and one whose messages went out in part: the rest of its datagrams are
+  // dropped.
+  int done = 0;
+  for (int left = res; done < npackets && left > 0; ++done) {
+    left -= messages[done];
+  }
+  Dbg(dbg_ctl_udp_send, "Sent %d messages of %d UDPPackets (GSO %d)", res, done, gso);
+  return done;
 #else
-  // sendmmsg is unavailable
+  // sendmmsg is unavailable: SendUDPPacket() handles each packet's errors itself.
+  (void)err;
   for (int i = 0; i < n; ++i) {
     SendUDPPacket(p[i]);
   }
