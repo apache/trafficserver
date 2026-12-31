@@ -719,7 +719,9 @@ its output has more metrics than before, in each format.
   skipping invalid lines, causing :file:`remap.config` load or reload to fail.
   Check explicit values on ``@caseless`` and ``@lowercase_substitutions``:
   ``=0`` now disables the flag, ``=1`` enables it, and other explicit values
-  are rejected. Timeouts below ``-1`` are also rejected.
+  are rejected. Timeouts below ``-1``, ``@status`` values outside ``0`` or
+  ``100``-``511``, bare/non-``@`` option tokens, malformed ``records.yaml``
+  overrides, and rules with options but no substitution string are also rejected.
 
 ClientHello Extension Types
 ---------------------------

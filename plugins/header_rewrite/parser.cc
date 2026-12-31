@@ -207,10 +207,12 @@ Parser::preprocess(std::vector<std::string> tokens)
           }
         } else {
           auto const start = m.find_first_not_of(" \t");
-          if (start != std::string::npos) {
-            auto const end = m.find_last_not_of(" \t");
-            m              = m.substr(start, end - start + 1);
+          if (start == std::string::npos) {
+            TSError("[%s] Empty modifier in list: %s", PLUGIN_NAME, flags.c_str());
+            return false;
           }
+          auto const end = m.find_last_not_of(" \t");
+          m              = m.substr(start, end - start + 1);
           _mods.push_back(std::move(m));
         }
         tokens.pop_back(); // consume it, so we don't concatenate it into the value

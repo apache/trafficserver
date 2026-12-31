@@ -306,6 +306,10 @@ RulesConfig::parse_config(const std::string &fname, TSHttpHookID default_hook, c
     // Deal with the elif / else special keywords, these are neither conditions nor operators.
     if (p.is_else() || p.is_elif()) {
       Dbg(pi_dbg_ctl, "Entering elif/else, CondClause=%d", static_cast<int>(p.get_clause()));
+      if (!group_stack.empty()) {
+        TSError("[%s] mismatched %%{GROUP} conditions in file: %s, lineno: %d", PLUGIN_NAME, fname.c_str(), lineno);
+        return false;
+      }
 
       if (!if_stack.empty()) {
         if (!validate_section_transition(if_stack.top()->get_clause(), if_stack.top()->section_has_condition(),
@@ -414,6 +418,10 @@ RulesConfig::parse_config(const std::string &fname, TSHttpHookID default_hook, c
         }
       } else {
         if (p.is_if()) {
+          if (!group_stack.empty()) {
+            TSError("[%s] mismatched %%{GROUP} conditions in file: %s, lineno: %d", PLUGIN_NAME, fname.c_str(), lineno);
+            return false;
+          }
           if (if_stack.size() >= MAX_IF_NESTING_DEPTH) {
             throw std::runtime_error("maximum if nesting depth exceeded");
           }
@@ -423,6 +431,10 @@ RulesConfig::parse_config(const std::string &fname, TSHttpHookID default_hook, c
           Dbg(dbg_ctl, "Started nested OperatorIf, depth: %zu", if_stack.size());
 
         } else if (p.is_endif()) {
+          if (!group_stack.empty()) {
+            TSError("[%s] mismatched %%{GROUP} conditions in file: %s, lineno: %d", PLUGIN_NAME, fname.c_str(), lineno);
+            return false;
+          }
           if (if_stack.empty()) {
             throw std::runtime_error("endif without matching if");
           }
@@ -643,7 +655,11 @@ parse_plugin_options(int argc, char *const argv[], std::string &geoDBpath, int &
       }
       break;
     default:
-      TSError("[%s] Unknown plugin option", PLUGIN_NAME);
+      if (optind > 0 && optind <= argc) {
+        TSError("[%s] Unknown or invalid plugin option '%s'", PLUGIN_NAME, argv[optind - 1]);
+      } else {
+        TSError("[%s] Unknown or invalid plugin option '-%c'", PLUGIN_NAME, optopt ? optopt : '?');
+      }
       return false;
     }
   }

@@ -161,6 +161,7 @@ def test_verify_config_leaves_running_inline_config(ats_factory: ATSFactory) -> 
 
     # The check gave header_rewrite the new text, from a file of its own in the config directory.
     diags = result.output + (check_log.read_text(errors="replace") if check_log.exists() else "")
+    assert result.returncode != 0, diags
     match = re.search(r"ERROR: \[header_rewrite\] .*?(/[^\s',]*/\.header_rewrite_inline_1\.check\.[^\s',/]+\.conf)", diags)
     assert match, diags
     assert Path(match.group(1)).parent == _ats.config_directory, match.group(0)

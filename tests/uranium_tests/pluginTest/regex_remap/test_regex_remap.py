@@ -358,7 +358,7 @@ def test_regex_remap_boolean_options(ats_factory: ATSFactory) -> None:
         pytest.skip("regex_remap.so is not installed")
     ats.write_config_file(
         "flags.conf",
-        "^/case/(.*)$ http://result.test/sensitive/$1 @caseless=0 @lowercase_substitutions=0 @status=302\n"
+        "^/case/(.*)$ http://result.test/sensitive/$1 @caseless=1 @caseless=0 @lowercase_substitutions=1 @lowercase_substitutions=0 @status=302\n"
         "^/case/(.*)$ http://result.test/folded/$1 @caseless=1 @lowercase_substitutions @dns_timeout=-1 @status=302\n"
         "^/bare/(.*)$ http://result.test/bare/$1 @caseless @lowercase_substitutions=1 @status=302\n",
     )
@@ -398,6 +398,16 @@ def test_regex_remap_bad_config(ats_factory: ATSFactory) -> None:
             r"Invalid connect_timeout value '99999999999999999999'",
         ),
         (
+            "bad-int-override",
+            "@pparam=bad_int.conf",
+            r"Invalid integer value '10oops' for 'proxy\.config\.http\.keep_alive_no_activity_timeout_in'",
+        ),
+        (
+            "nan-float-override",
+            "@pparam=nan_float.conf",
+            r"Invalid float value 'nan' for 'proxy\.config\.http\.background_fill_completed_threshold'",
+        ),
+        (
             "bad-float-override",
             "@pparam=bad_float.conf",
             r"Invalid float value '0\.5oops' for 'proxy\.config\.http\.background_fill_completed_threshold'",
@@ -422,6 +432,14 @@ def test_regex_remap_bad_config(ats_factory: ATSFactory) -> None:
         "out-of-range-status": ("out_of_range_status.conf", "^/ http://127.0.0.1/ @status=600\n"),
         "bad-timeout-number": ("bad_timeout.conf", "^/ http://127.0.0.1/ @active_timeout=abc\n"),
         "out-of-range-number": ("out_of_range.conf", "^/ http://127.0.0.1/ @connect_timeout=99999999999999999999\n"),
+        "bad-int-override": (
+            "bad_int.conf",
+            "^/ http://127.0.0.1/ @proxy.config.http.keep_alive_no_activity_timeout_in=10oops\n",
+        ),
+        "nan-float-override": (
+            "nan_float.conf",
+            "^/ http://127.0.0.1/ @proxy.config.http.background_fill_completed_threshold=nan\n",
+        ),
         "bad-float-override": (
             "bad_float.conf",
             "^/ http://127.0.0.1/ @proxy.config.http.background_fill_completed_threshold=0.5oops\n",
