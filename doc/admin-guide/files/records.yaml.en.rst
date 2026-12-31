@@ -2937,7 +2937,7 @@ Proxy User Variables
    is prohibited by RFC 7239. Currently, for the ``host`` parameter to provide the original host from the
    incoming client request, `proxy.config.url_remap.pristine_host_hdr`_ must be enabled.
 
-.. ts:cv:: CONFIG proxy.config.http.proxy_protocol_allowlist STRING ```<ip list>```
+.. ts:cv:: CONFIG proxy.config.http.proxy_protocol_allowlist STRING none
 
    This defines an allowlist of server IPs that are trusted to provide
    connections with Proxy Protocol information. This allowlist is enforced only
@@ -2961,6 +2961,9 @@ Proxy User Variables
        defined any server may initiate a connection with Proxy Protocol
        information.
        See :ts:cv:`proxy.config.http.server_ports` for information on how to enable Proxy Protocol on a port.
+
+   An entry that is not an IP address, network, or range is ignored with a warning in :file:`diags.log`. If no
+   entry is valid, no server may initiate a connection with Proxy Protocol information.
 
    See :ref:`proxy-protocol` for more discussion on how |TS| transforms the `Forwarded: header`.
 

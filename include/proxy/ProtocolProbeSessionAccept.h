@@ -55,6 +55,7 @@ public:
   ProtocolProbeSessionAccept(const ProtocolProbeSessionAccept &)            = delete; // disabled
   ProtocolProbeSessionAccept &operator=(const ProtocolProbeSessionAccept &) = delete; // disabled
 
+  /// The peers that may send a PROXY header, or nullptr if there is no allowlist and every peer may.
   swoc::IPRangeSet *proxy_protocol_ipmap = nullptr;
 
 private:

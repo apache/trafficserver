@@ -218,7 +218,7 @@ MakeHttpProxyAcceptor(HttpProxyAcceptor &acceptor, HttpProxyPort &port, unsigned
   if (needs_probe) {
     probe                       = new ProtocolProbeSessionAccept();
     probe->proxyPort            = &port;
-    probe->proxy_protocol_ipmap = &HttpConfig::m_master.config_proxy_protocol_ip_addrs;
+    probe->proxy_protocol_ipmap = HttpConfig::m_master.proxy_protocol_allowlist;
 
     if (port.m_session_protocol_preference.intersects(HTTP_PROTOCOL_SET)) {
       http = new HttpSessionAccept(accept_opt, &port);
