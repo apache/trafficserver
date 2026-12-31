@@ -1225,10 +1225,16 @@ parseIpMap(config_t *config, swoc::TextView txt)
   }
 
   while (txt) {
-    auto token{txt.take_prefix_at(',')};
+    auto token{txt.take_prefix_at(',').trim_if(&isspace)};
+    if (token.empty()) {
+      continue;
+    }
     if (swoc::IPRange r; r.load(token)) {
       config->addrs.fill(r);
       Dbg(dbg_ctl, "Added %.*s to allow ip list", int(token.length()), token.data());
+    } else {
+      TSError("[%s] Ignoring \"%.*s\" in the allow ip list, it is not an IP address, network, or range", PLUGIN_NAME,
+              int(token.length()), token.data());
     }
   }
 }
@@ -1241,6 +1247,7 @@ new_config(std::fstream &fh)
   config->recordTypes = DEFAULT_RECORD_TYPES;
   config->stats_path  = "";
   std::string cur_line;
+  bool        has_allow_list = false; // Set even if no address in the list is valid, so that nobody is allowed then.
 
   if (!fh) {
     Dbg(dbg_ctl, "No config file, using defaults");
@@ -1269,14 +1276,16 @@ new_config(std::fstream &fh)
       line.remove_prefix(p).remove_prefix(RECORD_TAG.size());
       config->recordTypes = swoc::svtou(line, nullptr, 16);
     } else if ((p = line.find(ADDR_TAG)) != std::string::npos) {
-      parseIpMap(config, line.remove_prefix(p).remove_prefix(ADDR_TAG.size()));
+      has_allow_list = true;
+      parseIpMap(config, line.remove_prefix(p).remove_prefix(ADDR_TAG.size()).rtrim_if(&isspace));
     } else if ((p = line.find(ADDR6_TAG)) != std::string::npos) {
-      parseIpMap(config, line.remove_prefix(p).remove_prefix(ADDR6_TAG.size()));
+      has_allow_list = true;
+      parseIpMap(config, line.remove_prefix(p).remove_prefix(ADDR6_TAG.size()).rtrim_if(&isspace));
     }
   }
 
-  if (config->addrs.count() == 0) {
-    Dbg(dbg_ctl, "empty ip map found, setting defaults");
+  if (!has_allow_list) {
+    Dbg(dbg_ctl, "no allow ip list found, setting defaults");
     parseIpMap(config, nullptr);
   }
 
