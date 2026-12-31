@@ -126,6 +126,7 @@ public:
   virtual void set_no_activity_timeout() = 0;
 
   void interrupt_reading_frames();
+  void process_buffered_frames_before_close();
 
   ///////////////////
   // Variables
@@ -202,6 +203,9 @@ protected:
 
 private:
   bool _interrupt_reading_frames = false;
+
+  // Set once the session is about to close, so that frame processing neither pauses nor reads again.
+  bool _closing_after_buffered_frames = false;
 };
 
 ///////////////////////////////////////////////
