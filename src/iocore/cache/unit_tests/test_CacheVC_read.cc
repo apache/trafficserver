@@ -29,6 +29,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 // Required by main.h
 int  cache_vols           = 1;
@@ -271,4 +272,132 @@ TEST_CASE("openWriteOverwrite keeps a corrupt Doc out of first_buf", "[cache][wr
   CHECK(callback.event == CACHE_EVENT_OPEN_WRITE);
   CHECK(static_cast<bool>(vc.first_buf) == c.exposed);
   CHECK(dir_offset(&od.first_dir) == dir_offset(&dir));
+}
+
+namespace
+{
+
+constexpr bool SHARED = true;  ///< The RAM cache keeps and hands out the buffer that was read, its headers unmarshalled.
+constexpr bool COPIED = false; ///< The RAM cache keeps a marshalled copy, and each hit gets a copy to unmarshal.
+
+struct RamHitCase {
+  char const *description; ///< What the case exercises.
+  RamCache *(*factory)();  ///< Makes the RAM cache under test.
+  int  compress;           ///< The value of proxy.config.cache.ram_cache.compress.
+  bool is_shared;          ///< Whether hits share the buffer that was read.
+};
+
+/** Sets the RAM cache configuration for a scope. */
+class RamCacheConfig
+{
+public:
+  explicit RamCacheConfig(int compress)
+    : _compress(cache_config_ram_cache_compress), _filter(cache_config_ram_cache_use_seen_filter)
+  {
+    cache_config_ram_cache_compress        = compress;
+    cache_config_ram_cache_use_seen_filter = 0;
+  }
+  ~RamCacheConfig()
+  {
+    cache_config_ram_cache_compress        = _compress;
+    cache_config_ram_cache_use_seen_filter = _filter;
+  }
+
+private:
+  int _compress;
+  int _filter;
+};
+
+HTTPCacheAlt *
+first_alternate(IOBufferData *data)
+{
+  return reinterpret_cast<HTTPCacheAlt *>(reinterpret_cast<Doc *>(data->data())->hdr());
+}
+
+} // namespace
+
+TEST_CASE("Only a RAM cache that compresses copies HTTP documents", "[cache][read][ramcache]")
+{
+  auto const test = GENERATE(values<RamHitCase>({
+    {"LRU",                   new_RamCacheLRU,    CACHE_COMPRESSION_NONE,   SHARED},
+    {"LRU, compress set",     new_RamCacheLRU,    CACHE_COMPRESSION_FASTLZ, SHARED},
+    {"S3-FIFO",               new_RamCacheS3FIFO, CACHE_COMPRESSION_NONE,   SHARED},
+    {"S3-FIFO, compress set", new_RamCacheS3FIFO, CACHE_COMPRESSION_FASTLZ, SHARED},
+    {"CLFUS",                 new_RamCacheCLFUS,  CACHE_COMPRESSION_NONE,   SHARED},
+    {"CLFUS, compress set",   new_RamCacheCLFUS,  CACHE_COMPRESSION_FASTLZ, COPIED},
+  }));
+  CAPTURE(test.description, test.compress);
+
+  CacheDisk disk;
+  init_disk(disk);
+  StripeSM           stripe{&disk, 10, 0};
+  StripeHeaderFooter header{};
+  init_stripe_for_reading(stripe, header);
+  CacheVol cache_vol;
+  stripe.cache_vol = &cache_vol;
+  for (CacheStatsBlock *rsb : {&cache_rsb, &cache_vol.vol_rsb}) {
+    rsb->ram_cache_bytes  = ts::Metrics::Gauge::createPtr("unit_test.read.ram_cache.bytes");
+    rsb->ram_cache_hits   = ts::Metrics::Counter::createPtr("unit_test.read.ram_cache.hits");
+    rsb->ram_cache_misses = ts::Metrics::Counter::createPtr("unit_test.read.ram_cache.misses");
+  }
+
+  // Not every RAM cache frees its entries when destroyed, so keep them all reachable for leak checkers.
+  static std::vector<RamCache *> &all_caches = *new std::vector<RamCache *>;
+  stripe.ram_cache                           = all_caches.emplace_back(test.factory());
+  {
+    // CLFUS starts its background compressor in init() if compression is on by then.
+    RamCacheConfig const config(CACHE_COMPRESSION_NONE);
+    stripe.ram_cache->init(1 << 20, &stripe);
+  }
+  RamCacheConfig const config(test.compress);
+
+  Dir      dir = dir_at_stripe_start();
+  CacheKey key;
+  key.b[0] = 0x1234;
+  key.b[1] = 0x5678;
+
+  HTTPInfo info;
+  info.create();
+  build_hdrs(info, "http://www.example.com/", "text/plain");
+  int const hlen = info.marshal_length();
+  REQUIRE(sizeof(Doc) + hlen <= BUFFER_SIZE);
+
+  FakeVC miss;
+  init_vc_for_reading(miss, stripe, dir, key);
+  miss.vio.op   = VIO::READ;
+  Doc *doc      = make_doc(miss, key, sizeof(Doc) + hlen, hlen);
+  doc->doc_type = CACHE_FRAG_TYPE_HTTP;
+  REQUIRE(info.marshal(doc->hdr(), hlen) == hlen);
+  info.destroy();
+  run_read_done(miss, BUFFER_SIZE);
+  REQUIRE(doc->magic == DOC_MAGIC);
+  CHECK(first_alternate(miss.buf.get())->m_magic == CacheAltMagic::ALIVE);
+
+  // Twice, since the first hit must leave the entry fit for the next one.
+  for (int hit = 0; hit < 2; ++hit) {
+    CAPTURE(hit);
+    FakeVC vc;
+    init_vc_for_reading(vc, stripe, dir, key);
+    vc.vio.op              = VIO::READ;
+    vc.io.aiocb.aio_nbytes = BUFFER_SIZE;
+    vc.save_handler        = vc.handler;
+    {
+      SCOPED_MUTEX_LOCK(lock, vc.mutex, this_ethread());
+      SCOPED_MUTEX_LOCK(stripe_lock, stripe.mutex, this_ethread());
+      REQUIRE(vc.handleRead(EVENT_NONE, nullptr) == EVENT_RETURN);
+    }
+    REQUIRE(vc.f.doc_from_ram_cache);
+    CHECK((vc.buf.get() == miss.buf.get()) == test.is_shared);
+
+    // The headers of a shared buffer are ready for use; those of a copy are still to be unmarshalled by handleReadDone.
+    bool const has_to_unmarshal = vc.handler.is<&CacheVC::handleReadDone>();
+    CHECK(has_to_unmarshal != test.is_shared);
+    CHECK((first_alternate(vc.buf.get())->m_magic == CacheAltMagic::ALIVE) == test.is_shared);
+    if (has_to_unmarshal) {
+      vc.handler = vc.save_handler;
+      run_read_done(vc, BUFFER_SIZE);
+      CHECK(first_alternate(vc.buf.get())->m_magic == CacheAltMagic::ALIVE);
+    }
+  }
+  stripe.first_fragment_data = nullptr;
 }

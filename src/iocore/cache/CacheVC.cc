@@ -351,6 +351,16 @@ CacheVC::unmarshal_http_info(Doc *doc, Ptr<IOBufferData> &buf)
   return true;
 }
 
+namespace
+{
+/// Whether the RAM cache of @a stripe holds HTTP headers still marshalled, so that a hit has to unmarshal its own copy.
+bool
+ram_cache_compresses(StripeSM const *stripe)
+{
+  return cache_config_ram_cache_compress && stripe->ram_cache->can_compress();
+}
+} // end anonymous namespace
+
 // [amc] I think this is where all disk reads from cache funnel through here.
 int
 CacheVC::handleReadDone(int event, void * /* data ATS_UNUSED */)
@@ -434,9 +444,8 @@ CacheVC::handleReadDone(int event, void * /* data ATS_UNUSED */)
           okay       = 0;
         }
       }
-      bool http_copy_hdr = false;
-      http_copy_hdr =
-        cache_config_ram_cache_compress && !f.doc_from_ram_cache && doc->doc_type == CACHE_FRAG_TYPE_HTTP && doc->hlen;
+      bool http_copy_hdr =
+        !f.doc_from_ram_cache && doc->doc_type == CACHE_FRAG_TYPE_HTTP && doc->hlen && ram_cache_compresses(stripe);
       // If http doc we need to unmarshal the headers before putting in the ram cache
       // unless it could be compressed
       if (!http_copy_hdr && doc->doc_type == CACHE_FRAG_TYPE_HTTP && doc->hlen && okay) {
@@ -499,7 +508,7 @@ CacheVC::handleRead(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
     io.aio_result        = io.aiocb.aio_nbytes;
 
     Doc *doc = reinterpret_cast<Doc *>(buf->data());
-    if (cache_config_ram_cache_compress && doc->doc_type == CACHE_FRAG_TYPE_HTTP && doc->hlen) {
+    if (doc->doc_type == CACHE_FRAG_TYPE_HTTP && doc->hlen && ram_cache_compresses(stripe)) {
       SET_HANDLER(&CacheVC::handleReadDone);
       return EVENT_RETURN;
     }

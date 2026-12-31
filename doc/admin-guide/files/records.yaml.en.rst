@@ -3852,6 +3852,7 @@ RAM Cache
 .. ts:cv:: CONFIG proxy.config.cache.ram_cache.compress INT 0
 
    The **CLFUS** RAM cache also supports an optional in-memory compression.
+   With the other algorithms this setting has no effect.
    This is not to be confused with ``Content-Encoding: gzip`` compression.
    The RAM cache compression is intended to try to save space in the RAM,
    and is not visible to the User-Agent (client).
