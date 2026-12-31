@@ -209,7 +209,7 @@ public:
   }
 
   // Validate that all modifiers were consumed; logs error and returns false if not
-  bool validate_mods() const;
+  [[nodiscard]] bool validate_mods() const;
 
   bool cond_is_hook(TSHttpHookID &hook) const;
 

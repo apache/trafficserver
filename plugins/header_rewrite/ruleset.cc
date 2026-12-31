@@ -59,7 +59,7 @@ RuleSet::append(std::unique_ptr<RuleSet> rule)
 Condition *
 RuleSet::make_condition(Parser &p, const char *filename, int lineno)
 {
-  Condition *c = condition_factory(p.get_op());
+  std::unique_ptr<Condition> c{condition_factory(p.get_op())};
 
   if (nullptr == c) {
     return nullptr;
@@ -69,14 +69,12 @@ RuleSet::make_condition(Parser &p, const char *filename, int lineno)
   c->set_config_location(filename, lineno);
   c->initialize(p);
   if (!c->is_hook_valid(_hook)) {
-    delete c;
     TSError("[%s] in %s:%d: can't use this condition in hook=%s: %%{%s} with arg: %s", PLUGIN_NAME, filename, lineno,
             TSHttpHookNameLookup(_hook), p.get_op().c_str(), p.get_arg().c_str());
     return nullptr;
   }
 
   if (c->get_cond_op() == MATCH_ERROR) {
-    delete c;
     TSError("[%s] in %s:%d: Invalid operator", PLUGIN_NAME, filename, lineno);
     return nullptr;
   }
@@ -84,7 +82,7 @@ RuleSet::make_condition(Parser &p, const char *filename, int lineno)
   _last |= c->last();
   _ids   = static_cast<ResourceIDs>(_ids | c->get_resource_ids());
 
-  return c;
+  return c.release();
 }
 
 bool

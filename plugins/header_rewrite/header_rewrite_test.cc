@@ -473,6 +473,91 @@ test_parsing()
     END_TEST();
   }
 
+  { /* duplicate modifier */
+    ParserTest p("cond %{CLIENT-HEADER:foo} =bar [AND,AND]");
+
+    CHECK_EQ(p.parse_succeeded, false);
+
+    END_TEST();
+  }
+
+  { /* duplicate modifier on hook declaration */
+    ParserTest p("cond %{READ_RESPONSE_HDR_HOOK} [AND,AND]");
+
+    CHECK_EQ(p.parse_succeeded, false);
+
+    END_TEST();
+  }
+
+  { /* documented single modifier on hook declaration */
+    ParserTest p("cond %{READ_RESPONSE_HDR_HOOK} [AND]");
+
+    CHECK_EQ(p.parse_succeeded, true);
+    CHECK_EQ(p.consume_mod("AND"), true);
+    CHECK_EQ(p.validate_mods(), true);
+
+    END_TEST();
+  }
+
+  { /* misspelled modifier on hook declaration */
+    ParserTest p("cond %{READ_RESPONSE_HDR_HOOK} [AD]");
+
+    CHECK_EQ(p.parse_succeeded, true);
+    CHECK_EQ(p.consume_mod("AND"), false);
+    CHECK_EQ(p.validate_mods(), false);
+
+    END_TEST();
+  }
+
+  { /* unclosed modifier list on condition */
+    ParserTest p("cond %{CLIENT-HEADER:foo} =bar [AND");
+
+    CHECK_EQ(p.parse_succeeded, false);
+
+    END_TEST();
+  }
+
+  { /* unclosed modifier list on operator */
+    ParserTest p("set-header X-Foo bar [L");
+
+    CHECK_EQ(p.parse_succeeded, false);
+
+    END_TEST();
+  }
+
+  { /* valid modifier list */
+    ParserTest p("cond %{CLIENT-HEADER:foo} =bar [AND,NOT]");
+
+    CHECK_EQ(p.parse_succeeded, true);
+
+    END_TEST();
+  }
+
+  { /* plain else clause passes */
+    ParserTest p("else");
+
+    CHECK_EQ(p.parse_succeeded, true);
+
+    END_TEST();
+  }
+
+  for (const auto *line : {"else typo", "elif extra", "if extra", "endif extra"}) {
+    ParserTest p(line);
+
+    CHECK_EQ(p.parse_succeeded, false);
+
+    END_TEST();
+  }
+
+  for (const auto *line : {"cond %{READ_RESPONSE_HDR_HOOK} [AND,]", "cond %{READ_RESPONSE_HDR_HOOK} [,AND]",
+                           "cond %{READ_RESPONSE_HDR_HOOK} [AND,,OR]"}) {
+    ParserTest p(line);
+
+    CHECK_EQ(p.parse_succeeded, false);
+
+    END_TEST();
+  }
+
   return errors;
 }
 
@@ -608,6 +693,23 @@ test_tokenizer()
     CHECK_EQ(p.get_tokens().size(), 2UL);
     CHECK_EQ(p.get_tokens()[0], "<a>");
     CHECK_EQ(p.get_tokens()[1], "%{PATH}");
+
+    END_TEST();
+  }
+
+  {
+    SimpleTokenizerTest p("%{");
+    CHECK_EQ(p.get_tokens().size(), 1UL);
+    CHECK_EQ(p.get_tokens()[0], "%{");
+
+    END_TEST();
+  }
+
+  {
+    SimpleTokenizerTest p("prefix%{");
+    CHECK_EQ(p.get_tokens().size(), 2UL);
+    CHECK_EQ(p.get_tokens()[0], "prefix");
+    CHECK_EQ(p.get_tokens()[1], "%{");
 
     END_TEST();
   }

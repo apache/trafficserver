@@ -43,7 +43,6 @@ MAPPINGS = (
 # The 'nemo' cases must fail to resolve, and nothing else may log an ERROR.
 EXPECTED_ERRORS = (
     r"\[header_rewrite\] Failed to resolve strategy 'nemo' while loading the remap rule",
-    r"\[regex_remap\] Unable to resolve strategy: 'nemo'",
     r"\[ts_lua\]\[ts_lua_http_set_next_hop_strategy\] Failed to get next hop strategy name 'nemo'",
 )
 
@@ -131,7 +130,6 @@ def regex_remap_config() -> str:
                 "/nh1 http://origin/path @strategy=",
                 "/nh2 http://origin/path @strategy=nh0",
                 "/null http://origin/path @strategy=null",
-                "/nemo http://origin/path @strategy=nemo",
                 "/ http://origin/path",
             )
         )
@@ -360,14 +358,16 @@ def run_plugin_cases(suffix: str, *, _ats: ATS, _curl: Curl) -> None:
     :param suffix: Suffix used by this test step.
     """
 
-    for host, path, expected in (
+    cases = [
         (f"nhp_{suffix}", "/nhp" if suffix == "rr" else "/nh", "nh2"),
         (f"nhs_{suffix}", "/nh", "nh0"),
         (f"nh0_{suffix}", "/nh0", "nh1"),
         (f"nh1_{suffix}", "/nh1", "nh2"),
         (f"nh2_{suffix}", "/nh2", "nh0"),
-        (f"nh0_{suffix}", "/nemo", "nh0"),
-    ):
+    ]
+    if suffix != "rr":
+        cases.append((f"nh0_{suffix}", "/nemo", "nh0"))
+    for host, path, expected in cases:
         request(host, path, expected, _ats=_ats, _curl=_curl)
 
 

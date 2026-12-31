@@ -69,7 +69,6 @@ def configure_ats(ats_factory: ATSFactory, *, _dns: DNSServer, _primary: OriginS
         pytest.skip("regex_remap.so is not installed")
     if not ats.plugin_exists("header_rewrite.so"):
         pytest.skip("header_rewrite.so is not installed")
-    ats.allow_errors(r"ERROR: \[regex_remap\] Regex compile failed in .*/rr_userpos\.conf")
     ats.allow_errors(r"ERROR: \[regex_remap\] refusing substituted URL")
     ats.allow_errors(r"ERROR: \[regex_remap\] can't parse substituted URL string")
 
@@ -80,7 +79,6 @@ def configure_ats(ats_factory: ATSFactory, *, _dns: DNSServer, _primary: OriginS
     ats.write_config_file("rr_userinfo.conf", f"^/api(.*)$ http://ops:pass@{origin}$1\n")
     ats.write_config_file("rr_emptyuser.conf", f"^/api(.*)$ http://@{origin}$1\n")
     ats.write_config_file("rr_pwonly.conf", f"^/api(.*)$ http://:pw@{origin}$1\n")
-    ats.write_config_file("rr_userpos.conf", f"^/api(.*)$ http://ops$1@{origin}/\n^/api(.*)$ http://{origin}$1\n")
     ats.write_config_file("rr_empty.conf", "^/e(.*)$ http://$1/\n")
     ats.write_config_file("hr_redirect.conf", "set-redirect 302 http://%{URL:HOST}:%{URL:PORT}/chained\n")
     ats.write_config_file("rr_redirect.conf", f"^/go(.*)$ http://{origin}$1 @status=302\n^/ns(.*)$ {origin}$1 @status=302\n")
@@ -93,7 +91,6 @@ def configure_ats(ats_factory: ATSFactory, *, _dns: DNSServer, _primary: OriginS
             f"map http://empty.test/ http://{origin}/ @plugin=regex_remap.so @pparam=rr_empty.conf",
             f"map http://userinfo.test/ http://{origin}/ @plugin=regex_remap.so @pparam=rr_userinfo.conf",
             f"map http://emptyuser.test/ http://{origin}/ @plugin=regex_remap.so @pparam=rr_emptyuser.conf",
-            f"map http://userpos.test/ http://{origin}/ @plugin=regex_remap.so @pparam=rr_userpos.conf",
             f"map http://pwonly.test/ http://{origin}/ @plugin=regex_remap.so @pparam=rr_pwonly.conf",
             f"map http://chain.test/ http://{origin}/ @plugin=regex_remap.so @pparam=rr_noslash.conf "
             "@plugin=header_rewrite.so @pparam=hr_redirect.conf",
@@ -180,12 +177,6 @@ def test_regex_remap_userinfo_injection(ats_factory: ATSFactory, services: Servi
         assert "HTTP/1.1 403" in extra_at, extra_at
         assert "SECONDARY" not in extra_at, extra_at
 
-    skipped_rule = _get(_ats, _curl, "userpos.test", f"/api@127.0.0.1:{_secondary.port}/x?y")
-    assert "HTTP/1.1 403" in skipped_rule, skipped_rule
-    assert "SECONDARY" not in skipped_rule, skipped_rule
-    fallback = _get(_ats, _curl, "userpos.test", "/api/foo")
-    assert "HTTP/1.1 200 OK" in fallback and "PRIMARY" in fallback, fallback
-
     chained = _get(_ats, _curl, "chain.test", f"/api@127.0.0.1:{_secondary.port}/x")
     assert "HTTP/1.1 403" in chained, chained
     assert "Location:" not in chained, chained
@@ -196,5 +187,14 @@ def test_regex_remap_userinfo_injection(ats_factory: ATSFactory, services: Servi
 
     wait_for_file_lines(_ats.diags_log, "capture injected userinfo into the authority", 1)
     wait_for_file_lines(_ats.diags_log, "can't parse substituted URL string", 1)
-    wait_for_file_lines(_ats.diags_log, "substitution before '@' in the authority", 1)
-    wait_for_metric(_ats, "plugin.regex_remap.userinfo_refused", 9)
+    wait_for_metric(_ats, "plugin.regex_remap.userinfo_refused", 8)
+
+    ats_userpos = ats_factory.create("ats-userpos", enable_cache=False)
+    ats_userpos.write_config_file(
+        "rr_userpos.conf", f"^/api(.*)$ http://ops$1@127.0.0.1:{_primary.port}/\n^/api(.*)$ http://127.0.0.1:{_primary.port}$1\n"
+    )
+    ats_userpos.remap_config.add_line(
+        f"map http://userpos.test/ http://127.0.0.1:{_primary.port}/ @plugin=regex_remap.so @pparam=rr_userpos.conf"
+    )
+    ats_userpos.expect_start_failure(r"substitution before '@' in the authority")
+    ats_userpos.start()
