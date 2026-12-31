@@ -171,6 +171,9 @@ process_filter_opt(url_mapping *mp, const BUILD_TABLE_INFO *bti, char *errStrBuf
       ;
     }
     errStr = remap_validate_filter_args(rpp, bti->argv, bti->argc, errStrBuf, errStrBufSize, bti->behavior_policy);
+    if (errStr != nullptr) {
+      return errStr;
+    }
   }
 
   for (rp = bti->rules_list; rp; rp = rp->next) {

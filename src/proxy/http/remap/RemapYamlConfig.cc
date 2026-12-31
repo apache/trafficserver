@@ -596,6 +596,9 @@ process_yaml_filter_opt(url_mapping *mp, const YAML::Node &node, const BUILD_TAB
       ;
     }
     errata = remap_validate_yaml_filter_args(rpp, node["acl_filter"], bti->behavior_policy);
+    if (!errata.is_ok()) {
+      return errata;
+    }
   }
 
   for (rp = bti->rules_list; rp; rp = rp->next) {

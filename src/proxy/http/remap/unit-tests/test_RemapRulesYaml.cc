@@ -194,6 +194,36 @@ SCENARIO("Parsing UrlRewrite", "[proxy][remap]")
       REQUIRE(urlmap.getMapping()->filter->src_ip_array[0].match_all_addresses);
     }
   }
+  GIVEN("A rule with an invalid address in its own ACL and an active named filter")
+  {
+    std::unique_ptr<UrlRewrite> urlrw = std::make_unique<UrlRewrite>();
+    urlrw->set_remap_yaml(true);
+
+    std::string config = R"RMCFG(
+      remap:
+        - define_filter:
+            deny_methods:
+               action: deny
+               method: DELETE
+        - activate_filter: deny_methods
+        - type: map
+          from:
+            url: https://h1.example.com
+          to:
+            url: https://h2.example.com
+          acl_filter:
+            action: allow
+            src_ip: 192.0.2.0/33
+  )RMCFG";
+
+    auto           cpath = write_test_remap(config, "invalid-acl");
+    ts::PostScript file_cleanup([&]() -> void { std::filesystem::remove(cpath.c_str()); });
+
+    THEN("the configuration is refused")
+    {
+      REQUIRE(urlrw->BuildTable(cpath.c_str()) == TS_ERROR);
+    }
+  }
   GIVEN("map_with_recv_port keyword with a special URL scheme for Unix Domain Socket")
   {
     std::unique_ptr<UrlRewrite> urlrw = std::make_unique<UrlRewrite>();
