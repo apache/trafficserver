@@ -789,12 +789,89 @@ OperatorSkipRemap::exec(const Resources &res) const
 }
 
 // OperatorRMHeader
+void
+OperatorRMHeader::initialize(Parser &p)
+{
+  OperatorHeaders::initialize(p);
+
+  // A field name is a token, which cannot contain '/', so a leading slash can
+  // only mean a pattern. Each check below rejects a pattern rule that would
+  // otherwise load but remove nothing, match the empty string, or ignore part
+  // of what the operator wrote.
+  if (_header.empty() || _header.front() != '/') {
+    return;
+  }
+  if (_header.size() < 3 || _header.back() != '/') {
+    throw std::runtime_error("rm-header pattern must be a non-empty /regex/: " + _header);
+  }
+  if (!p.get_value().empty()) {
+    throw std::runtime_error("rm-header takes nothing after the pattern " + _header + ": " + p.get_value());
+  }
+  if (get_oper_modifiers() & OPER_INV) {
+    throw std::runtime_error("rm-header does not support [I]");
+  }
+
+  std::string            error;
+  int                    erroffset = 0;
+  const std::string_view pattern   = std::string_view{_header}.substr(1, _header.size() - 2);
+
+  Regex name_pattern;
+
+  // Field names are case-insensitive, so the pattern is too.
+  if (!name_pattern.compile(pattern, error, erroffset, RE_CASE_INSENSITIVE)) {
+    throw std::runtime_error("rm-header pattern " + _header + " does not compile: " + error + " at offset " +
+                             std::to_string(erroffset));
+  }
+  // A pattern that matches the empty string matches every name, Host and the
+  // framing headers included, which is almost certainly a typo such as a
+  // trailing '|'. Test it the way exec does below, where any result other than
+  // a clean miss removes the field, so a pattern that errors here is refused
+  // too rather than loading and then removing every header.
+  RegexMatches probe;
+  if (name_pattern.exec(std::string_view{""}, probe) != RE_ERROR_NOMATCH) {
+    throw std::runtime_error("rm-header pattern " + _header + " matches every header name");
+  }
+  // Engaged only once every check has passed, because exec treats any result
+  // other than a clean miss as a match, and an uncompiled Regex would then
+  // remove every field.
+  _name_pattern.emplace(std::move(name_pattern));
+}
+
 bool
 OperatorRMHeader::exec(const Resources &res) const
 {
   TSMLoc field_loc, tmp;
 
-  if (res.bufp && res.hdr_loc) {
+  if (!res.bufp || !res.hdr_loc) {
+    return true;
+  }
+
+  if (_name_pattern) {
+    Dbg(pi_dbg_ctl, "OperatorRMHeader::exec() invoked on pattern %s", _header.c_str());
+    RegexMatches matches;
+
+    field_loc = TSMimeHdrFieldGet(res.bufp, res.hdr_loc, 0);
+    while (field_loc) {
+      // Take the next handle before destroying this field, so the walk never
+      // steps from a destroyed field.
+      tmp = TSMimeHdrFieldNext(res.bufp, res.hdr_loc, field_loc);
+
+      int         name_len = 0;
+      const char *name     = TSMimeHdrFieldNameGet(res.bufp, res.hdr_loc, field_loc, &name_len);
+      const int   rc       = _name_pattern->exec(std::string_view{name, static_cast<size_t>(name_len)}, matches);
+
+      // A match error, such as hitting the backtracking limit, removes the
+      // field: the rule exists to keep these headers out, and a client
+      // choosing the name must not be able to slip one past it. It is not
+      // logged as an error because the same client could then flood the log.
+      if (rc != RE_ERROR_NOMATCH) {
+        Dbg(pi_dbg_ctl, "   Deleting header %.*s (match result %d)", name_len, name, rc);
+        TSMimeHdrFieldDestroy(res.bufp, res.hdr_loc, field_loc);
+      }
+      TSHandleMLocRelease(res.bufp, res.hdr_loc, field_loc);
+      field_loc = tmp;
+    }
+  } else {
     Dbg(pi_dbg_ctl, "OperatorRMHeader::exec() invoked on %s", _header.c_str());
     field_loc = TSMimeHdrFieldFind(res.bufp, res.hdr_loc, _header.c_str(), _header.size());
     while (field_loc) {

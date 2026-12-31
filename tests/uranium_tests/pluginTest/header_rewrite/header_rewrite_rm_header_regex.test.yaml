@@ -1,0 +1,213 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+meta:
+  version: "1.0"
+
+urtest:
+  requires: {plugins: [header_rewrite.so]}
+  description: 'Verify header_rewrite rm-header removes every header whose name matches a regular expression'
+
+  server:
+    name: 'server'
+
+  client:
+    name: 'client'
+
+  ats:
+    name: 'ts'
+
+    copy_to_config_dir:
+      - 'rm_header_regex.conf'
+      - 'rm_header_regex_remap.conf'
+
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'header_rewrite'
+
+    plugin_config:
+      - 'header_rewrite.so rm_header_regex.conf'
+
+    remap_config:
+      - from: "http://www.example.com/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+      - from: "http://remap.example.com/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+        plugins:
+          - name: "header_rewrite.so"
+            args:
+              - "rm_header_regex_remap.conf"
+
+sessions:
+- transactions:
+
+  #############################################################################
+  # Every name matching a pattern is removed in any letter case, duplicates
+  # included, whether it is the first field, sits among other matches, or is
+  # one of a run long enough to span more than one block of header fields. A
+  # name with the family string after its start, or one that extends the
+  # family prefix without its trailing '-', is kept. The exact-name rm-header
+  # in the same rule removes every copy of its name and nothing longer.
+  #############################################################################
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /rm_header_regex/
+      headers:
+        fields:
+        - [ Host, www.example.com ]
+        - [ X-Internal-Trace, abc ]
+        - [ x-internal-user, bob ]
+        - [ X-Internals-Kept, yes ]
+        - [ X-Proxy-X-Internal-Kept, yes ]
+        - [ X-Client-Kept, yes ]
+        - [ uuid, rm-header-regex ]
+
+    proxy-request:
+      headers:
+        fields:
+        - [ X-Internal-Trace, { as: absent } ]
+        - [ x-internal-user, { as: absent } ]
+        - [ X-Internals-Kept, { value: "yes", as: equal } ]
+        - [ X-Proxy-X-Internal-Kept, { value: "yes", as: equal } ]
+        - [ X-Client-Kept, { value: "yes", as: equal } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ X-Amz-First, a ]
+        - [ Content-Length, "3" ]
+        - [ X-Amz-Request-Id, 4442587FB7D0A2F9 ]
+        - [ x-amz-id-2, vlR7PnpV2Ce81l0PRw6jlUpck7Jo5ZsQjryTjKlc5aLWGVHPZLj5NeC6qMa0emYBDXOo6QBU0Wo= ]
+        - [ X-AMZ-META-COLOR, blue ]
+        - [ x-amz-meta-dup, one ]
+        - [ x-amz-meta-dup, two ]
+        - [ X-Not-Amz-Prefixed, yes ]
+        - [ X-Foo-X-Amz-Kept, yes ]
+        - [ X-Origin-Debug, yes ]
+        - [ x-cache-DEBUG, yes ]
+        - [ X-Debug-Kept, yes ]
+        - [ X-Literal-Remove, one ]
+        - [ X-Server-Kept, yes ]
+        - [ x-literal-remove, two ]
+        - [ X-Literal-Remove-Kept, yes ]
+        - [ x-amz-meta-01, v ]
+        - [ x-amz-meta-02, v ]
+        - [ x-amz-meta-03, v ]
+        - [ x-amz-meta-04, v ]
+        - [ x-amz-meta-05, v ]
+        - [ x-amz-meta-06, v ]
+        - [ x-amz-meta-07, v ]
+        - [ x-amz-meta-08, v ]
+        - [ x-amz-meta-09, v ]
+        - [ x-amz-meta-10, v ]
+        - [ x-amz-meta-11, v ]
+        - [ x-amz-meta-12, v ]
+        - [ x-amz-meta-13, v ]
+        - [ x-amz-meta-14, v ]
+        - [ x-amz-meta-15, v ]
+        - [ x-amz-meta-16, v ]
+        - [ x-amz-meta-17, v ]
+        - [ x-amz-meta-18, v ]
+        - [ x-amz-meta-19, v ]
+        - [ x-amz-meta-20, v ]
+      content:
+        encoding: plain
+        data: xxx
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Amz-First, { as: absent } ]
+        - [ X-Amz-Request-Id, { as: absent } ]
+        - [ x-amz-id-2, { as: absent } ]
+        - [ X-AMZ-META-COLOR, { as: absent } ]
+        - [ x-amz-meta-dup, { as: absent } ]
+        - [ X-Not-Amz-Prefixed, { value: "yes", as: equal } ]
+        - [ X-Foo-X-Amz-Kept, { value: "yes", as: equal } ]
+        - [ X-Origin-Debug, { as: absent } ]
+        - [ x-cache-DEBUG, { as: absent } ]
+        - [ X-Debug-Kept, { value: "yes", as: equal } ]
+        - [ X-Literal-Remove, { as: absent } ]
+        - [ X-Literal-Remove-Kept, { value: "yes", as: equal } ]
+        - [ X-Server-Kept, { value: "yes", as: equal } ]
+        - [ x-amz-meta-01, { as: absent } ]
+        - [ x-amz-meta-02, { as: absent } ]
+        - [ x-amz-meta-03, { as: absent } ]
+        - [ x-amz-meta-04, { as: absent } ]
+        - [ x-amz-meta-05, { as: absent } ]
+        - [ x-amz-meta-06, { as: absent } ]
+        - [ x-amz-meta-07, { as: absent } ]
+        - [ x-amz-meta-08, { as: absent } ]
+        - [ x-amz-meta-09, { as: absent } ]
+        - [ x-amz-meta-10, { as: absent } ]
+        - [ x-amz-meta-11, { as: absent } ]
+        - [ x-amz-meta-12, { as: absent } ]
+        - [ x-amz-meta-13, { as: absent } ]
+        - [ x-amz-meta-14, { as: absent } ]
+        - [ x-amz-meta-15, { as: absent } ]
+        - [ x-amz-meta-16, { as: absent } ]
+        - [ x-amz-meta-17, { as: absent } ]
+        - [ x-amz-meta-18, { as: absent } ]
+        - [ x-amz-meta-19, { as: absent } ]
+        - [ x-amz-meta-20, { as: absent } ]
+
+  #############################################################################
+  # A pattern in a remap rule's header_rewrite configuration removes matching
+  # names from the client request at the remap hook and from the response.
+  #############################################################################
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /rm_header_regex_remap/
+      headers:
+        fields:
+        - [ Host, remap.example.com ]
+        - [ X-Remap-Internal-Trace, abc ]
+        - [ x-remap-internal-USER, bob ]
+        - [ X-Remap-Kept, yes ]
+        - [ uuid, rm-header-regex-remap ]
+
+    proxy-request:
+      headers:
+        fields:
+        - [ X-Remap-Internal-Trace, { as: absent } ]
+        - [ x-remap-internal-USER, { as: absent } ]
+        - [ X-Remap-Kept, { value: "yes", as: equal } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, "3" ]
+        - [ X-Goog-Generation, "1700000000000000" ]
+        - [ x-goog-hash, crc32c=abc ]
+        - [ X-Remap-Server-Kept, yes ]
+      content:
+        encoding: plain
+        data: xxx
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Goog-Generation, { as: absent } ]
+        - [ x-goog-hash, { as: absent } ]
+        - [ X-Remap-Server-Kept, { value: "yes", as: equal } ]
