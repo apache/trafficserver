@@ -340,6 +340,12 @@ CacheVC::openWriteCloseHeadDone(int event, Event *e)
     }
     od->writing_vec = false;
     if (!io.ok()) {
+      // Another writer of this object stores all of its alternates, so take out one whose body is not stored. A header-only
+      // update can stay, as its body was there before.
+      if (alternate_index >= 0 && (total_len || !f.update)) {
+        write_vector->remove(alternate_index, true);
+        alternate.clear();
+      }
       goto Lclose;
     }
     ink_assert(f.use_first_key);
