@@ -541,12 +541,30 @@ public:
   }
 
 private:
+  /// Wait until the disk thread has no write to finish, as it takes the stripe lock for that and the open could miss it.
+  static void
+  wait_for_disk(StripeSM *stripe)
+  {
+    constexpr int MAX_WAIT_MS = 10'000;
+
+    auto const is_writing = [stripe] {
+      SCOPED_MUTEX_LOCK(lock, stripe->mutex, this_ethread());
+      return stripe->is_io_in_progress() != 0;
+    };
+    int waited_ms = 0;
+    while (is_writing()) {
+      REQUIRE(waited_ms++ < MAX_WAIT_MS);
+      ink_hrtime_sleep(HRTIME_MSECONDS(1));
+    }
+  }
+
   void
   replace_writer()
   {
     CacheVC       *writer = _wt->vc;
     StripeSM      *stripe = writer->stripe;
     CacheKey const key    = writer->first_key;
+    wait_for_disk(stripe);
     {
       // With the lock held already, the abort cannot miss it and put the rest off.
       SCOPED_MUTEX_LOCK(lock, stripe->mutex, this_ethread());
