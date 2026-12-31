@@ -31,6 +31,8 @@
 #include "CacheVC.h"
 #include "CacheEvacuateDocVC.h"
 
+#include <filesystem>
+
 struct EvacuationBlock;
 
 // Compilation Options
@@ -149,6 +151,9 @@ extern CacheStatsBlock cache_rsb;
 
 // Global default volumes host record (initialized from proxy.config.cache.default_volumes)
 extern CacheHostRecord *default_volumes_host_rec;
+
+/// @return The file that has the disks that failed, which is kept over a restart.
+std::filesystem::path known_bad_disks_path();
 
 // Configuration
 extern int cache_config_dir_sync_frequency;

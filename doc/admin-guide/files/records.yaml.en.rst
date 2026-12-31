@@ -3736,10 +3736,10 @@ Cache Control
    When enabled (``1``), |TS| will remember which cache disks have been
    marked as failed through :ts:cv:`proxy.config.cache.max_disk_errors`,
    even after a restart.  A list of known bad cache disks is written to
-   ``localstatedir/known_bad_disks.txt``.  If you replace the known bad disks,
+   ``bad_disks.txt`` in the ``cachedir``.  If you replace the known bad disks,
    delete this file so that |TS| will use them in the cache again.
 
-   When disabled (``0``), |TS| will ignore ``known_bad_disks.txt``.
+   When disabled (``0``), |TS| will ignore ``bad_disks.txt``.
 
    This feature is disabled by default.
 
