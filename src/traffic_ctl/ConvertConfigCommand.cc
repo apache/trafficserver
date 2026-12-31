@@ -104,7 +104,7 @@ ConvertConfigCommand::convert_storage()
 {
   // Parse legacy storage.config.
   config::StorageParser                       storage_parser;
-  config::ConfigResult<config::StorageConfig> storage_result = storage_parser.parse(_input_file);
+  config::ConfigResult<config::StorageConfig> storage_result = storage_parser.parse_legacy_file(_input_file);
 
   if (!storage_result.ok()) {
     std::string error_msg = "Failed to parse storage config '" + _input_file + "'";

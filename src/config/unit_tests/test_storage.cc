@@ -28,6 +28,7 @@
 #include "config_test_temp_file.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "swoc/Errata.h"
 #include "tsutil/ts_diag_levels.h"
@@ -293,6 +294,24 @@ TEST_CASE("StorageParser::parse_content works without file I/O", "[storage][pars
 // Legacy storage.config parser
 // ============================================================================
 
+TEST_CASE("StorageParser::parse reads only YAML", "[storage][parser][legacy]")
+{
+  // traffic_server must not accept a legacy storage.config, whatever its name.
+  auto filename = GENERATE("storage.config", "storage.yaml");
+
+  CAPTURE(filename);
+
+  auto result = parse_file("/dev/sda\n/dev/sdb 10737418240\n", filename);
+  CHECK_FALSE(result.ok());
+}
+
+TEST_CASE("StorageParser::parse_legacy_file returns error for missing file", "[storage][legacy][storage_config]")
+{
+  StorageParser parser;
+  auto          result = parser.parse_legacy_file("/nonexistent/path/to/storage.config");
+  CHECK_FALSE(result.ok());
+}
+
 TEST_CASE("StorageParser parses legacy storage.config", "[storage][legacy][storage_config]")
 {
   static constexpr char STORAGE_CONFIG[] = "# comment line\n"
@@ -306,7 +325,7 @@ TEST_CASE("StorageParser parses legacy storage.config", "[storage][legacy][stora
 
   TempFile      file("storage.config", STORAGE_CONFIG);
   StorageParser parser;
-  auto          result = parser.parse(file.path());
+  auto          result = parser.parse_legacy_file(file.path());
 
   REQUIRE(result.ok());
   REQUIRE(result.value.spans.size() == 5);

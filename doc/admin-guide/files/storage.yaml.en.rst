@@ -204,6 +204,19 @@ assignment table consistent by maintaining the mapping from physical device to b
 Backwards Compatibility
 -----------------------
 
+``storage.config`` and ``volume.config`` are deprecated. When :file:`storage.yaml` is not in the
+configuration directory, |TS| still reads ``storage.config`` and the ``volume.config`` beside it, with a
+warning. |TS| refuses to start when :file:`storage.yaml` and either old file are both present. Convert them
+with :program:`traffic_ctl` from the configuration directory, check the result, then remove both old files:
+
+.. code-block:: bash
+
+    traffic_ctl config convert storage storage.config volume.config storage.yaml
+
+A missing ``volume.config`` is treated as no volumes. If ``storage.config`` was converted already and only
+``volume.config`` is left, move its volumes into the ``volumes`` section of :file:`storage.yaml` by hand,
+as in the example below.
+
 In previous versions of |TS| it was possible to have "exclusive" spans which were used by only one volume. This is
 now done by specifying the span in the volume and using a size of "100%".
 
