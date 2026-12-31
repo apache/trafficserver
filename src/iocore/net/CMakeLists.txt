@@ -189,6 +189,12 @@ if(BUILD_TESTING)
   if(TS_USE_QUIC)
     target_sources(test_net PRIVATE unit_tests/test_QUICTokenKeyConfig.cc)
   endif()
+  if(TS_HAS_QUICHE)
+    # OpenSSL native QUIC connect_re is a placeholder returning -ENOTSUP for
+    # outgoing connections and never calls CreateUDPSocket, so this test only
+    # exercises the change on quiche builds.
+    target_sources(test_net PRIVATE unit_tests/test_QUICNetProcessor.cc)
+  endif()
   if(TS_USE_QUIC OR TS_USE_QMUX)
     target_sources(test_net PRIVATE unit_tests/test_QUICStream.cc)
   endif()
