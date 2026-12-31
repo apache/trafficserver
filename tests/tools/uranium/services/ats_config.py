@@ -57,10 +57,64 @@ def write_yaml(path: Path, document: Any) -> None:
 
 
 def format_plugin_entry(entry: str | Mapping[str, Any]) -> str:
-    """Render one plugin.config entry."""
+    """Render one ``plugin_config`` entry as a command line: the plugin followed by its arguments."""
 
     if isinstance(entry, str):
         return entry
     if isinstance(entry, Mapping):
         return " ".join([str(entry["name"]), *(str(argument) for argument in entry.get("args", []))])
     raise ATSConfigError(f"Unsupported plugin_config entry: {entry!r}")
+
+
+def split_plugin_line(line: str) -> list[str]:
+    """Split a plugin command line into the plugin path and its arguments.
+
+    Tokens are separated by whitespace, a double-quoted token may contain
+    whitespace, and ``#`` starts a comment, so lines written for the old
+    plugin.config format keep the arguments they had there.
+
+    :param line: Plugin command line.
+    :returns: The plugin path followed by its arguments; empty for a blank or comment line.
+    """
+
+    tokens: list[str] = []
+    index = 0
+    while index < len(line):
+        if line[index].isspace():
+            index += 1
+            continue
+        if line[index] == "#":
+            break
+        if line[index] == '"':
+            end = line.find('"', index + 1)
+            if end < 0:
+                tokens.append(line[index + 1 :])
+                break
+            tokens.append(line[index + 1 : end])
+            index = end + 1
+            continue
+        end = index
+        while end < len(line) and not line[end].isspace() and line[end] != "#":
+            end += 1
+        tokens.append(line[index:end])
+        index = end
+    return tokens
+
+
+def plugin_yaml_document(entries: list[str | Mapping[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Build the plugin.yaml document that loads the given ``plugin_config`` entries in order.
+
+    :param entries: Plugin command lines or ``{name, args}`` mappings.
+    :returns: A plugin.yaml document with one ``plugins`` entry per non-blank entry.
+    """
+
+    plugins: list[dict[str, Any]] = []
+    for entry in entries:
+        tokens = split_plugin_line(format_plugin_entry(entry))
+        if not tokens:
+            continue
+        plugin: dict[str, Any] = {"path": tokens[0]}
+        if len(tokens) > 1:
+            plugin["params"] = tokens[1:]
+        plugins.append(plugin)
+    return {"plugins": plugins}

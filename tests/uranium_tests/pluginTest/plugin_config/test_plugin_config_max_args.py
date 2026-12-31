@@ -33,6 +33,7 @@ def test_plugin_config_line_with_max_args(ats: ATS, curl: Curl) -> None:
     :param curl: Transport-aware curl command runner.
     """
     filler = ["filler"] * (MAX_PLUGIN_ARGS - 2)
+    ats.use_legacy_plugin_config()
     ats.plugin_config.add_line(" ".join(["xdebug.so", *filler, "--enable=x-cache"]))
     ats.remap_config.add_line("map / http://127.0.0.1/ @plugin=generator.so")
     ats.start()
@@ -56,6 +57,7 @@ def test_plugin_config_line_over_max_args(ats: ATS, curl: Curl) -> None:
     :param curl: Transport-aware curl command runner.
     """
     filler = ["filler"] * (MAX_PLUGIN_ARGS - 2)
+    ats.use_legacy_plugin_config()
     ats.plugin_config.add_line(" ".join(["xdebug.so", *filler, "--enable=x-cache", "dropped"]))
     ats.remap_config.add_line("map / http://127.0.0.1/ @plugin=generator.so")
     ats.start()

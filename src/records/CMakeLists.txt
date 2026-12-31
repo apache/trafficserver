@@ -31,6 +31,7 @@ add_library(
     RecordsConfig.cc
     RecordsConfigUtils.cc
     RecRawStats.cc
+    LegacyConfigFiles.cc
     # Reload infrastructure
     ${CMAKE_SOURCE_DIR}/src/mgmt/config/ReloadCoordinator.cc
     ${CMAKE_SOURCE_DIR}/src/mgmt/config/ConfigReloadTrace.cc
