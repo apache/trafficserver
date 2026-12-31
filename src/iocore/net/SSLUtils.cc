@@ -304,7 +304,6 @@ static DbgCtl dbg_ctl_ssl_verify{"ssl_verify"};
 
 #if TS_HAS_TLS_SESSION_TICKET
 static bool ssl_context_enable_ticket_callback(SSL_CTX *ctx);
-static bool ssl_apply_sni_session_ticket_properties(SSL *ssl);
 static bool ssl_set_session_ticket_number(SSL *ssl, size_t num_tickets);
 #endif
 
@@ -465,8 +464,6 @@ ssl_verify_client_callback(int preverify_ok, X509_STORE_CTX *ctx)
   return preverify_ok;
 }
 
-static bool bind_session_id_context_to_verify_scope(SSL *ssl);
-
 #if HAVE_SSL_CREDENTIAL_NEW_RAW_PUBLIC_KEY
 // BoringSSL's SSL_set_custom_verify(), required to accept a client raw public key, replaces its
 // automatic X.509 chain verification entirely -- unlike the classic SSL_set_verify(),
@@ -625,6 +622,58 @@ ssl_client_offered_signature_algorithms(TLSSNISupport::ClientHello &client_hello
   return SSLFormatSignatureAlgorithms(algorithms);
 }
 
+#if HAVE_SSL_CTX_SET1_SERVER_CERT_TYPE
+/// Set the client certificate types @a ssl's connection accepts from the client credentials it trusts.
+/// @return false if they could not be set.
+static bool
+set_client_cert_types(SSL *ssl)
+{
+  // The list is set even where no raw public key is pinned, since a renegotiation can follow a
+  // handshake that pinned keys. The ClientHello extensions are parsed after the ClientHello callback
+  // returns, so the setting takes effect then. OpenSSL lets the client's preference order decide, so
+  // where a certificate is required and X.509 is not trusted, only raw public keys are offered;
+  // otherwise a client preferring X.509 would negotiate a type that is then refused. Where a
+  // certificate is optional, X.509 stays offered, so such a client can still go without one, as on
+  // BoringSSL.
+  static const unsigned char rpk_or_x509[] = {TLSEXT_cert_type_rpk, TLSEXT_cert_type_x509};
+  static const unsigned char rpk_only[]    = {TLSEXT_cert_type_rpk};
+  auto const                *trust         = client_trust(ssl);
+  bool const                 required      = (SSL_get_verify_mode(ssl) & SSL_VERIFY_FAIL_IF_NO_PEER_CERT) != 0;
+  bool                       ok            = true;
+
+  if (trust == nullptr || trust->rpk_keys == nullptr) {
+    ok = SSL_set1_client_cert_type(ssl, nullptr, 0);
+  } else if (trust->x509 || !required) {
+    ok = SSL_set1_client_cert_type(ssl, rpk_or_x509, sizeof(rpk_or_x509));
+  } else {
+    ok = SSL_set1_client_cert_type(ssl, rpk_only, sizeof(rpk_only));
+  }
+  if (!ok) {
+    SSLError("failed to set the accepted client cert types");
+  }
+  return ok;
+}
+#endif
+
+bool
+apply_sni_actions(SSL *ssl)
+{
+  if (auto *snis = TLSSNISupport::getInstance(ssl); snis == nullptr || snis->perform_sni_action(*ssl) != SSL_TLSEXT_ERR_OK) {
+    return false;
+  }
+#if TS_USE_RPK
+  if (!pin_client_rpk_to_global_set(ssl)) {
+    return false;
+  }
+#endif
+#if HAVE_SSL_CTX_SET1_SERVER_CERT_TYPE
+  if (!set_client_cert_types(ssl)) {
+    return false;
+  }
+#endif
+  return true;
+}
+
 #if HAVE_SSL_CTX_SET_CLIENT_HELLO_CB
 // Pausable callback
 static int
@@ -707,15 +756,9 @@ ssl_client_hello_callback(const SSL_CLIENT_HELLO *client_hello)
       return CLIENT_HELLO_ERROR;
     }
 #endif
-    int ret = snis->perform_sni_action(*s);
-    if (ret != SSL_TLSEXT_ERR_OK) {
+    if (!apply_sni_actions(s)) {
       return CLIENT_HELLO_ERROR;
     }
-#if TS_USE_RPK
-    if (!pin_client_rpk_to_global_set(s)) {
-      return CLIENT_HELLO_ERROR;
-    }
-#endif
 #if HAVE_SSL_CTX_SET1_SERVER_CERT_TYPE
     // OpenSSL negotiates RFC 7250 certificate types in tls_early_post_process_client_hello(), before
     // the certificate callback runs, from the lists the SSL copied out of the default "*" context at
@@ -737,32 +780,6 @@ ssl_client_hello_callback(const SSL_CLIENT_HELLO *client_hello)
       if (!SSL_CTX_get0_server_cert_type(matched_ctx, &cert_type, &cert_type_len) ||
           !SSL_set1_server_cert_type(s, cert_type, cert_type_len)) {
         SSLError("failed to apply the matched entry's server cert type negotiation");
-        return CLIENT_HELLO_ERROR;
-      }
-    }
-    // A client raw public key is accepted only on a connection that pins some, which is decided
-    // above; the list is set either way, since a renegotiation can follow a handshake that pinned keys.
-    // The ClientHello extensions are parsed after this callback returns, so the setting takes effect
-    // then. OpenSSL lets the client's preference order decide, so where a certificate is required and
-    // X.509 is not trusted, only raw public keys are offered; otherwise a client preferring X.509 would
-    // negotiate a type that is then refused. Where a certificate is optional, X.509 stays offered, so
-    // such a client can still go without one, as on BoringSSL.
-    {
-      static const unsigned char rpk_or_x509[] = {TLSEXT_cert_type_rpk, TLSEXT_cert_type_x509};
-      static const unsigned char rpk_only[]    = {TLSEXT_cert_type_rpk};
-      auto const                *trust         = client_trust(s);
-      bool const                 required      = (SSL_get_verify_mode(s) & SSL_VERIFY_FAIL_IF_NO_PEER_CERT) != 0;
-      bool                       ok            = true;
-
-      if (trust == nullptr || trust->rpk_keys == nullptr) {
-        ok = SSL_set1_client_cert_type(s, nullptr, 0);
-      } else if (trust->x509 || !required) {
-        ok = SSL_set1_client_cert_type(s, rpk_or_x509, sizeof(rpk_or_x509));
-      } else {
-        ok = SSL_set1_client_cert_type(s, rpk_only, sizeof(rpk_only));
-      }
-      if (!ok) {
-        SSLError("failed to set the accepted client cert types");
         return CLIENT_HELLO_ERROR;
       }
     }
@@ -1216,7 +1233,7 @@ ssl_set_session_ticket_number(SSL *ssl, size_t num_tickets)
 #endif
 }
 
-static bool
+bool
 ssl_apply_sni_session_ticket_properties(SSL *ssl)
 {
   auto snis = TLSSNISupport::getInstance(ssl);
@@ -1233,10 +1250,10 @@ ssl_apply_sni_session_ticket_properties(SSL *ssl)
 
   if (hints.ssl_ticket_enabled.has_value()) {
     if (hints.ssl_ticket_enabled.value() != 0) {
-      SSL_clear_options(ssl, SSL_OP_NO_TICKET);
+      ssl_set_session_ticket_enabled(ssl, true);
       Dbg(dbg_ctl_ssl_load, "Enabled session tickets due to sni.yaml override");
     } else {
-      SSL_set_options(ssl, SSL_OP_NO_TICKET);
+      ssl_set_session_ticket_enabled(ssl, false);
       num_tickets = 0;
       Dbg(dbg_ctl_ssl_load, "Disabled session tickets due to sni.yaml override");
     }
@@ -1810,6 +1827,21 @@ SSLMultiCertConfigLoader::_set_handshake_callbacks(SSL_CTX *ctx)
 }
 
 void
+ssl_set_session_ticket_enabled(SSL *ssl, bool is_enabled)
+{
+#if TS_HAS_OPENSSL_QUIC
+  if (SSL_is_quic(ssl) == 1) {
+    return;
+  }
+#endif
+  if (is_enabled) {
+    SSL_clear_options(ssl, SSL_OP_NO_TICKET);
+  } else {
+    SSL_set_options(ssl, SSL_OP_NO_TICKET);
+  }
+}
+
+void
 setClientCertLevel(SSL *ssl, uint8_t certLevel)
 {
   SSLConfig::scoped_config params;
@@ -1855,7 +1887,7 @@ setClientCertLevel(SSL *ssl, uint8_t certLevel)
    @return false if the context could not be established, in which case the caller must fail the
      handshake rather than proceed with one that would permit resumption across scopes.
  */
-static bool
+bool
 bind_session_id_context_to_verify_scope(SSL *ssl)
 {
   auto *tbs = TLSBasicSupport::getInstance(ssl);
@@ -1905,16 +1937,22 @@ bind_session_id_context_to_verify_scope(SSL *ssl)
       return true;
     }
     // Otherwise proxy.config.ssl.CA.cert.filename applies, digested when that configuration loaded.
-    SSLConfig::scoped_config params;
+    TLSBasicSupport::ClientCAScope scope;
 
-    if (params->clientCADigestFailed) {
+    if (auto const &pinned = tbs->get_pinned_client_ca_scope(); pinned.has_value()) {
+      scope = *pinned;
+    } else {
+      SSLConfig::scoped_config params;
+
+      scope = {params->clientCADigest, params->clientCADigestFailed};
+    }
+    if (scope.has_failed) {
       return false;
     }
-    if (params->clientCADigest.has_value()) {
-      update(params->clientCADigest->data(), params->clientCADigest->size());
-      return true;
+    // Where no global bundle is configured, there is no trust-anchor term to add.
+    if (scope.digest.has_value()) {
+      update(scope.digest->data(), scope.digest->size());
     }
-    // No global bundle is configured, so there is no trust-anchor term to add.
     return true;
   };
 

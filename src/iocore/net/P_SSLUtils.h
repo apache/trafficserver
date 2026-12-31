@@ -111,6 +111,26 @@ void NetVCDetach(SSL *ssl);
 // QUICNetVConnection; use cast_to_derived() only where the type is known.
 NetVConnection *NetVCAccess(const SSL *ssl);
 
+/** Set whether a connection uses session tickets, for its SSL_OP_NO_TICKET option.
+
+    Safe to call from a TLS library callback. OpenSSL's QUIC implementation holds a lock while it runs
+    the callbacks, and its SSL_set_options() and SSL_clear_options() take the same lock, so calling them
+    there would block the thread forever. This leaves the option of such a connection alone, and
+    ssl_callback_session_ticket() ignores the tickets a client offers where they are disabled.
+
+    @param ssl The connection to change.
+    @param is_enabled Whether the connection uses session tickets.
+ */
+void ssl_set_session_ticket_enabled(SSL *ssl, bool is_enabled);
+
+#if TS_HAS_TLS_SESSION_TICKET
+/** Apply the session ticket settings that sni.yaml has for @a ssl's connection.
+
+    @return false if a setting could not be applied, in which case the caller must fail the handshake.
+ */
+bool ssl_apply_sni_session_ticket_properties(SSL *ssl);
+#endif
+
 void setClientCertLevel(SSL *ssl, uint8_t certLevel);
 void setClientCertCACerts(SSL *ssl, const char *file, const char *dir);
 
@@ -153,6 +173,27 @@ bool setClientTrust(SSL *ssl, ClientTrust *trust);
     @return false if the handshake must fail.
  */
 bool applySNISettingsAfterCertHooks(SSL *ssl);
+
+/** Run the sni.yaml actions for the server name of @a ssl's connection, then settle which client
+    credentials it accepts.
+
+    Call it once for a ClientHello, from the TLS library's ClientHello callback, after recording the
+    server name in the connection's TLSSNISupport.
+
+    @return false if an action refused the connection or a setting could not be applied, in which case
+      the caller must fail the handshake.
+ */
+bool apply_sni_actions(SSL *ssl);
+
+/** Bind the sessions @a ssl's connection creates or resumes to its client verification scope, so that
+    one accepted under one sni.yaml policy does not resume under another.
+
+    Call it from the TLS library's ClientHello callback, after apply_sni_actions() and the
+    TS_EVENT_SSL_CLIENT_HELLO hooks.
+
+    @return false if the handshake must fail.
+ */
+bool bind_session_id_context_to_verify_scope(SSL *ssl);
 
 /** Digest the client CA scope named by @a file and @a dir, for the session id context.
 

@@ -196,8 +196,8 @@ verify_client_rpk_ca                     Inbound   The PEM file containing the r
                                                    reload` takes effect for new handshakes, and a TLS session a client
                                                    authenticated under the old set cannot be resumed under the new one.
 
-                                                   A ``verify_client`` action does not reach an HTTP/3 connection, so neither this
-                                                   nor ``verify_client_ca_certs`` applies there; see
+                                                   When |TS| is built with quiche, a ``verify_client`` action does not reach an HTTP/3
+                                                   connection, so neither this nor ``verify_client_ca_certs`` applies there; see
                                                    :ts:cv:`proxy.config.ssl.CA.rpk.filename` for what does.
 
                                                    Only available in builds linked against a TLS library with RFC 7250 support.
@@ -225,7 +225,8 @@ ssl_ticket_enabled                       Inbound   Specifies an override to the 
                                                    :ts:cv:`proxy.config.ssl.server.session_ticket.enable`
                                                    :file:`records.yaml` configuration. Set this to :code:`1` to enable
                                                    session tickets or :code:`0` to disable them for matching inbound TLS
-                                                   connections.
+                                                   connections. On HTTP/3 with OpenSSL's QUIC, :code:`0` disables them but
+                                                   :code:`1` does not enable them where the global setting disables them.
 
 ssl_ticket_number                        Inbound   Specifies an override to the global
                                                    :ts:cv:`proxy.config.ssl.server.session_ticket.number`
@@ -269,6 +270,9 @@ valid_tls_version_max_in                 Inbound   This specifies the maximum TL
                                                    1.1.0 and later and BoringSSL. Older versions of OpenSSL do not provide a hook early enough to update
                                                    the SSL object.  It is a syntax error for |TS| built against earlier versions.
 
+                                                   HTTP/3 uses TLSv1.3 only, so with OpenSSL's QUIC, HTTP/3 connections are refused if this
+                                                   excludes TLSv1_3.
+
 valid_tls_versions_in                    Inbound   Deprecated. This specifies the list of TLS protocols that will be offered to user agents during
                                                    the TLS negotiation.  This replaces the global settings in
                                                    :ts:cv:`proxy.config.ssl.TLSv1`, :ts:cv:`proxy.config.ssl.TLSv1_1`,
@@ -277,6 +281,9 @@ valid_tls_versions_in                    Inbound   Deprecated. This specifies th
                                                    should offer to the client when using this key.  This key is only valid for OpenSSL
                                                    1.1.0 and later and BoringSSL. Older versions of OpenSSL do not provide a hook early enough to update
                                                    the SSL object.  It is a syntax error for |TS| built against earlier versions.
+
+                                                   HTTP/3 uses TLSv1.3 only, so with OpenSSL's QUIC, HTTP/3 connections are refused if this
+                                                   excludes TLSv1_3.
 
 client_cert                              Outbound  The file containing the client certificate to use for the outbound connection.
 

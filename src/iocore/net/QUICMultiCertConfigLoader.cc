@@ -51,6 +51,8 @@ QUICCertConfig::reconfigure(ConfigContext ctx)
   SSLConfig::scoped_config params;
   SSLCertLookup           *lookup = new SSLCertLookup();
 
+  lookup->client_ca_scope = {params->clientCADigest, params->clientCADigestFailed};
+
   CfgLoadInProgress(ctx, "(quic) %s loading ...", params->configFilePath);
 
   QUICMultiCertConfigLoader loader(params);
@@ -132,6 +134,11 @@ remember_quic_sni(SSL *ssl, std::string_view servername)
     return;
   }
 
+  // First, since the SNI actions depend on it.
+  if (auto *snis = TLSSNISupport::getInstance(ssl); snis != nullptr) {
+    snis->set_sni_server_name(servername);
+  }
+
   auto const index = quic_sni_ex_data_index();
   if (index < 0) {
     return;
@@ -146,10 +153,6 @@ remember_quic_sni(SSL *ssl, std::string_view servername)
     }
   }
   stored->assign(servername);
-
-  if (auto *snis = TLSSNISupport::getInstance(ssl); snis != nullptr) {
-    snis->set_sni_server_name(servername);
-  }
 }
 
 bool
@@ -212,6 +215,40 @@ select_quic_sni_context(SSL *ssl, std::string_view servername)
   return true;
 }
 
+/** Verify the client of @a ssl against the global client CA of the current configuration.
+
+    The connection inherits the SSL_CTX the listener was created with, which a configuration reload does not
+    replace, and SSL_set_SSL_CTX() does nothing on a QUIC connection. The CA's scope is taken from the same
+    configuration: when a reload fails to replace it, SSLConfig already has the scope of the new CA.
+
+    @return false if the CA could not be set, in which case the caller must fail the handshake.
+ */
+bool
+use_current_client_ca(SSL *ssl)
+{
+  QUICCertConfig::scoped_config lookup;
+  shared_SSL_CTX const          ctx = lookup ? lookup->defaultContext() : nullptr;
+
+  if (ctx == nullptr || SSL_set1_verify_cert_store(ssl, SSL_CTX_get_cert_store(ctx.get())) != 1) {
+    Dbg(dbg_ctl_quic, "failed to set the current client CA on ssl=%p", ssl);
+    return false;
+  }
+
+  if (auto *tbs = TLSBasicSupport::getInstance(ssl); tbs != nullptr) {
+    tbs->pin_client_ca_scope(lookup->client_ca_scope);
+  }
+
+  // The names sent to the client when a certificate is requested. Where the configuration has none, this
+  // is an empty list rather than nullptr, which would select the listener's.
+  STACK_OF(X509_NAME) *names = SSL_dup_CA_list(SSL_CTX_get_client_CA_list(ctx.get()));
+  if (names == nullptr) {
+    return false;
+  }
+  SSL_set_client_CA_list(ssl, names);
+
+  return true;
+}
+
 std::string_view
 servername_from_client_hello(SSL *ssl)
 {
@@ -243,7 +280,7 @@ servername_from_client_hello(SSL *ssl)
 }
 
 int
-quic_client_hello_callback(SSL *ssl, int *, void *)
+quic_client_hello_callback(SSL *ssl, int *al, void *)
 {
   // OpenSSL can process the ClientHello before SSL_accept_connection() hands the connection to ATS.
   // Retry once the QUIC NetVC exists so that it can run the ClientHello hooks.
@@ -251,14 +288,33 @@ quic_client_hello_callback(SSL *ssl, int *, void *)
   if (vc == nullptr) {
     return SSL_CLIENT_HELLO_RETRY;
   }
+
+  auto const servername = servername_from_client_hello(ssl);
+
+  // Once the hooks have finished, OpenSSL calls back only for the ClientHello after a
+  // HelloRetryRequest. The SNI actions ran for the first ClientHello, so the second must name the same
+  // server (RFC 8446 section 4.1.2).
+  if (vc->finished_client_hello_hooks() && servername != std::string_view{vc->get_sni_server_name()}) {
+    Dbg(dbg_ctl_quic, "rejecting a ClientHello after a HelloRetryRequest that changes the server name");
+    *al = SSL_AD_ILLEGAL_PARAMETER;
+    return SSL_CLIENT_HELLO_ERROR;
+  }
+  remember_quic_sni(ssl, servername);
+
+  // OpenSSL also calls back while a ClientHello hook is paused and once it resumes, by which time the
+  // actions have run.
+  if (!vc->calledHooks(TS_EVENT_SSL_CLIENT_HELLO) && (!use_current_client_ca(ssl) || !apply_sni_actions(ssl))) {
+    return SSL_CLIENT_HELLO_ERROR;
+  }
   if (int const result = vc->run_client_hello_hooks(ssl); result != SSL_CLIENT_HELLO_SUCCESS) {
     return result;
   }
+  if (!select_quic_sni_context(ssl, servername)) {
+    return SSL_CLIENT_HELLO_ERROR;
+  }
 
-  auto const servername = servername_from_client_hello(ssl);
-  remember_quic_sni(ssl, servername);
-
-  return select_quic_sni_context(ssl, servername) ? SSL_CLIENT_HELLO_SUCCESS : SSL_CLIENT_HELLO_ERROR;
+  // The last point before OpenSSL looks up the session it was asked to resume.
+  return bind_session_id_context_to_verify_scope(ssl) ? SSL_CLIENT_HELLO_SUCCESS : SSL_CLIENT_HELLO_ERROR;
 }
 
 int
@@ -296,7 +352,7 @@ QUICMultiCertConfigLoader::_set_handshake_callbacks(SSL_CTX *ctx)
   SSL_CTX_set_client_hello_cb(ctx, quic_client_hello_callback, nullptr);
   SSL_CTX_set_tlsext_servername_callback(ctx, quic_servername_callback);
   // These replace ssl_client_hello_callback() and ssl_cert_callback() rather than wrapping them, so
-  // the certificate types negotiated for raw public keys stay those of the default entry the
+  // the server certificate types negotiated for raw public keys stay those of the default entry the
   // connection started on; see the ssl_multicert.yaml docs.
   SSL_CTX_set_cert_cb(
     ctx,
@@ -305,7 +361,23 @@ QUICMultiCertConfigLoader::_set_handshake_callbacks(SSL_CTX *ctx)
       auto const  sni        = servername == nullptr ? std::string_view{} : std::string_view{servername};
       remember_quic_sni(ssl, sni);
 
-      return select_quic_sni_context(ssl, sni) ? 1 : 0;
+      if (!select_quic_sni_context(ssl, sni)) {
+        return 0;
+      }
+    // Unlike applySNISettingsAfterCertHooks(), this leaves the client CA alone. Selecting the context did not
+    // discard the one the SNI actions loaded, and loading its file again could install a different CA than
+    // the one the session is bound to.
+#if TS_HAS_TLS_SESSION_TICKET
+      if (!ssl_apply_sni_session_ticket_properties(ssl)) {
+        return 0;
+      }
+#endif
+
+      // As with TLS over TCP, a connection whose sni.yaml client CA could not be loaded is refused even
+      // where a client certificate is not requested.
+      auto const *tbs = TLSBasicSupport::getInstance(ssl);
+
+      return tbs == nullptr || tbs->verify_scope_digest_failed() ? 0 : 1;
     },
     nullptr);
 }

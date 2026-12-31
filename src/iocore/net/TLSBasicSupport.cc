@@ -168,7 +168,8 @@ void
 TLSBasicSupport::clear()
 {
   this->_verify_scope_digest.reset();
-  this->_verify_scope_digest_failed   = false;
+  this->_verify_scope_digest_failed = false;
+  this->_pinned_client_ca_scope.reset();
   this->_tls_handshake_begin_time     = 0;
   this->_tls_handshake_end_time       = 0;
   this->_tls_handshake_bytes_measured = false;
@@ -435,6 +436,18 @@ std::optional<TLSBasicSupport::VerifyScopeDigest> const &
 TLSBasicSupport::get_verify_scope_digest() const
 {
   return this->_verify_scope_digest;
+}
+
+void
+TLSBasicSupport::pin_client_ca_scope(ClientCAScope const &scope)
+{
+  this->_pinned_client_ca_scope = scope;
+}
+
+std::optional<TLSBasicSupport::ClientCAScope> const &
+TLSBasicSupport::get_pinned_client_ca_scope() const
+{
+  return this->_pinned_client_ca_scope;
 }
 
 void
