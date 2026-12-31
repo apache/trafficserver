@@ -365,6 +365,34 @@ vary_on_two_lines(HTTPInfo &info)
   info.request_get()->value_set(VARIANT_FIELD, "cached");
 }
 
+/** An HTTP doc with two alternates, unmarshalled as handleReadDone leaves it. The doc has the body of the first, whose key is
+    @a resident. The second is for a request with the variant field, and its body is stored under @a other. */
+Ptr<IOBufferData>
+make_two_alternate_doc(CacheKey const &first_key, CacheKey resident, CacheKey other)
+{
+  CacheHTTPInfoVector alternates;
+  for (bool is_resident : {true, false}) {
+    CacheHTTPInfo info;
+    info.create();
+    build_hdrs(info, TEST_URL);
+    vary_on_two_lines(info);
+    if (is_resident) {
+      info.request_get()->field_delete(VARIANT_FIELD);
+    }
+    info.object_key_set(is_resident ? resident : other);
+    info.object_size_set(BODY_LEN);
+    alternates.insert(&info);
+  }
+
+  int const         hlen = alternates.marshal_length();
+  Ptr<IOBufferData> data = new_doc_buffer();
+  Doc              *doc  = init_doc(data, first_key, resident, hlen);
+  REQUIRE(alternates.marshal(doc->hdr(), hlen) == hlen);
+  alternates.clear();
+  REQUIRE(CacheVC::unmarshal_http_info(doc, data));
+  return data;
+}
+
 struct Entry {
   Dir        dir;
   Dir const *last_collision = nullptr;
@@ -1173,6 +1201,57 @@ OpenReadStartHeadTest::add_cases()
       EXPECT((*reader)->calls == 1);
       EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ);
       EXPECT(ts::Metrics::Counter::load(cache_rsb.read_invalid) == *invalid);
+    });
+  }
+
+  // 8b. The alternate that is selected has no body, and the search for that reads the document of another object, whose
+  // directory entry looks the same. So the alternate is dropped, and the one whose body is in the old head gets an entry of
+  // its own, for that head and not for the other object.
+  {
+    auto key      = std::make_shared<CacheKey>();
+    auto resident = std::make_shared<CacheKey>();
+    auto reader   = std::make_shared<Reader *>();
+    auto head     = std::make_shared<Entry>();
+    begin("8b resident alternate, after a collision");
+    then([=, this] {
+      CacheKey other, foreign;
+      for (CacheKey *k : {key.get(), resident.get(), &other, &foreign}) {
+        rand_CacheKey(k);
+      }
+      *head                       = insert_entry(_stripe, *key, next_block());
+      Entry const       collision = insert_entry(_stripe, other, next_block());
+      Ptr<IOBufferData> data      = make_two_alternate_doc(*key, *resident, other);
+      Ptr<IOBufferData> wrong     = make_http_doc(foreign);
+      {
+        SCOPED_MUTEX_LOCK(lock, _stripe->mutex, this_ethread());
+        // Nothing is on disk at these entries. The second put is for a RAM cache that only admits what it has seen before.
+        for (int i = 0; i < 2; ++i) {
+          _stripe->ram_cache->put(&other, wrong.get(), reinterpret_cast<Doc *>(wrong->data())->len, false,
+                                  dir_offset(&collision.dir));
+          _stripe->ram_cache->put(resident.get(), data.get(), reinterpret_cast<Doc *>(data->data())->len, false,
+                                  dir_offset(&head->dir));
+        }
+      }
+      *reader = new_reader(_stripe);
+      start_head(*reader, *key, *head, data, _variant_request.request_get());
+    });
+    wait_for([=] { return (*reader)->calls > 0; }, "the read to drop the alternate");
+    then([=, this] {
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ_FAILED);
+      EXPECT((*reader)->result == -ECACHE_ALT_MISS);
+      // With any other entry the next read would be of a block that was never written.
+      REQUIRE(probe_offset(_stripe, *resident) == dir_offset(&head->dir));
+
+      HttpCacheKey http_key;
+      http_key.hash = *key;
+      *reader       = new_reader(_stripe);
+      cacheProcessor.open_read(*reader, &http_key, _request.request_get(), &_params);
+    });
+    wait_for([=] { return (*reader)->calls > 0; }, "the read of the other alternate");
+    then([=, this] {
+      EXPECT((*reader)->calls == 1);
+      EXPECT((*reader)->event == CACHE_EVENT_OPEN_READ);
     });
   }
 
