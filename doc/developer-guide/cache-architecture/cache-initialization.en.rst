@@ -68,9 +68,9 @@ from the cache key to a specific stripe.
 
 :term:`Cache stripe <cache stripe>` assignment setup is done once all stripes have initialized (that
 is, all stripe header read operations have completed). There is an instance of
-:cpp:class:`CacheHostRecord` for each line in :file:`hosting.config` and one generic instance
+:cpp:class:`CacheHostRecord` for each rule in :file:`hosting.yaml` and one generic instance
 (:member:`Cache::hosttable`) for all cache volumes that are not explicitly assigned. If
-:file:`hosting.config` is empty then all cache volumes will be in the generic record.
+:file:`hosting.yaml` has no rules and no default volumes then all cache volumes will be in the generic record.
 
 :func:`build_vol_hash_table` in :ts:git:`src/iocore/cache/Cache.cc` does the work of setting up the
 stripe assignment and is called for each :class:`CacheHostRecord` and the generic host record. The

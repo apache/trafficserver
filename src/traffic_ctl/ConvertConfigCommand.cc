@@ -22,9 +22,11 @@
 */
 
 #include "ConvertConfigCommand.h"
+#include "TrafficCtlStatus.h"
 #include "config/ssl_multicert.h"
 #include "config/storage.h"
 #include "config/plugin_config.h"
+#include "config/hosting.h"
 
 #include <fstream>
 #include <iostream>
@@ -60,6 +62,14 @@ ConvertConfigCommand::ConvertConfigCommand(ts::Arguments *args) : CtrlCommand(ar
     _output_file   = convert_args[1];
     _skip_disabled = args->get("skip-disabled");
     _invoked_func  = [this]() { convert_plugin_config(); };
+  } else if (args->get("hosting")) {
+    auto const &convert_args = args->get("hosting");
+    if (convert_args.size() < 2) {
+      throw std::invalid_argument("hosting requires <input_file> <output_file>");
+    }
+    _input_file   = convert_args[0];
+    _output_file  = convert_args[1];
+    _invoked_func = [this]() { convert_hosting(); };
   } else {
     throw std::invalid_argument("Unsupported config type for conversion");
   }
@@ -188,6 +198,41 @@ ConvertConfigCommand::convert_plugin_config()
       return;
     }
     out << serialized << '\n';
+    out.close();
+    _printer->write_output("Converted " + _input_file + " -> " + _output_file);
+  }
+}
+
+void
+ConvertConfigCommand::convert_hosting()
+{
+  config::HostingParser                       parser;
+  config::ConfigResult<config::HostingConfig> result = parser.parse(_input_file);
+
+  if (!result.ok()) {
+    std::string error_msg = "Failed to parse input file '" + _input_file + "'";
+    for (auto const &annotation : result.errata) {
+      error_msg += "\n  ";
+      error_msg += std::string(annotation.text());
+    }
+    _printer->write_output(error_msg);
+    App_Exit_Status_Code = CTRL_EX_ERROR;
+    return;
+  }
+
+  config::HostingMarshaller marshaller;
+  std::string const         yaml_output = marshaller.to_yaml(result.value);
+
+  if (_output_file == "-") {
+    std::cout << yaml_output << '\n';
+  } else {
+    std::ofstream out(_output_file);
+    if (!out) {
+      _printer->write_output("Failed to open output file '" + _output_file + "' for writing");
+      App_Exit_Status_Code = CTRL_EX_ERROR;
+      return;
+    }
+    out << yaml_output << '\n';
     out.close();
     _printer->write_output("Converted " + _input_file + " -> " + _output_file);
   }

@@ -73,7 +73,7 @@ def reload_hosting_configuration(*, _ats: ATS) -> None:
 
 
 def test_cache_config_reload(ats: ATS) -> None:
-    """Reload cache.config and hosting.config after each file changes.
+    """Reload cache.config and hosting.yaml after each file changes.
 
     :param ats: Traffic Server instance configured or queried by this step.
     """

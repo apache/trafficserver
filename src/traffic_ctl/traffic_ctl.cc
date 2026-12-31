@@ -243,6 +243,10 @@ try {
     .add_example_usage("traffic_ctl config convert plugin_config plugin.config plugin.yaml")
     .add_example_usage("traffic_ctl config convert plugin_config plugin.config -  # output to stdout")
     .add_option("--skip-disabled", "", "Omit commented-out (disabled) plugins from the output");
+  convert_command.add_command("hosting", "Convert hosting.config to hosting.yaml", "", 2, Command_Execute)
+    .add_example_usage("traffic_ctl config convert hosting <input_file> <output_file>")
+    .add_example_usage("traffic_ctl config convert hosting hosting.config hosting.yaml")
+    .add_example_usage("traffic_ctl config convert hosting hosting.config -  # output to stdout");
 
   // host commands
   host_command.add_command("status", "Get one or more host statuses", "", MORE_THAN_ZERO_ARG_N, Command_Execute)

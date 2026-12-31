@@ -38,7 +38,7 @@ Data Structures
 .. class:: CacheHostTable
 
    A container that maps from a FQDN to a :class:`CacheHostRecord`. This is constructed from
-   the contents of :file:`hosting.config`.
+   the contents of :file:`hosting.yaml`.
 
    .. function:: void Match(char const * fqdn, int len, CacheHostResult * result)
 
@@ -52,7 +52,7 @@ Data Structures
 
 .. class:: CacheHostRecord
 
-   A cache hosting record from :file:`hosting.config`.
+   A cache hosting record from :file:`hosting.yaml`.
 
    .. member:: CacheVol ** cp
 
@@ -472,7 +472,7 @@ Data Structures
    .. member:: CacheHostRecord hosttable
 
       A generic class:`CacheHostRecord` that contains all cache volumes that are not explicitly
-      assigned in :file:`hosting.config`.
+      assigned in :file:`hosting.yaml`.
 
    .. function:: StripeSM * key_to_stripe(CryptoHash * key, const char * host, int host_len)
 

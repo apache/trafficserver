@@ -67,7 +67,7 @@ def touch_all_config_files(*, _ats: ATS) -> None:
         "ip_allow.yaml",
         "parent.config",
         "cache.config",
-        "hosting.config",
+        "hosting.yaml",
         "splitdns.config",
         "logging.yaml",
         "sni.yaml",

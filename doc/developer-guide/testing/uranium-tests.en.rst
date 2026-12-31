@@ -538,7 +538,7 @@ The ``urtest`` section configures the test environment:
   - **records_config**: Dictionary of records.config settings
   - **remap_config**: List of remap rules (string or dict format)
   - **cache_config**: List of cache.config rules
-  - **hosting_config**: List of hosting.config rules
+  - **hosting_yaml**: :file:`hosting.yaml` content as a mapping
   - **environment**: Dictionary of environment variables for the ATS process
   - **copy_to_config_dir**: List of files/directories to copy to ATS config directory
   - **log_validation**: Log validation rules for ``traffic_out`` and ``diags_log``

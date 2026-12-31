@@ -113,7 +113,7 @@ a volume is done via the construction of an instance of :cpp:class:`CacheVC`
 which receives the object stream. For tiered storage, the same thing is done
 for each target volume.
 
-For cache volume overrides (via :file:`hosting.config`) this same process is
+For cache volume overrides (via :file:`hosting.yaml`) this same process is
 used except with only the volumes stripes contained within the specified cache
 volume.
 
@@ -134,7 +134,7 @@ Additional Notes
 
 As an example use, it would be possible to have only one cache volume that uses
 tiered storage for a particular set of domains using volume tagging.
-:file:`hosting.config` would be used to direct those domains to the selected
+:file:`hosting.yaml` would be used to direct those domains to the selected
 cache volume. The oracle would check the URL in parallel and return ``NO_SALE``
 for the tiers in the target cache volume for other domains. For the other tier
 (that of the unmarked storage units), the oracle would return ``RW`` for the

@@ -1100,6 +1100,16 @@ Display the current value of a configuration record.
          # Drop commented-out entries
          traffic_ctl config convert plugin_config plugin.config plugin.yaml --skip-disabled
 
+   ``hosting``
+      Convert ``hosting.config`` to :file:`hosting.yaml`. A ``hostname=*``
+      or ``domain=*`` line becomes ``hosting.default``. A line that cannot be
+      converted fails the conversion with its line number, and
+      :program:`traffic_ctl` exits with a non-zero status.
+
+      .. code-block:: bash
+
+         traffic_ctl config convert hosting hosting.config hosting.yaml
+
    For all types, use ``-`` as the output file to write to stdout.
 
 .. program:: traffic_ctl config

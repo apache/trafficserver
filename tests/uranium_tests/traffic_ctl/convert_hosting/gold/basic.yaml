@@ -1,0 +1,8 @@
+hosting:
+  default:
+    volumes: [3, 4]
+  rules:
+    - domain: mydomain.com
+      volumes: [1]
+    - hostname: www.myhost.com
+      volumes: [2]

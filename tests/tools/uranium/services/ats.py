@@ -110,7 +110,7 @@ class ATS:
 
     _CONFIG_FILENAMES = {
         "cache_config": "cache.config",
-        "hosting_config": "hosting.config",
+        "hosting_lines": "hosting.yaml",
         "ip_allow_lines": "ip_allow.yaml",
         "parent_config": "parent.config",
         "plugin_config": "plugin.config",
@@ -320,7 +320,7 @@ class ATS:
 
     @property
     def hosting_config(self) -> ConfigFile:
-        return self._line_config("hosting_config")
+        return self._line_config("hosting_lines")
 
     @property
     def ip_allow_config(self) -> ConfigFile:
@@ -1101,13 +1101,19 @@ class ATS:
         for key, filename in (
             ("parent_config", "parent.config"),
             ("cache_config", "cache.config"),
-            ("hosting_config", "hosting.config"),
             ("splitdns_config", "splitdns.config"),
         ):
             lines = [str(self.replace_placeholders(line)) for line in config.get(key, [])]
             (config_dir / filename).write_text("\n".join(lines) + ("\n" if lines else ""))
         if "logging_yaml" in config:
             write_yaml(config_dir / "logging.yaml", config["logging_yaml"])
+        if "hosting_config" in config:
+            raise ATSConfigError("the hosting_config key is not supported; give hosting.yaml content as hosting_yaml")
+        if "hosting_yaml" in config:
+            write_yaml(config_dir / "hosting.yaml", self.replace_placeholders(config["hosting_yaml"]))
+        else:
+            lines = [str(self.replace_placeholders(line)) for line in config.get("hosting_lines", [])]
+            (config_dir / "hosting.yaml").write_text("\n".join(lines) + ("\n" if lines else ""))
         if "storage_yaml" in config:
             write_yaml(config_dir / "storage.yaml", config["storage_yaml"])
         if "storage_lines" in config:
