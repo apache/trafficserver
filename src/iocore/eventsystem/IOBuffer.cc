@@ -206,7 +206,7 @@ int iobuf_thread_cache_low[IOBUF_THREAD_CACHE_CLASSES];
 
 // The per-thread cache for @a size_index on the current thread, or nullptr if the block
 // should go to the global allocator.
-ProxyAllocator *
+IOBufferThreadCache *
 iobuf_thread_cache(int64_t size_index)
 {
   int const cls = size_index - IOBUF_THREAD_CACHE_FIRST_INDEX;
@@ -221,7 +221,7 @@ iobuf_thread_cache(int64_t size_index)
 // were counted as freed when they entered the cache, so this must not touch the metrics,
 // which free_void_bulk() does not.
 void
-iobuf_thread_cache_trim(int64_t size_index, ProxyAllocator &l, int keep)
+iobuf_thread_cache_trim(int64_t size_index, IOBufferThreadCache &l, int keep)
 {
   void  *head  = l.freelist;
   void  *tail  = l.freelist;
@@ -243,7 +243,7 @@ iobuf_thread_cache_trim(int64_t size_index, ProxyAllocator &l, int keep)
 void *
 iobuf_block_alloc(int64_t size_index)
 {
-  if (ProxyAllocator *l = iobuf_thread_cache(size_index); l && l->freelist) {
+  if (IOBufferThreadCache *l = iobuf_thread_cache(size_index); l && l->freelist) {
     void *p     = l->freelist;
     l->freelist = *static_cast<void **>(p);
     --l->allocated;
@@ -258,7 +258,7 @@ iobuf_block_alloc(int64_t size_index)
 void
 iobuf_block_free(int64_t size_index, void *p)
 {
-  ProxyAllocator *l = iobuf_thread_cache(size_index);
+  IOBufferThreadCache *l = iobuf_thread_cache(size_index);
   if (l == nullptr) {
     ioBufAllocator[size_index].free_void(p);
     return;
@@ -291,7 +291,7 @@ init_iobuf_thread_cache(int64_t bytes_per_class)
 }
 
 void
-iobuf_thread_cache_drain(ProxyAllocator (&caches)[IOBUF_THREAD_CACHE_CLASSES])
+iobuf_thread_cache_drain(IOBufferThreadCache (&caches)[IOBUF_THREAD_CACHE_CLASSES])
 {
   for (int cls = 0; cls < IOBUF_THREAD_CACHE_CLASSES; ++cls) {
     iobuf_thread_cache_trim(IOBUF_THREAD_CACHE_FIRST_INDEX + cls, caches[cls], 0);
