@@ -301,7 +301,7 @@ to their tunnels.
 The following example denies to access all servers on a specific subnet::
 
    apply: out
-   ip_addr: 10.0.0.0-10.0.255.255
+   ip_addrs: 10.0.0.0-10.0.255.255
    action: deny
 
 Alternatively::

@@ -1026,7 +1026,7 @@ activated implicitly by default. To stop applying the special rule, disable the 
       - apply: in
         ip_addrs: 198.51.100.0/24
         action: deny
-        method: ALL
+        methods: ALL
 
 .. code-block:: yaml
 

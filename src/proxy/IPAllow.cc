@@ -396,6 +396,9 @@ IpAllow::YAMLLoadMethod(const YAML::Node &node, Record &rec)
   if (node.IsScalar()) {
     parse_method(swoc::TextView(node.Scalar()));
   } else if (node.IsSequence()) {
+    if (node.size() == 0) {
+      return swoc::Errata(ERRATA_ERROR, "{} {} - the list for '{}' is empty.", this, node.Mark(), YAML_TAG_METHODS);
+    }
     for (auto const &elt : node) {
       if (elt.IsScalar()) {
         parse_method(swoc::TextView(elt.Scalar()));
@@ -466,8 +469,9 @@ IpAllow::YAMLLoadEntry(const YAML::Node &entry)
   if (!entry.IsMap()) {
     return swoc::Errata(ERRATA_ERROR, "{} {} - ACL items must be maps.", this, entry.Mark());
   }
+  ts::Yaml::Map fields{entry};
 
-  if (YAML::Node apply_node{entry[YAML_TAG_APPLY]}; apply_node) {
+  if (YAML::Node apply_node{fields[YAML_TAG_APPLY]}; apply_node) {
     if (apply_node.IsScalar()) {
       swoc::TextView value{apply_node.Scalar()};
       if (0 == strcasecmp(value, YAML_VALUE_APPLY_IN)) {
@@ -486,7 +490,7 @@ IpAllow::YAMLLoadEntry(const YAML::Node &entry)
     return swoc::Errata(ERRATA_ERROR, R"(Object at {} must have a "{}" key.)", entry.Mark(), YAML_TAG_APPLY);
   }
 
-  if (node = entry[YAML_TAG_ACTION]; node) {
+  if (node = fields[YAML_TAG_ACTION]; node) {
     if (node.IsScalar()) {
       swoc::TextView value(node.Scalar());
       if (!this->_is_legacy_action_policy &&
@@ -511,11 +515,11 @@ IpAllow::YAMLLoadEntry(const YAML::Node &entry)
     return swoc::Errata(ERRATA_ERROR, "{} {} - item ignored, required '{}' key not found.", this, entry.Mark(), YAML_TAG_ACTION);
   }
 
-  if (entry[YAML_TAG_IP_ADDRS] && entry[YAML_TAG_IP_CATEGORIES]) {
+  if (fields[YAML_TAG_IP_ADDRS] && fields[YAML_TAG_IP_CATEGORIES]) {
     return swoc::Errata(ERRATA_ERROR, "{} {} - '{}' and '{}' cannot both be used in the same rule.", this, entry.Mark(),
                         YAML_TAG_IP_ADDRS, YAML_TAG_IP_CATEGORIES);
   }
-  if (YAML::Node addr_node = entry[YAML_TAG_IP_ADDRS]; addr_node) {
+  if (YAML::Node addr_node = fields[YAML_TAG_IP_ADDRS]; addr_node) {
     bool marked_p = false;
     if (addr_node.IsSequence()) {
       for (auto const &n : addr_node) {
@@ -537,7 +541,7 @@ IpAllow::YAMLLoadEntry(const YAML::Node &entry)
     if (!marked_p) {
       return swoc::Errata(ERRATA_ERROR, "No valid addresses for rule at {}", node.Mark());
     }
-  } else if (YAML::Node category_node = entry[YAML_TAG_IP_CATEGORIES]; category_node) {
+  } else if (YAML::Node category_node = fields[YAML_TAG_IP_CATEGORIES]; category_node) {
     bool marked_p = false;
     if (category_node.IsSequence()) {
       for (auto const &n : category_node) {
@@ -564,7 +568,7 @@ IpAllow::YAMLLoadEntry(const YAML::Node &entry)
                         YAML_TAG_IP_ADDRS, YAML_TAG_IP_CATEGORIES);
   }
 
-  if (auto methodNode = entry[YAML_TAG_METHODS]) {
+  if (auto methodNode = fields[YAML_TAG_METHODS]) {
     // methods are specified.
     if (auto errata = this->YAMLLoadMethod(methodNode, *record); !errata.is_ok()) {
       return errata;
@@ -577,6 +581,8 @@ IpAllow::YAMLLoadEntry(const YAML::Node &entry)
     record->_method_mask              = ALL_METHOD_MASK & ~record->_method_mask;
     record->_deny_nonstandard_methods = true;
   }
+
+  fields.done(); // Refuse unknown keys.
 
   record->_src_line = entry.Mark().line;
   return {};

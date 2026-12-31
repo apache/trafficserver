@@ -662,7 +662,7 @@ activated implicitly in default. To stop applying the special rule, disable the 
       - apply: in
         ip_addrs: 198.51.100.0/24
         action: deny
-        method: ALL
+        methods: ALL
 
    # remap.config
    .deactivatefilter ip_allow
@@ -849,7 +849,7 @@ This is an example of in-line filter, named filters in :file:`remap.config`, and
       - apply: in
         ip_addrs: [0/0, ::/0]
         action: deny
-        method: [PURGE, PUSH]
+        methods: [PURGE, PUSH]
 
    # remap.config
    .definefilter named-filter-1 @action=allow @method=HEAD
@@ -887,7 +887,7 @@ So let's try a set of conversions like that and consider the following updated e
       - apply: in
         ip_addrs: [0/0, ::/0]
         action: set_deny
-        method: [PURGE, PUSH]
+        methods: [PURGE, PUSH]
 
    # remap.config
    .definefilter named-filter-1 @action=add_allow @method=HEAD
