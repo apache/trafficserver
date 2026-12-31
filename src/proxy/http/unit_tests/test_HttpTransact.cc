@@ -40,6 +40,7 @@ using namespace std::string_view_literals;
 #include "records/RecordsConfig.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 TEST_CASE("HttpTransact", "[http]")
 {
@@ -1136,6 +1137,56 @@ TEST_CASE("HttpTransact compacts a bloated cached response header", "[http]")
     CHECK(stored.fields_count() == 12);
     CHECK(HttpTransact::compact_cached_response_header(&stored) == false);
   }
+}
+
+TEST_CASE("A targeted directive of the wrong type gives no Authorization permission", "[http]")
+{
+  using Authentication = HttpTransact::Authentication_t;
+
+  struct TargetedAuthCase {
+    char const    *description;      ///< What the case exercises.
+    char const    *targeted_value;   ///< The CDN-Cache-Control value of the stored response.
+    Authentication expected_result;  ///< The decision for a request with Authorization.
+    uint32_t       expected_cc_mask; ///< The cooked cache control directives of the stored response.
+  };
+
+  url_init();
+  mime_init();
+  http_init();
+
+  auto const test = GENERATE(values<TargetedAuthCase>({
+    {"a valid s-maxage permits reuse",                "s-maxage=60",          Authentication::SUCCESS,         MIME_COOKED_MASK_CC_S_MAXAGE},
+    {"an s-maxage of the wrong type does not",        "s-maxage=\"60\"",      Authentication::MUST_PROXY,      MIME_COOKED_MASK_CC_NO_CACHE},
+    {"a valid must-revalidate permits revalidation",  "must-revalidate",      Authentication::MUST_REVALIDATE,
+     MIME_COOKED_MASK_CC_MUST_REVALIDATE                                                                                                   },
+    {"a must-revalidate of the wrong type does not",  "must-revalidate=5",    Authentication::MUST_PROXY,      MIME_COOKED_MASK_CC_NO_CACHE},
+    {"a proxy-revalidate of the wrong type does not", "proxy-revalidate=5",   Authentication::MUST_PROXY,
+     MIME_COOKED_MASK_CC_NO_CACHE                                                                                                          },
+    {"a valid public permits reuse",                  "public",               Authentication::SUCCESS,         MIME_COOKED_MASK_CC_PUBLIC  },
+    {"a public of the wrong type does not",           "public=5, max-age=60", Authentication::MUST_PROXY,      MIME_COOKED_MASK_CC_MAX_AGE },
+  }));
+  CAPTURE(test.description, test.targeted_value);
+
+  static const std::string_view targeted_headers[] = {"CDN-Cache-Control"};
+
+  HTTPHdr request;
+  request.create(HTTPType::REQUEST);
+  request.method_set("GET"sv);
+  request.value_set("Authorization"sv, "Basic dXNlcjpwYXNz"sv);
+
+  HTTPHdr response;
+  response.create(HTTPType::RESPONSE);
+  response.value_set("CDN-Cache-Control"sv, test.targeted_value);
+  response.m_mime->recompute_cooked_stuff(nullptr, targeted_headers, std::size(targeted_headers));
+
+  OverridableHttpConfigParams params;
+  params.cache_ignore_auth = 0;
+
+  CHECK(response.get_cooked_cc_mask() == test.expected_cc_mask);
+  CHECK(HttpTransact::AuthenticationNeeded(&params, &request, &response) == test.expected_result);
+
+  request.destroy();
+  response.destroy();
 }
 
 TEST_CASE("HttpTransact::get_error_string", "[http]")
