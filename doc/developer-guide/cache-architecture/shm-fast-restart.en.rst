@@ -368,7 +368,7 @@ When all three hold, the stripe skips both the disk read **and**
 ``StripeSM::recover_data`` -- which would otherwise rescan the tail and
 discard the very entries the shared segment preserved -- and jumps straight to
 the post-recovery state (``sector_size``, ``scan_pos``,
-``periodic_scan``, then ``StripeSM::dir_init_done``),
+stale entries removed, ``periodic_scan``, then ``StripeSM::dir_init_done``),
 mirroring the tail of ``handle_recover_write_dir()``. It logs::
 
    attaching cached directory from shm for '<stripe>' (fast restart, recovery skipped)

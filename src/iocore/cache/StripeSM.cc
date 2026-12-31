@@ -187,6 +187,7 @@ StripeSM::init(bool clear)
       Note("attaching cached directory from shm for '%s' (fast restart, recovery skipped)", hash_text.get());
       this->sector_size = this->directory.header->sector_size;
       this->scan_pos    = this->directory.header->write_pos;
+      this->directory.cleanup(this); // see _clean_directory_after()
       this->_preserved_dirs.periodic_scan(this);
       this->set_io_not_in_progress();
       SET_HANDLER(&StripeSM::dir_init_done);
@@ -574,6 +575,7 @@ Ldone: {
     if (dbg_ctl_cache_init.on()) {
       Note("recovery wrapped around. nothing to clear\n");
     }
+    this->directory.cleanup(this); // see _clean_directory_after()
     return handle_recover_write_dir(EVENT_IMMEDIATE, nullptr);
   }
 
@@ -780,6 +782,7 @@ StripeSM::aggWriteDone(int event, Event *e)
     }
     this->_write_buffer.reset_buffer_pos();
     directory.header->write_serial++;
+    this->_clean_directory_after(io.aiocb.aio_nbytes);
   } else {
     // delete all the directory entries that we inserted
     // for fragments is this aggregation buffer
@@ -1123,13 +1126,15 @@ update_header_info(CacheVC *vc, Doc *doc)
 void
 StripeSM::agg_wrap()
 {
+  off_t const skipped = this->skip + this->len - directory.header->write_pos;
+
   directory.header->write_pos = start;
   directory.header->phase     = !directory.header->phase;
 
   directory.header->cycle++;
   directory.header->agg_pos = directory.header->write_pos;
   dir_lookaside_cleanup(this);
-  this->directory.cleanup(this);
+  this->_clean_directory_after(skipped);
   {
     StripeSM *stripe = this;
     ts::Metrics::Counter::increment(cache_rsb.directory_wrap);
@@ -1138,6 +1143,26 @@ StripeSM::agg_wrap()
   }
   ink_assert(this->mutex->thread_holding == this_ethread());
   this->_preserved_dirs.periodic_scan(this);
+}
+
+void
+StripeSM::_clean_directory_after(off_t advance)
+{
+  // A segment's turn can be late by one write and the space skipped at a wrap, and as much can be missing from the time
+  // between an entry going stale and looking valid again. Each is at most AGG_SIZE.
+  constexpr off_t MARGIN = 4 * AGG_SIZE;
+  off_t const     round  = this->skip + this->len - this->start - MARGIN;
+
+  ink_assert(this->_write_buffer.is_empty());
+  if (advance >= round) {
+    this->directory.cleanup(this);
+    this->_cleaning_due = 0;
+    return;
+  }
+  for (this->_cleaning_due += advance * this->directory.segments; this->_cleaning_due >= round; this->_cleaning_due -= round) {
+    this->directory.clean_segment(this->_next_segment_to_clean, this);
+    this->_next_segment_to_clean = (this->_next_segment_to_clean + 1) % this->directory.segments;
+  }
 }
 
 int

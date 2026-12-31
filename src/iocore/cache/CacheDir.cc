@@ -525,7 +525,8 @@ Lagain:
           return 1;
         }
         // Stale entry, left in place: reclaiming it here would make every lookup a writer. A writer collects it
-        // instead -- Directory::cleanup() at each cache cycle wrap, or freelist_clean() on freelist exhaustion.
+        // instead -- StripeSM::_clean_directory_after() as the write position moves, or freelist_clean() on freelist
+        // exhaustion.
       } else {
         DDbg(dbg_ctl_dir_probe_tag, "tag mismatch %p %X vs expected %X", e, dir_tag(e), key->slice32(3));
       }
