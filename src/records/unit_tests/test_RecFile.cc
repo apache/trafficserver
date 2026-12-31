@@ -25,6 +25,7 @@
 
 #include "../P_RecFile.h"
 
+#include <array>
 #include <cstdlib>
 #include <unistd.h>
 
@@ -47,4 +48,25 @@ TEST_CASE("RecFileGetSize", "[librecords][RecFile]")
     close(fd);
     REQUIRE(RecFileGetSize(-1) == -1);
   }
+}
+
+TEST_CASE("RecSnapFileWrite uses the snapshot format header", "[librecords][RecFile]")
+{
+  char path[] = "/tmp/test_RecSnapFile.XXXXXX";
+  int  fd     = mkstemp(path);
+  REQUIRE(fd >= 0);
+  unlink(path);
+
+  char payload[] = "stat";
+  int  bytes_written{};
+  CHECK(RecSnapFileWrite(fd, payload, sizeof(payload), &bytes_written) == 0);
+  CHECK(bytes_written == sizeof(payload));
+
+  const std::array<char, 5> expected_header{'S', 1, 0, 0, 0};
+  std::array<char, 5>       header{};
+  CHECK(pread(fd, header.data(), header.size(), 0) == static_cast<ssize_t>(header.size()));
+  CHECK(header == expected_header);
+  CHECK(RecFileGetSize(fd) == static_cast<int>(header.size() + sizeof(payload)));
+
+  close(fd);
 }

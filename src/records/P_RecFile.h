@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include <array>
+
 //-------------------------------------------------------------------------
 // types/defines
 //-------------------------------------------------------------------------
@@ -30,7 +32,9 @@
 #define REC_HANDLE_INVALID -1
 using RecHandle = int;
 
-static constexpr unsigned VERSION_HDR_SIZE = 5;
+// Increment the format version when the persistent statistics layout changes.
+inline constexpr std::array<char, 5> REC_SNAPSHOT_HEADER{'S', 1, 0, 0, 0};
+inline constexpr auto                VERSION_HDR_SIZE = REC_SNAPSHOT_HEADER.size();
 //-------------------------------------------------------------------------
 // RecFile
 //-------------------------------------------------------------------------
