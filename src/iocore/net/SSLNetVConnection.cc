@@ -366,7 +366,7 @@ SSLNetVConnection::read_raw_data()
     if (this->get_is_proxy_protocol() && this->get_proxy_protocol_version() == ProxyProtocolVersion::UNDEFINED) {
       Dbg(dbg_ctl_proxyprotocol, "proxy protocol is enabled on this port");
       if (this->has_proxy_protocol_preface(buffer, r)) {
-        if (pp_ipmap->count() > 0) {
+        if (pp_ipmap != nullptr) {
           Dbg(dbg_ctl_proxyprotocol, "proxy protocol has a configured allowlist of trusted IPs - checking");
 
           // Using get_remote_addr() will return the ip of the

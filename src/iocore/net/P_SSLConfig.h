@@ -175,6 +175,7 @@ struct SSLConfigParams : public ConfigInfo {
   static constexpr size_t ORIGIN_SESSION_MAX_SIZE_MIN     = 4096;
   static constexpr size_t ORIGIN_SESSION_MAX_SIZE_MAX     = 65536;
 
+  /// The peers that may send a PROXY header, or nullptr if there is no allowlist and every peer may.
   static swoc::IPRangeSet *proxy_protocol_ip_addrs;
 
   static init_ssl_ctx_func  init_ssl_ctx_cb;

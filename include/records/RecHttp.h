@@ -50,8 +50,10 @@ ts::IPAddrPair RecHttpLoadIp(char const *name);
  *
  * @param name Variable name
  * @param addrs Destination address set.
+ * @return Whether the variable is set, which it is not if it is empty or "none". A variable that is set can still leave
+ * @a addrs empty, if it has no valid address.
  */
-void RecHttpLoadIpAddrsFromConfVar(const char *name, swoc::IPRangeSet &addrs);
+bool RecHttpLoadIpAddrsFromConfVar(const char *name, swoc::IPRangeSet &addrs);
 
 /** A set of session protocols.
     This depends on using @c SessionProtocolNameRegistry to get the indices.

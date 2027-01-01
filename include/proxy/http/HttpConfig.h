@@ -863,6 +863,8 @@ public:
   ts::IPAddrPair   outbound;
   IpAddr           proxy_protocol_ip4, proxy_protocol_ip6;
   swoc::IPRangeSet config_proxy_protocol_ip_addrs;
+  /// The addresses of the allowlist for the PROXY protocol, or nullptr if there is no allowlist.
+  swoc::IPRangeSet *proxy_protocol_allowlist = nullptr;
 
   MgmtInt server_max_connections    = 0;
   MgmtInt max_websocket_connections = -1;

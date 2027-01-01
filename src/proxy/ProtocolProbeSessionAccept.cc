@@ -172,7 +172,7 @@ struct ProtocolProbeTrampoline : public Continuation, public ProtocolProbeSessio
     if (netvc->get_is_proxy_protocol() && netvc->get_proxy_protocol_version() == ProxyProtocolVersion::UNDEFINED) {
       Dbg(dbg_ctl_proxyprotocol, "ioCompletionEvent: proxy protocol is enabled on this port");
       if (netvc->has_proxy_protocol_preface(reader)) {
-        if (pp_ipmap->count() > 0) {
+        if (pp_ipmap != nullptr) {
           Dbg(dbg_ctl_proxyprotocol, "ioCompletionEvent: proxy protocol has a configured allowlist of trusted IPs - checking");
           if (!pp_ipmap->contains(swoc::IPAddr(netvc->get_remote_addr()))) {
             Dbg(dbg_ctl_proxyprotocol,

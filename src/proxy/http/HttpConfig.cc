@@ -960,8 +960,11 @@ HttpConfig::startup()
 
   c.inbound  += RecHttpLoadIp("proxy.config.incoming_ip_to_bind");
   c.outbound += RecHttpLoadIp("proxy.config.outgoing_ip_to_bind");
-  RecHttpLoadIpAddrsFromConfVar("proxy.config.http.proxy_protocol_allowlist", c.config_proxy_protocol_ip_addrs);
-  SSLConfigInit(&c.config_proxy_protocol_ip_addrs);
+  // An allowlist without a valid address must not be taken for no allowlist, which trusts every peer.
+  if (RecHttpLoadIpAddrsFromConfVar("proxy.config.http.proxy_protocol_allowlist", c.config_proxy_protocol_ip_addrs)) {
+    c.proxy_protocol_allowlist = &c.config_proxy_protocol_ip_addrs;
+  }
+  SSLConfigInit(c.proxy_protocol_allowlist);
 
   HttpEstablishStaticConfigLongLong(c.server_max_connections, "proxy.config.http.server_max_connections");
   HttpEstablishStaticConfigLongLong(c.max_websocket_connections, "proxy.config.http.websocket.max_number_of_connections");

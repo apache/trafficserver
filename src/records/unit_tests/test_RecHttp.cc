@@ -24,7 +24,9 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include "records/RecCore.h"
 #include "records/RecHttp.h"
 #include "test_Diags.h"
 #include "tscore/ink_defs.h"
@@ -266,4 +268,76 @@ TEST_CASE("convert_alpn_to_wire_format", "[librecords][RecHttp]")
       REQUIRE(memcmp(alpn_wire_format, test_case.expected_alpn_wire_format, test_case.expected_alpn_wire_format_len) == 0);
     }
   }
+}
+
+namespace
+{
+/// Set a configuration variable to @a value and load the addresses in it.
+bool
+load_addresses(char const *value, swoc::IPRangeSet &addrs)
+{
+  static constexpr char NAME[] = "proxy.config.test.rec_http.addresses";
+  RecRegisterConfigString(RECT_CONFIG, NAME, "", RECU_NULL, RECC_NULL, nullptr, REC_SOURCE_DEFAULT);
+  REQUIRE(RecSetRecordString(NAME, value, REC_SOURCE_EXPLICIT) == REC_ERR_OKAY);
+  return RecHttpLoadIpAddrsFromConfVar(NAME, addrs);
+}
+} // end anonymous namespace
+
+TEST_CASE("RecHttpLoadIpAddrsFromConfVar loads the addresses", "[librecords][RecHttp]")
+{
+  std::string const value{GENERATE("10.0.4.0/24,10.0.2.123", "10.0.4.0/24, 10.0.2.123", "10.0.4.0/24 , 10.0.2.123 ",
+                                   "10.0.4.0/24\n,10.0.2.123\n", ",10.0.4.0/24,,10.0.2.123,")};
+  CatchDiags       *cdiag = static_cast<CatchDiags *>(diags());
+  swoc::IPRangeSet  addrs;
+
+  CAPTURE(value);
+  cdiag->messages.clear();
+  CHECK(load_addresses(value.c_str(), addrs));
+  CHECK(addrs.contains(swoc::IPAddr{"10.0.4.200"}));
+  CHECK(addrs.contains(swoc::IPAddr{"10.0.2.123"}));
+  CHECK_FALSE(addrs.contains(swoc::IPAddr{"10.0.2.124"}));
+  CHECK(cdiag->messages.empty());
+}
+
+TEST_CASE("RecHttpLoadIpAddrsFromConfVar tells an unset variable from one without a valid address", "[librecords][RecHttp]")
+{
+  CatchDiags      *cdiag = static_cast<CatchDiags *>(diags());
+  swoc::IPRangeSet addrs;
+
+  cdiag->messages.clear();
+
+  SECTION("unset")
+  {
+    std::string const value{GENERATE("", " ", "none", "NONE")};
+    CAPTURE(value);
+    CHECK_FALSE(load_addresses(value.c_str(), addrs));
+    CHECK(cdiag->messages.empty());
+  }
+
+  SECTION("without a valid address")
+  {
+    CHECK(load_addresses("10.0.4.0/33", addrs));
+    REQUIRE(cdiag->messages.size() == 1);
+    CHECK(cdiag->messages[0].find("'10.0.4.0/33'") != std::string::npos);
+  }
+
+  CHECK(addrs.empty());
+}
+
+TEST_CASE("RecHttpLoadIpAddrsFromConfVar loads a long list", "[librecords][RecHttp]")
+{
+  std::string value;
+  // The last character of the network is at the offset 1023.
+  while (value.size() + 9 <= 1013) {
+    value += "10.0.1.1,";
+  }
+  value.append(1013 - value.size(), ',');
+  value += "10.0.4.0/24,10.0.2.123";
+
+  swoc::IPRangeSet addrs;
+  CHECK(load_addresses(value.c_str(), addrs));
+  CHECK(addrs.contains(swoc::IPAddr{"10.0.4.200"}));
+  CHECK(addrs.contains(swoc::IPAddr{"10.0.2.123"}));
+  CHECK_FALSE(addrs.contains(swoc::IPAddr{"10.0.5.1"}));
+  CHECK_FALSE(addrs.contains(swoc::IPAddr{"60.0.0.1"}));
 }

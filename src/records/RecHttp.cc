@@ -154,23 +154,37 @@ RecHttpLoadIp(char const *name)
   return zret;
 }
 
-void
+bool
 RecHttpLoadIpAddrsFromConfVar(const char *value_name, swoc::IPRangeSet &addrs)
 {
-  char value[1024];
+  // The list can be long, so do not read it into a buffer of a fixed size: the addresses after its end would be missing, and the
+  // last one could be cut to another address or to a larger network.
+  auto const value = RecGetRecordStringAlloc(value_name);
+  if (!value) {
+    return false;
+  }
 
-  if (auto sv{RecGetRecordString(value_name, value, sizeof(value))}; sv) {
-    Dbg(dbg_ctl_config, "RecHttpLoadIpAddrsFromConfVar: parsing the name [%s] and value [%s]", value_name, value);
-    swoc::TextView text(sv.value());
-    while (text) {
-      auto token = text.take_prefix_at(',');
-      if (swoc::IPRange r; r.load(token)) {
-        Dbg(dbg_ctl_config, "RecHttpLoadIpAddrsFromConfVar: marking the value [%.*s]", int(token.size()), token.data());
-        addrs.mark(r);
-      }
+  Dbg(dbg_ctl_config, "RecHttpLoadIpAddrsFromConfVar: parsing the name [%s] and value [%s]", value_name, value->c_str());
+  auto text = swoc::TextView{*value}.trim_if(&isspace);
+  if (text.empty() || strcasecmp(text, swoc::TextView{"none"}) == 0) {
+    return false;
+  }
+
+  while (text) {
+    auto const token = text.take_prefix_at(',').trim_if(&isspace);
+    if (token.empty()) {
+      continue;
+    }
+    if (swoc::IPRange r; r.load(token)) {
+      Dbg(dbg_ctl_config, "RecHttpLoadIpAddrsFromConfVar: marking the value [%.*s]", int(token.size()), token.data());
+      addrs.mark(r);
+    } else {
+      Warning("'%s' has a value '%.*s' that is not an IP address, network, or range, ignored.", value_name, int(token.size()),
+              token.data());
     }
   }
   Dbg(dbg_ctl_config, "RecHttpLoadIpMap: parsed %zu IpMap entries", addrs.count());
+  return true;
 }
 
 const char *const HttpProxyPort::DEFAULT_VALUE = "8080";
