@@ -49,21 +49,8 @@ github:
         # strict means "Require branches to be up to date before merging"
         strict: false
         contexts:
-          - URTest 1of3
-          - URTest 2of3
-          - URTest 3of3
-          - Rocky
-          - CentOS
-          - Clang-Analyzer
-          - Clang-Tidy
-          - Format
-          - Debian
-          - Docs
-          - Doxygen
-          - Fedora
-          - RAT
-          - Ubuntu
-          - OSX
+          # The CI workflow's gate job, which fails if any job it runs fails.
+          - All Checks
       required_pull_request_reviews:
         dismiss_stale_reviews: true
         required_approving_review_count: 1
