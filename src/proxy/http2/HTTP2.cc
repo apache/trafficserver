@@ -386,6 +386,10 @@ http2_parse_goaway(IOVec iov, Http2Goaway &goaway)
   byte_addressable_value<uint32_t> sid;
   byte_addressable_value<uint32_t> ec;
 
+  if (unlikely(iov.iov_len < HTTP2_GOAWAY_LEN)) {
+    return false;
+  }
+
   memcpy_and_advance(sid.bytes, ptr);
   memcpy_and_advance(ec.bytes, ptr);
 

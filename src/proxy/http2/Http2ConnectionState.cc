@@ -996,6 +996,14 @@ Http2ConnectionState::rcv_goaway_frame(const Http2Frame &frame)
                       "goaway id non-zero");
   }
 
+  // The Last-Stream-ID and error code fields occupy the first 8 octets of the
+  // payload, ahead of any debug data, so a payload too small to hold them MUST
+  // be treated as a connection error of type FRAME_SIZE_ERROR (Section 4.2).
+  if (frame.header().length < HTTP2_GOAWAY_LEN) {
+    return Http2Error(Http2ErrorClass::HTTP2_ERROR_CLASS_CONNECTION, Http2ErrorCode::HTTP2_ERROR_FRAME_SIZE_ERROR,
+                      "goaway bad length");
+  }
+
   end = frame.reader()->memcpy(buf, sizeof(buf), 0);
 
   if (!http2_parse_goaway(make_iovec(buf, end - buf), goaway)) {
