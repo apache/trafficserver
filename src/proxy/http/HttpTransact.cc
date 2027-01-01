@@ -7586,6 +7586,13 @@ HttpTransact::handle_response_keep_alive_headers(State *s, HTTPVersion ver, HTTP
   heads->field_delete(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
   heads->field_delete(static_cast<std::string_view>(MIME_FIELD_PROXY_CONNECTION));
 
+  // The client may have sent data for the tunnel together with the CONNECT
+  // request. If the request is rejected, this data must not be read as the
+  // next request (RFC 9931, section 8).
+  if (s->method == HTTP_WKSIDX_CONNECT && heads->status_get() >= HTTPStatus::MULTIPLE_CHOICES) {
+    s->client_info.keep_alive = HTTPKeepAlive::NO_KEEPALIVE;
+  }
+
   // Handle the upgrade cases
   if (s->is_upgrade_request && heads->status_get() == HTTPStatus::SWITCHING_PROTOCOL && s->source == Source_t::HTTP_ORIGIN_SERVER) {
     s->client_info.keep_alive = HTTPKeepAlive::NO_KEEPALIVE;
