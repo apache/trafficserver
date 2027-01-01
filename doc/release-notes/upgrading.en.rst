@@ -223,6 +223,11 @@ The common theme is framing that can be read two ways.
   chunked trailer is rejected under strict parsing, and a chunk extension
   quoted-string value containing ``CR`` or ``LF`` is rejected (CVE-2026-24033).
 
+* |TS| closes an HTTP/1.1 client connection after it rejects a ``CONNECT``
+  request, as :rfc:`9931` demands. Data for the tunnel that a client sent too
+  early would otherwise be read as its next request. A client that retries, for
+  example with a ``Proxy-Authorization`` header, has to open a new connection.
+
 * A header field longer than the 16-bit field-length limit is rejected rather
   than silently truncated to its low 16 bits. A ``Host`` header longer than its
   buffer is likewise bounded rather than overrunning it (CVE-2026-33930).
