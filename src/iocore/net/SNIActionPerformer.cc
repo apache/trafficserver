@@ -444,48 +444,69 @@ TLSValidProtocols::SNIAction(SSL &ssl, const Context & /* ctx ATS_UNUSED */) con
   return SSL_TLSEXT_ERR_OK;
 }
 
-SNI_IpAllow::SNI_IpAllow(std::string &ip_allow_list, std::string const &servername) : server_name(servername)
+SNI_IpAllow::SNI_IpAllow(std::string_view ip_allow, std::string_view servername)
+  : server_name(servername), is_filtering(!ip_allow.empty())
 {
-  swoc::TextView content{ip_allow_list};
-  if (content && content[0] == '@') {
-    std::error_code  ec;
-    swoc::file::path path{content.remove_prefix(1)};
-    if (path.is_relative()) {
-      path = swoc::file::path(Layout::get()->sysconfdir) / path;
-    }
-    ip_allow_list = swoc::file::load(path, ec);
-    if (ec) {
-      swoc::LocalBufferWriter<1024> w;
-      w.print("SNIConfig unable to load file {} - {}", path.string(), ec);
-      Warning("%.*s", int(w.size()), w.data());
-    }
+  // The sni.yaml loader refuses a value that cannot be used. If it still happens here, for example because the file has changed
+  // in the meantime, the addresses that did load stay the only ones that are let in.
+  if (auto const errata = load(ip_allow, ip_addrs); !errata.is_ok()) {
+    std::string text;
+    Error("%s", swoc::bwprint(text, "ip_allow for {}: {}", server_name, errata).c_str());
   }
-  this->load(ip_allow_list, servername);
 }
 
-void
-SNI_IpAllow::load(swoc::TextView content, swoc::TextView server_name)
+swoc::file::path
+SNI_IpAllow::list_file(std::string_view ip_allow)
+{
+  if (!ip_allow.starts_with('@')) {
+    return {};
+  }
+  swoc::file::path path{ip_allow.substr(1)};
+  return path.is_relative() ? swoc::file::path(Layout::get()->sysconfdir) / path : path;
+}
+
+swoc::Errata
+SNI_IpAllow::load(std::string_view ip_allow, swoc::IPRangeSet &ip_addrs)
 {
   static constexpr swoc::TextView delim{",\n"};
 
-  while (!content.ltrim(delim).empty()) {
-    swoc::TextView token{content.take_prefix_at(delim)};
-    if (swoc::IPRange r; r.load(token)) {
-      Dbg(dbg_ctl_ssl_sni, "%.*s added to the ip_allow token %.*s", static_cast<int>(token.size()), token.data(),
-          int(server_name.size()), server_name.data());
-      ip_addrs.fill(r);
-    } else {
-      Dbg(dbg_ctl_ssl_sni, "%.*s is not a valid format", static_cast<int>(token.size()), token.data());
-      break;
-    }
+  if (ip_allow.empty()) {
+    return {};
   }
+
+  std::string    file_content;
+  swoc::TextView content{ip_allow};
+  if (auto const path = list_file(ip_allow); !path.empty()) {
+    std::error_code ec;
+    file_content = swoc::file::load(path, ec);
+    if (ec) {
+      return swoc::Errata("unable to load file {} - {}", path, ec);
+    }
+    content = file_content;
+  }
+
+  while (content) {
+    auto const token = content.take_prefix_at(delim).trim_if(&isspace);
+    if (token.empty()) {
+      continue;
+    }
+    swoc::IPRange range;
+    if (!range.load(token)) {
+      return swoc::Errata(R"("{}" is not an IP address, network, or range)", token);
+    }
+    ip_addrs.fill(range);
+  }
+
+  if (ip_addrs.empty()) {
+    return swoc::Errata("no IP addresses in \"{}\"", ip_allow);
+  }
+  return {};
 }
 
 int
 SNI_IpAllow::SNIAction(SSL &ssl, ActionItem::Context const & /* ctx ATS_UNUSED */) const
 {
-  // i.e, ip filtering is not required
-  if (ip_addrs.count() == 0) {
+  if (!is_filtering) {
     return SSL_TLSEXT_ERR_OK;
   }
 
@@ -529,7 +550,7 @@ bool
 SNI_IpAllow::TestClientSNIAction(char const * /* servrername ATS_UNUSED */, IpEndpoint const & /* ep ATS_UNUSED */,
                                  int & /* policy ATS_UNUSED */) const
 {
-  return !ip_addrs.empty();
+  return is_filtering;
 }
 
 int
