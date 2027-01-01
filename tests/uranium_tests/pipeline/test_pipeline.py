@@ -178,6 +178,13 @@ def request_framing_verify(result: CommandResult, *, _mode: str, _origin: Proces
         assert "ORIGIN_REQUEST_COUNT: 3" not in origin_output
         assert re.search(r"BODY:.*GET /second", origin_output) is None
         assert re.search(r"BODY:.*X-Marker", origin_output) is None
+    elif _mode == "chunked_cl":
+        assert "STATUS_LINE_COUNT: 1" in result.output
+        assert "X-Origin-Response: first" in result.output
+        assert "Connection: close" in result.output
+        assert "HEADER: Content-Length" not in origin_output
+        assert "ORIGIN_REQUEST_COUNT: 1" in origin_output
+        assert "REQUEST_LINE: GET /second HTTP/1.1" not in origin_output
     else:
         assert "HTTP/1.1 400" in result.output
         assert "STATUS_LINE_COUNT: 1" in result.output
@@ -205,9 +212,9 @@ def test_pipelined_requests(buffer_requests: bool, ats_factory: ATSFactory, serv
     pipelined_requests_verify(result, _origin=_origin)
 
 
-@pytest.mark.parametrize("mode", ("pipeline", "conflicting_cl"))
+@pytest.mark.parametrize("mode", ("pipeline", "conflicting_cl", "chunked_cl"))
 def test_request_framing(mode: str, ats_factory: ATSFactory, services: ServiceFactory) -> None:
-    """ATS preserves valid framing and rejects conflicting Content-Length fields.
+    """ATS preserves valid framing and doesn't trust conflicting lengths.
 
     :param mode: Mode used by this test step.
     :param ats_factory: Factory for isolated Traffic Server instances.

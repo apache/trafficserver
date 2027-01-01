@@ -349,7 +349,9 @@ struct HTTPValTE {
 };
 
 struct HTTPParser {
-  bool       m_parsing_http = false;
+  bool m_parsing_http = false;
+  /// The request has both a Content-Length and a Transfer-Encoding.
+  bool       m_length_conflict = false;
   MIMEParser m_mime_parser;
 };
 
@@ -447,7 +449,7 @@ ParseResult validate_hdr_host(HTTPHdrImpl *hh);
 // This parses and validates the Host field value.
 bool http_parse_host_header(std::string_view value, std::string_view &host, int &port, bool &has_port);
 
-ParseResult validate_hdr_content_length(HdrHeap *heap, HTTPHdrImpl *hh);
+ParseResult validate_hdr_content_length(HdrHeap *heap, HTTPHdrImpl *hh, bool *length_conflict = nullptr);
 ParseResult http_parser_parse_resp(HTTPParser *parser, HdrHeap *heap, HTTPHdrImpl *hh, const char **start, const char *end,
                                    bool must_copy_strings, bool eof);
 

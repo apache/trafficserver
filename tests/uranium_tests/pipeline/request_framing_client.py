@@ -37,9 +37,10 @@ def parse_args() -> argparse.Namespace:
         "mode",
         nargs='?',
         default='pipeline',
-        choices=['pipeline', 'conflicting_cl'],
+        choices=['pipeline', 'conflicting_cl', 'chunked_cl'],
         help="Which request to send: a body-less POST followed by a pipelined "
-        "request, or a request with conflicting Content-Length headers.",
+        "request, a request with conflicting Content-Length headers, or a "
+        "chunked request with a Content-Length header.",
     )
     return parser.parse_args()
 
@@ -47,9 +48,10 @@ def parse_args() -> argparse.Namespace:
 def build_request(mode: str, host: str) -> bytes:
     """Build the raw request bytes for the given mode.
 
-    :param mode: 'pipeline' for a body-less POST followed by a pipelined GET, or
+    :param mode: 'pipeline' for a body-less POST followed by a pipelined GET,
         'conflicting_cl' for a request carrying conflicting Content-Length
-        header fields.
+        header fields, or 'chunked_cl' for a chunked POST that also has a
+        Content-Length, followed by a pipelined GET.
     :param host: The Host header field value.
     :returns: The raw request bytes.
     """
@@ -63,6 +65,24 @@ def build_request(mode: str, host: str) -> bytes:
             f'Content-Length: 0\r\n'
             f'Content-Length: 38\r\n'
             f'Connection: keep-alive\r\n'
+            f'\r\n'
+            f'GET /second HTTP/1.1\r\n'
+            f'Host: {host}\r\n'
+            f'X-Marker: second-request\r\n'
+            f'\r\n'
+        ).encode()
+
+    if mode == 'chunked_cl':
+        # Transfer-Encoding wins over Content-Length, but another proxy may see
+        # it differently. The connection must be closed after this request (RFC
+        # 9112 section 6.1).
+        return (
+            f'POST / HTTP/1.1\r\n'
+            f'Host: {host}\r\n'
+            f'Content-Length: 4\r\n'
+            f'Transfer-Encoding: chunked\r\n'
+            f'\r\n'
+            f'0\r\n'
             f'\r\n'
             f'GET /second HTTP/1.1\r\n'
             f'Host: {host}\r\n'
@@ -97,8 +117,8 @@ def main() -> int:
         sock.sendall(request)
 
         # The pipeline mode expects two responses; the conflicting_cl mode
-        # expects a single 400.
-        expected_responses = 1 if args.mode == 'conflicting_cl' else 2
+        # expects a single 400, and the chunked_cl mode a single 200.
+        expected_responses = 2 if args.mode == 'pipeline' else 1
         sock.settimeout(5.0)
         responses = b""
         reached_expected = False

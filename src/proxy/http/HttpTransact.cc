@@ -6244,8 +6244,10 @@ HttpTransact::initialize_state_variables_from_request(State *s, HTTPHdr *obsolet
     s->request_data.internal_txn  = vc->get_is_internal_request();
   }
 
-  // If this is an internal request, never keep alive
-  if (!s->txn_conf->keep_alive_enabled_in || (vc && vc->get_is_internal_request())) {
+  // If this is an internal request, never keep alive. Another proxy can take
+  // the other length for the body, so close the connection in this case, too
+  // (RFC 9112, section 6.1).
+  if (!s->txn_conf->keep_alive_enabled_in || (vc && vc->get_is_internal_request()) || s->client_info.length_conflict) {
     s->client_info.keep_alive = HTTPKeepAlive::NO_KEEPALIVE;
   } else {
     s->client_info.keep_alive = incoming_request->keep_alive_get();

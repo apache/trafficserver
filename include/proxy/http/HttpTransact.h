@@ -523,6 +523,8 @@ public:
     // received a chunked response.
     bool receive_chunked_response = false;
     bool proxy_connect_hdr        = false;
+    /// The request has both a Content-Length and a Transfer-Encoding.
+    bool length_conflict = false;
     /// @c errno from the most recent attempt to connect.
     /// zero means no failure (not attempted, succeeded).
     int                connect_result = 0;

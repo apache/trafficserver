@@ -684,6 +684,7 @@ HttpSM::state_read_client_request_header(int event, void *data)
       _ua.get_raw_buffer_reader()->dealloc();
       _ua.set_raw_buffer_reader(nullptr);
     }
+    t_state.client_info.length_conflict = http_parser.m_length_conflict;
     http_parser_clear(&http_parser);
     _ua.get_entry()->vc_read_handler  = &HttpSM::state_watch_for_client_abort;
     _ua.get_entry()->vc_write_handler = &HttpSM::state_watch_for_client_abort;
