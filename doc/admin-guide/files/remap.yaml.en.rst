@@ -54,10 +54,15 @@ empty or missing file.
 Configuration File Fallback
 ============================
 
-Traffic Server will attempt to load :file:`remap.yaml` first. If this file is not found,
-it will fall back to loading :file:`remap.config`. If both files exist, only
-:file:`remap.yaml` will be used. This allows for a gradual migration from the legacy
-configuration format to YAML.
+Traffic Server loads :file:`remap.yaml` when it exists. When only :file:`remap.config` exists,
+Traffic Server loads it and logs a warning that it is deprecated, naming the command that converts
+it. Traffic Server refuses to start when :file:`remap.config` and :file:`remap.yaml` both exist,
+since it cannot tell which one holds the rules to use. Convert :file:`remap.config` if it is the
+file to keep, then remove it:
+
+.. code-block:: bash
+
+   traffic_ctl config convert remap remap.config remap.yaml
 
 Format
 ======
@@ -227,6 +232,52 @@ NextHop selection strategy name. See :doc:`../configuration/hierarchical-caching
 
    strategy: my_strategy
 
+``volume``
+~~~~~~~~~~
+
+Cache volume, or sequence of cache volumes, for objects cached through this rule, in place of the
+volume selected by :file:`hosting.config`. Each volume is a number from 1 to 255 that is defined in
+:file:`storage.yaml`. This is the ``@volume`` option of :file:`remap.config`; see
+:ref:`remap-config-cache-volume-selection`.
+
+.. code-block:: yaml
+
+   volume: 4
+   volume:
+     - 3
+     - 4
+
+``mapid``
+~~~~~~~~~
+
+A number that identifies the rule in the ``url_rewrite`` debug log. This is the ``@mapid`` option
+of :file:`remap.config`.
+
+.. code-block:: yaml
+
+   mapid: 42
+
+``tag``
+~~~~~~~
+
+A label stored with the rule. This is the optional fourth field of a :file:`remap.config` rule,
+kept so that a converted file loses nothing. |TS| does not use it to match or rewrite requests.
+
+.. code-block:: yaml
+
+   tag: edge-tag
+
+``unique``
+~~~~~~~~~~
+
+``true`` for a rule whose :file:`remap.config` from URL ended in ``//``, which the conversion
+removes from the URL. The flag is stored with the rule; |TS| does not use it to match or rewrite
+requests.
+
+.. code-block:: yaml
+
+   unique: true
+
 ``redirect``
 ~~~~~~~~~~~~
 
@@ -239,6 +290,9 @@ Used with ``map_with_referer`` type. Specifies redirect URL and allowed referer 
      regex:
        - "~https://trusted\\.com/.*"  # regex pattern
        - "~"  # allow any referer (makes referer optional)
+
+The patterns are tried in the order they are written. ``regex`` may be left out, as in a
+:file:`remap.config` rule that gives only a redirect URL.
 
 Precedence
 ==========

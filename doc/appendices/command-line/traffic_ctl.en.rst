@@ -1100,6 +1100,18 @@ Display the current value of a configuration record.
          # Drop commented-out entries
          traffic_ctl config convert plugin_config plugin.config plugin.yaml --skip-disabled
 
+   ``remap``
+      Convert :file:`remap.config` to :file:`remap.yaml`. Filter directives,
+      ``.include`` lines, rule options, ``map_with_referer`` rules and remap
+      plugin parameters are converted to their :file:`remap.yaml` forms.
+      ``.include`` targets keep their file names, and an included file is
+      read in whichever format its name or content indicates, so included
+      files can be converted separately later.
+
+      .. code-block:: bash
+
+         traffic_ctl config convert remap remap.config remap.yaml
+
    For all types, use ``-`` as the output file to write to stdout.
 
 .. program:: traffic_ctl config

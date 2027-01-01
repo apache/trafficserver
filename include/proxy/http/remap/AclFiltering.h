@@ -137,6 +137,13 @@ public:
   ~acl_filter_rule();
   void name(const char *_name = nullptr);
   int  add_argv(int _argc, char *_argv[]);
+  /** Record a named filter's definition for evaluation when a rule activates the filter.
+   *
+   * A repeated definition extends the earlier ones: each key collects the values given by every
+   * definition.
+   *
+   * @param[in] _node The filter definition, a map of ACL keys.
+   */
   void add_node(const YAML::Node &_node);
   void print();
 
