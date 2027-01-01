@@ -22,6 +22,7 @@
  */
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "proxy/hdrs/HTTP.h"
 #include "proxy/hdrs/HeaderValidator.h"
@@ -50,6 +51,16 @@ check_header(const Fields_type &fields, HTTPHdr &hdr, bool expectation, bool is_
   auto ret = HeaderValidator::is_h2_h3_header_valid(hdr, hdr.type_get() == HTTPType::RESPONSE, is_trailer);
   REQUIRE(ret == expectation);
 }
+
+constexpr bool AUTHORITY_IS_ACCEPTED = true;  ///< The :authority value names a usable host.
+constexpr bool AUTHORITY_IS_REJECTED = false; ///< The :authority value is malformed and the request is rejected.
+
+/** One :authority value and the verdict the validator must reach for it. */
+struct AuthorityCase {
+  char const *description; ///< What the value exercises.
+  char const *authority;   ///< The :authority value as the client sent it.
+  bool        is_accepted; ///< Whether a request carrying it is valid.
+};
 } // end anonymous namespace
 
 TEST_CASE("testIsHeaderValid", "[proxy][hdrtest]")
@@ -292,6 +303,40 @@ TEST_CASE("testIsHeaderValid", "[proxy][hdrtest]")
     check_header(fields, hdr, IS_VALID_HEADER);
   }
   // teardown
+  hdr.destroy();
+  // coverity[leaked_storage] - heap is freed via hdr.destroy() which calls
+  // HdrHeapSDKHandle::destroy() -> m_heap->destroy()
+}
+
+TEST_CASE("The :authority value is held to the HTTP/1 Host field rules", "[proxy][hdrtest]")
+{
+  auto const test = GENERATE(values<AuthorityCase>({
+    {"host name",                "www.this.com",                  AUTHORITY_IS_ACCEPTED},
+    {"host name and port",       "www.this.com:8080",             AUTHORITY_IS_ACCEPTED},
+    {"bracketed IPv6 and port",  "[::1]:8080",                    AUTHORITY_IS_ACCEPTED},
+    {"quoted string delimiters", "www.this.com\";for=\"10.0.0.1", AUTHORITY_IS_REJECTED},
+    {"userinfo",                 "user@www.this.com",             AUTHORITY_IS_REJECTED},
+    {"path separator",           "www.this.com/some/path",        AUTHORITY_IS_REJECTED},
+    {"list separator",           "www.this.com,evil.example.com", AUTHORITY_IS_REJECTED},
+    {"non numeric port",         "www.this.com:http",             AUTHORITY_IS_REJECTED},
+    {"out of range port",        "www.this.com:70000",            AUTHORITY_IS_REJECTED},
+    {"empty",                    "",                              AUTHORITY_IS_REJECTED},
+  }));
+  CAPTURE(test.description, test.authority);
+
+  HTTPHdr hdr;
+  // extra to prevent proxy allocation.
+  HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
+
+  hdr.create(HTTPType::REQUEST, HTTP_1_1, heap);
+  Fields_type fields = {
+    {":method",    "GET"         },
+    {":scheme",    "https"       },
+    {":authority", test.authority},
+    {":path",      "/some/path"  },
+  };
+  check_header(fields, hdr, test.is_accepted);
+
   hdr.destroy();
   // coverity[leaked_storage] - heap is freed via hdr.destroy() which calls
   // HdrHeapSDKHandle::destroy() -> m_heap->destroy()
