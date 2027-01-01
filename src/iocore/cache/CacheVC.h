@@ -42,6 +42,8 @@
 class Stripe;
 class HttpConfigAccessor;
 
+struct WriterCandidates;
+
 struct CacheVC : public CacheVConnection {
   CacheVC();
 
@@ -159,7 +161,8 @@ struct CacheVC : public CacheVConnection {
   int openReadFromWriter(int event, Event *e);
   int openReadFromWriterMain(int event, Event *e);
   int openReadFromWriterFailure(int event, Event *);
-  int openReadChooseWriter(int event, Event *e);
+  int openReadChooseWriter(int event, Event *e, WriterCandidates &candidates);
+  int openReadSelectWriter(WriterCandidates &candidates);
   int openReadDirDelete(int event, Event *e);
   int openReadHeadRemove(int event, Event *e);
 
