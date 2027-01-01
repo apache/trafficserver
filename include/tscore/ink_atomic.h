@@ -56,7 +56,7 @@ template <typename T>
 static inline T
 ink_atomic_swap(T *mem, T value)
 {
-  return __sync_lock_test_and_set(mem, value);
+  return __atomic_exchange_n(mem, value, __ATOMIC_ACQ_REL);
 }
 
 // ink_atomic_cas(mem, prev, next)
