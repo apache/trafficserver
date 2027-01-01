@@ -5099,7 +5099,7 @@ SSL Termination
    :deprecated:
 
    This setting is deprecated in favor of :ts:cv:`proxy.config.ssl.server.version.min` and
-   :ts:cv:`proxy.config.ssl.server.version.min`, and will be ignored if those new settings are used.
+   :ts:cv:`proxy.config.ssl.server.version.max`, and will be ignored if those new settings are used.
 
    Enables (``1``) or disables (``0``) TLSv1.0. If not specified, disabled by default.
 
@@ -5107,7 +5107,7 @@ SSL Termination
    :deprecated:
 
    This setting is deprecated in favor of :ts:cv:`proxy.config.ssl.server.version.min` and
-   :ts:cv:`proxy.config.ssl.server.version.min`, and will be ignored if those new settings are used.
+   :ts:cv:`proxy.config.ssl.server.version.max`, and will be ignored if those new settings are used.
 
    Enables (``1``) or disables (``0``) TLS v1.1.  If not specified, disabled by default.  [Requires OpenSSL v1.0.1 and higher]
 
@@ -5122,7 +5122,7 @@ SSL Termination
    :deprecated:
 
    This setting is deprecated in favor of :ts:cv:`proxy.config.ssl.server.version.min` and
-   :ts:cv:`proxy.config.ssl.server.version.min`, and will be ignored if those new settings are used.
+   :ts:cv:`proxy.config.ssl.server.version.max`, and will be ignored if those new settings are used.
 
    Enables (``1``) or disables (``0``) TLS v1.2.  If not specified, enabled by default.  [Requires OpenSSL v1.0.1 and higher]
 
@@ -5130,7 +5130,7 @@ SSL Termination
    :deprecated:
 
    This setting is deprecated in favor of :ts:cv:`proxy.config.ssl.server.version.min` and
-   :ts:cv:`proxy.config.ssl.server.version.min`, and will be ignored if those new settings are used.
+   :ts:cv:`proxy.config.ssl.server.version.max`, and will be ignored if those new settings are used.
 
    Enables (``1``) or disables (``0``) TLS v1.3.  If not specified, enabled by default.  [Requires OpenSSL v1.1.1 and higher]
 
