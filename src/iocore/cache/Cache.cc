@@ -36,6 +36,7 @@
 #include "tscore/InkErrno.h"
 #include "tscore/Layout.h"
 
+#include <algorithm>
 #include <atomic>
 #include <unordered_set>
 #include <fstream>
@@ -792,6 +793,38 @@ Lcallreturn:
 // CacheVConnection
 CacheVConnection::CacheVConnection() : VConnection(nullptr) {}
 
+/** Find the stripe for an object in the volumes of a remap rule, or in the default ones.
+
+    The hash tables of these are not made again when a disk fails, as those of the host table are. So the objects of a bad disk are
+    spread over what is left of the volumes here.
+
+    @param[in] record Has the volumes, or is @c nullptr if there are none.
+    @param[in] bucket Of the object, in the hash table.
+    @return @c nullptr if the volumes have no good disk, so that the object has to go elsewhere.
+ */
+static StripeSM *
+stripe_on_good_disk(CacheHostRecord const *record, uint32_t bucket)
+{
+  if (!record || !record->vol_hash_table) {
+    return nullptr;
+  }
+  StripeSM *stripe = record->stripes[record->vol_hash_table[bucket]];
+  if (!DISK_BAD(stripe->disk)) {
+    return stripe;
+  }
+
+  auto const is_good = [](StripeSM const *each) { return !DISK_BAD(each->disk); };
+  auto const end     = record->stripes + record->num_vols;
+  auto       n_good  = std::count_if(record->stripes, end, is_good);
+  if (n_good == 0) {
+    return nullptr;
+  }
+  auto n_to_skip = bucket % n_good;
+  // Another disk can fail meanwhile, and then this finds nothing.
+  auto const spot = std::find_if(record->stripes, end, [&](StripeSM const *each) { return is_good(each) && n_to_skip-- == 0; });
+  return spot == end ? nullptr : *spot;
+}
+
 // if generic_host_rec.stripes == nullptr, what do we do???
 StripeSM *
 Cache::key_to_stripe(const CacheKey *key, std::string_view hostname, const CacheHostRecord *volume_host_rec) const
@@ -805,8 +838,7 @@ Cache::key_to_stripe(const CacheKey *key, std::string_view hostname, const Cache
   bool                   remap_selection = false;
 
   // Priority 1: @volume directive (highest priority)
-  if (volume_host_rec && volume_host_rec->vol_hash_table) {
-    selected_stripe = volume_host_rec->stripes[volume_host_rec->vol_hash_table[h]];
+  if (selected_stripe = stripe_on_good_disk(volume_host_rec, h); selected_stripe) {
     remap_selection = true;
     Dbg(dbg_ctl_cache_hosting, "@volume directive: using volume hash table for stripe selection");
   }
@@ -826,9 +858,10 @@ Cache::key_to_stripe(const CacheKey *key, std::string_view hostname, const Cache
   }
 
   // Priority 3: Global default volumes from proxy.config.cache.default_volumes
-  if (!selected_stripe && default_volumes_host_rec && default_volumes_host_rec->vol_hash_table) {
-    selected_stripe = default_volumes_host_rec->stripes[default_volumes_host_rec->vol_hash_table[h]];
-    Dbg(dbg_ctl_cache_hosting, "Using default_volumes for stripe selection");
+  if (!selected_stripe) {
+    if (selected_stripe = stripe_on_good_disk(default_volumes_host_rec, h); selected_stripe) {
+      Dbg(dbg_ctl_cache_hosting, "Using default_volumes for stripe selection");
+    }
   }
 
   // Priority 4: Generic/default volume selection (fallback)
