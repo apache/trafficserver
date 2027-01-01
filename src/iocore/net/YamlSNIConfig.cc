@@ -57,6 +57,18 @@
 
 namespace
 {
+// Return the value that @a descriptor assigns to the name in @a node.
+int
+load_enum(const YAML::Node &node, TsEnumDescriptor &descriptor)
+{
+  auto const name  = node.as<std::string>();
+  int const  value = descriptor.get(name);
+  if (value < 0) {
+    throw YAML::ParserException(node.Mark(), "unknown value \"" + name + "\"");
+  }
+  return value;
+}
+
 // Assuming node is value of [TS_tunnel_alpn]
 void
 load_tunnel_alpn(std::vector<int> &dst, const YAML::Node &node)
@@ -427,12 +439,7 @@ template <> struct convert<YamlSNIConfig::Item> {
 
     // enum
     if (node[TS_verify_client]) {
-      auto value = node[TS_verify_client].as<std::string>();
-      int  level = LEVEL_DESCRIPTOR.get(value);
-      if (level < 0) {
-        throw YAML::ParserException(node[TS_verify_client].Mark(), "unknown value \"" + value + "\"");
-      }
-      item.verify_client_level = static_cast<uint8_t>(level);
+      item.verify_client_level = static_cast<uint8_t>(load_enum(node[TS_verify_client], LEVEL_DESCRIPTOR));
     }
 
     if (node[TS_verify_client_ca_certs]) {
@@ -499,9 +506,7 @@ template <> struct convert<YamlSNIConfig::Item> {
     }
 
     if (node[TS_host_sni_policy]) {
-      auto value           = node[TS_host_sni_policy].as<std::string>();
-      int  policy          = POLICY_DESCRIPTOR.get(value);
-      item.host_sni_policy = static_cast<uint8_t>(policy);
+      item.host_sni_policy = static_cast<uint8_t>(load_enum(node[TS_host_sni_policy], POLICY_DESCRIPTOR));
     }
 
     YamlSNIConfig::TunnelPreWarm t_prewarm          = YamlSNIConfig::TunnelPreWarm::UNSET;
@@ -582,21 +587,12 @@ template <> struct convert<YamlSNIConfig::Item> {
     }
 
     if (node[TS_verify_server_policy]) {
-      auto value  = node[TS_verify_server_policy].as<std::string>();
-      int  policy = POLICY_DESCRIPTOR.get(value);
-      if (policy < 0) {
-        throw YAML::ParserException(node[TS_verify_server_policy].Mark(), "unknown value \"" + value + "\"");
-      }
-      item.verify_server_policy = static_cast<YamlSNIConfig::Policy>(policy);
+      item.verify_server_policy = static_cast<YamlSNIConfig::Policy>(load_enum(node[TS_verify_server_policy], POLICY_DESCRIPTOR));
     }
 
     if (node[TS_verify_server_properties]) {
-      auto value      = node[TS_verify_server_properties].as<std::string>();
-      int  properties = PROPERTIES_DESCRIPTOR.get(value);
-      if (properties < 0) {
-        throw YAML::ParserException(node[TS_verify_server_properties].Mark(), "unknown value \"" + value + "\"");
-      }
-      item.verify_server_properties = static_cast<YamlSNIConfig::Property>(properties);
+      item.verify_server_properties =
+        static_cast<YamlSNIConfig::Property>(load_enum(node[TS_verify_server_properties], PROPERTIES_DESCRIPTOR));
     }
 
     if (node[TS_client_cert]) {
@@ -641,16 +637,15 @@ template <> struct convert<YamlSNIConfig::Item> {
     }
     if (node[TS_valid_tls_versions_in]) {
       for (unsigned int i = 0; i < node[TS_valid_tls_versions_in].size(); i++) {
-        auto value    = node[TS_valid_tls_versions_in][i].as<std::string>();
-        int  protocol = TLS_PROTOCOLS_DESCRIPTOR.get(value);
+        int const protocol = load_enum(node[TS_valid_tls_versions_in][i], TLS_PROTOCOLS_DESCRIPTOR);
         item.EnableProtocol(static_cast<YamlSNIConfig::TLSProtocol>(protocol));
       }
     }
     if (node[TS_valid_tls_version_min_in]) {
-      item.valid_tls_version_min_in = TLS_PROTOCOLS_DESCRIPTOR.get(node[TS_valid_tls_version_min_in].as<std::string>());
+      item.valid_tls_version_min_in = load_enum(node[TS_valid_tls_version_min_in], TLS_PROTOCOLS_DESCRIPTOR);
     }
     if (node[TS_valid_tls_version_max_in]) {
-      item.valid_tls_version_max_in = TLS_PROTOCOLS_DESCRIPTOR.get(node[TS_valid_tls_version_max_in].as<std::string>());
+      item.valid_tls_version_max_in = load_enum(node[TS_valid_tls_version_max_in], TLS_PROTOCOLS_DESCRIPTOR);
     }
 
     if (node[TS_server_max_early_data]) {
