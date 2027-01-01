@@ -10,7 +10,7 @@
   descriptors opened earlier (listening sockets, the crash log pipe) keep
   working, since Landlock only checks new opens.
 
-  @section license License
+  @par License
 
   Licensed to the Apache Software Foundation (ASF) under one
   or more contributor license agreements.  See the NOTICE file
