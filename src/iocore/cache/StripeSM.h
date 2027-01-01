@@ -143,6 +143,7 @@ public:
   bool       recover_wrapped      = false;
   bool       dir_sync_waiting     = false;
   bool       dir_sync_in_progress = false;
+  int        dir_sync_failures    = 0; ///< Directory syncs that failed in a row on the same copy on disk.
   CacheSync *waiting_dir_sync     = nullptr;
   bool       writing_end_marker   = false;
 
