@@ -1,0 +1,1079 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+meta:
+  version: "1.0"
+
+  blocks:
+  # Served if a request that should be answered from cache reaches the origin.
+  - unexpected-origin-response: &unexpected-origin-response
+      status: 500
+      reason: Unexpected
+      headers:
+        fields:
+        - [ Content-Length, 0 ]
+
+urtest:
+  description: 'Verify proper ATS behavior with failed precondition (HTTP status 412)'
+
+  server:
+    name: 'server'
+
+  client:
+    name: 'client'
+
+  ats:
+    name: 'ts'
+
+    records_config:
+      proxy.config.http.negative_revalidating_enabled: 1
+
+    remap_config:
+      - from: "http://example.com/"
+        to: "http://127.0.0.1:{SERVER_HTTP_PORT}/"
+
+sessions:
+- transactions:
+
+  ##############################################################################
+  # Preconditions on a fresh hit are evaluated in RFC 9110 13.2.2 order: If-Match,
+  # else If-Unmodified-Since, and only then If-None-Match or If-Modified-Since.
+  ##############################################################################
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-fill' ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=3600' ]
+        - [ ETag, '"s1"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-im-fail-inm-miss' ]
+        - [ If-Match, '"other"' ]
+        - [ If-None-Match, '"another"' ]
+      delay: 100ms
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 412
+      headers:
+        fields:
+        - [ Date, { as: present } ]
+        - [ Content-Length, { value: '0', as: equal } ]
+        - [ Connection, { value: keep-alive, as: equal } ]
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-im-fail-inm-hit' ]
+        - [ If-Match, '"other"' ]
+        - [ If-None-Match, '"s1"' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 412
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-im-fail-ims-hit' ]
+        - [ If-Match, '"other"' ]
+        - [ If-Modified-Since, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 412
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-im-pass-inm-hit' ]
+        - [ If-Match, '"s1"' ]
+        - [ If-None-Match, '"s1"' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 304
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-im-list' ]
+        - [ If-Match, '"other", "s1"' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-ius-fail-inm-hit' ]
+        - [ If-Unmodified-Since, 'Sun, 05 Jan 2025 00:00:00 GMT' ]
+        - [ If-None-Match, '"s1"' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 412
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-ius-pass-inm-hit' ]
+        - [ If-Unmodified-Since, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ If-None-Match, '"s1"' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 304
+
+  ##############################################################################
+  # If-Match takes precedence over If-Unmodified-Since (RFC 9110 13.1.4).
+  ##############################################################################
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-im-pass-ius-old' ]
+        - [ If-Match, '"s1"' ]
+        - [ If-Unmodified-Since, 'Sun, 05 Jan 2025 00:00:00 GMT' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-im-fail-ius-future' ]
+        - [ If-Match, '"other"' ]
+        - [ If-Unmodified-Since, 'Fri, 01 Jan 2100 00:00:00 GMT' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 412
+
+  ##############################################################################
+  # If-Unmodified-Since is ignored when its date is invalid or when the resource
+  # has no modification date (RFC 9110 13.1.4).
+  ##############################################################################
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-ius-old' ]
+        - [ If-Unmodified-Since, 'Sun, 05 Jan 2025 00:00:00 GMT' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 412
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-ius-same' ]
+        - [ If-Unmodified-Since, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-ius-invalid' ]
+        - [ If-Unmodified-Since, 'garbage' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /no-last-modified
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'no-lm-fill' ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=3600' ]
+        - [ ETag, '"s1"' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /no-last-modified
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'no-lm-ius' ]
+        - [ If-Unmodified-Since, 'Fri, 01 Jan 2100 00:00:00 GMT' ]
+      delay: 100ms
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 200
+
+  ##############################################################################
+  # If-Match is evaluated before Range, and applies to HEAD.
+  ##############################################################################
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-range-im-fail' ]
+        - [ Range, 'bytes=0-4' ]
+        - [ If-Match, '"other"' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 412
+      headers:
+        fields:
+        - [ Content-Range, { as: absent } ]
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-range-im-pass' ]
+        - [ Range, 'bytes=0-4' ]
+        - [ If-Match, '"s1"' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 206
+      headers:
+        fields:
+        - [ Content-Range, { as: present } ]
+
+  - client-request:
+      method: HEAD
+      version: "1.1"
+      url: /fresh
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'fresh-head-im-fail' ]
+        - [ If-Match, '"other"' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 412
+
+  ##############################################################################
+  # The origin evaluates preconditions on methods ATS does not answer from cache.
+  # Its 412 leaves the stored response alone.
+  ##############################################################################
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /put
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'put-fill' ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=3600' ]
+        - [ ETag, '"s1"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: PUT
+      version: "1.1"
+      url: /put
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'put-im-fail' ]
+        - [ If-Match, '"other"' ]
+        - [ Content-Length, '0' ]
+      delay: 100ms
+
+    proxy-request:
+      headers:
+        fields:
+        - [ If-Match, { value: '"other"', as: equal } ]
+
+    server-response:
+      status: 412
+      reason: Precondition Failed
+      headers:
+        fields:
+        - [ X-Origin, 'put' ]
+        - [ Content-Length, '0' ]
+
+    proxy-response:
+      status: 412
+      headers:
+        fields:
+        - [ X-Origin, { value: 'put', as: equal } ]
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /put
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'put-still-cached' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: OPTIONS
+      version: "1.1"
+      url: /put
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'options-im' ]
+        - [ If-Match, '"other"' ]
+
+    proxy-request:
+      headers:
+        fields:
+        - [ If-Match, { value: '"other"', as: equal } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ X-Origin, 'options' ]
+        - [ Content-Length, '0' ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Origin, { value: 'options', as: equal } ]
+
+  ##############################################################################
+  # An origin 412 is not heuristically cacheable (RFC 9110 15.1). It is stored
+  # only with explicit freshness, and a precondition does not change that hit.
+  ##############################################################################
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /origin-412
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'origin-412' ]
+
+    server-response:
+      status: 412
+      reason: Precondition Failed
+      headers:
+        fields:
+        - [ Content-Length, '0' ]
+
+    proxy-response:
+      status: 412
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /origin-412
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'origin-412-not-stored' ]
+      delay: 100ms
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=3600' ]
+        - [ ETag, '"s1"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /explicit-412
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'explicit-412-fill' ]
+
+    server-response:
+      status: 412
+      reason: Precondition Failed
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=3600' ]
+        - [ X-Origin, 'explicit' ]
+        - [ Content-Length, '0' ]
+
+    proxy-response:
+      status: 412
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /explicit-412
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'explicit-412-hit' ]
+      delay: 100ms
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 412
+      headers:
+        fields:
+        - [ X-Origin, { value: 'explicit', as: equal } ]
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /explicit-412
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'explicit-412-hit-im' ]
+        - [ If-Match, '*' ]
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 412
+      headers:
+        fields:
+        - [ X-Origin, { value: 'explicit', as: equal } ]
+
+  ##############################################################################
+  # On a stale hit ATS revalidates with its own validators and evaluates the
+  # client's preconditions against the response it then selects.
+  ##############################################################################
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-304-pass
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-304-pass-fill' ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=1' ]
+        - [ ETag, '"s1"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-304-fail
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-304-fail-fill' ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=1' ]
+        - [ ETag, '"s1"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-200-pass
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-200-pass-fill' ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=1' ]
+        - [ ETag, '"s1"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-200-fail
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-200-fail-fill' ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=1' ]
+        - [ ETag, '"s1"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-no-store-pass
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-no-store-pass-fill' ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=1' ]
+        - [ ETag, '"s1"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-no-store-fail
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-no-store-fail-fill' ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=1' ]
+        - [ ETag, '"s1"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-no-store-inm
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-no-store-inm-fill' ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=1' ]
+        - [ ETag, '"s1"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-503-pass
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-503-pass-fill' ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=1' ]
+        - [ ETag, '"s1"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-503-fail
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-503-fail-fill' ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=1' ]
+        - [ ETag, '"s1"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-304-pass
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-304-pass' ]
+        - [ If-Match, '"s1"' ]
+      delay: 3s
+
+    proxy-request:
+      headers:
+        fields:
+        - [ If-Match, { as: absent } ]
+        - [ If-None-Match, { value: '"s1"', as: equal } ]
+
+    server-response:
+      status: 304
+      reason: Not Modified
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=3600' ]
+        - [ ETag, '"s1"' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-304-fail
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-304-fail' ]
+        - [ If-Match, '"other"' ]
+
+    proxy-request:
+      headers:
+        fields:
+        - [ If-Match, { as: absent } ]
+        - [ If-None-Match, { value: '"s1"', as: equal } ]
+
+    server-response:
+      status: 304
+      reason: Not Modified
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=3600' ]
+        - [ ETag, '"s1"' ]
+
+    proxy-response:
+      status: 412
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-304-fail
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-304-fail-refreshed' ]
+      delay: 100ms
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-200-pass
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-200-pass' ]
+        - [ If-Match, '"s2"' ]
+
+    proxy-request:
+      headers:
+        fields:
+        - [ If-Match, { as: absent } ]
+        - [ If-None-Match, { value: '"s1"', as: equal } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=3600' ]
+        - [ ETag, '"s2"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ ETag, { value: '"s2"', as: equal } ]
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-200-fail
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-200-fail' ]
+        - [ If-Match, '"s1"' ]
+
+    proxy-request:
+      headers:
+        fields:
+        - [ If-Match, { as: absent } ]
+        - [ If-None-Match, { value: '"s1"', as: equal } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Cache-Control, 'max-age=3600' ]
+        - [ ETag, '"s2"' ]
+        - [ Last-Modified, 'Mon, 06 Jan 2025 00:00:00 GMT' ]
+        - [ Content-Length, '10' ]
+
+    proxy-response:
+      status: 412
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-200-fail
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-200-fail-replaced' ]
+      delay: 100ms
+
+    server-response:
+      <<: *unexpected-origin-response
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ ETag, { value: '"s2"', as: equal } ]
+
+  ##############################################################################
+  # A 304 that forbids storing drops the stored response. The client did not
+  # ask with If-None-Match, so a failed If-Match is a 412 and not that 304.
+  ##############################################################################
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-no-store-pass
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-no-store-pass' ]
+        - [ If-Match, '"s1"' ]
+
+    proxy-request:
+      headers:
+        fields:
+        - [ If-Match, { as: absent } ]
+        - [ If-None-Match, { value: '"s1"', as: equal } ]
+
+    server-response:
+      status: 304
+      reason: Not Modified
+      headers:
+        fields:
+        - [ Cache-Control, 'no-store' ]
+        - [ ETag, '"s1"' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-no-store-fail
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-no-store-fail' ]
+        - [ If-Match, '"other"' ]
+
+    proxy-request:
+      headers:
+        fields:
+        - [ If-Match, { as: absent } ]
+        - [ If-None-Match, { value: '"s1"', as: equal } ]
+
+    server-response:
+      status: 304
+      reason: Not Modified
+      headers:
+        fields:
+        - [ Cache-Control, 'no-store' ]
+        - [ ETag, '"s1"' ]
+
+    proxy-response:
+      status: 412
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-no-store-inm
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-no-store-inm' ]
+        - [ If-None-Match, '"s1"' ]
+
+    server-response:
+      status: 304
+      reason: Not Modified
+      headers:
+        fields:
+        - [ Cache-Control, 'no-store' ]
+        - [ ETag, '"s1"' ]
+
+    proxy-response:
+      status: 304
+
+  ##############################################################################
+  # Preconditions still apply when negative revalidating reuses the stored
+  # response in place of an origin error.
+  ##############################################################################
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-503-pass
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-503-pass' ]
+        - [ If-Match, '"s1"' ]
+
+    proxy-request:
+      headers:
+        fields:
+        - [ If-Match, { as: absent } ]
+        - [ If-None-Match, { value: '"s1"', as: equal } ]
+
+    server-response:
+      status: 503
+      reason: Service Unavailable
+      headers:
+        fields:
+        - [ Content-Length, '0' ]
+
+    proxy-response:
+      status: 200
+
+  - client-request:
+      method: GET
+      version: "1.1"
+      url: /stale-503-fail
+      headers:
+        fields:
+        - [ Host, 'example.com' ]
+        - [ uuid, 'stale-503-fail' ]
+        - [ If-Match, '"other"' ]
+
+    proxy-request:
+      headers:
+        fields:
+        - [ If-Match, { as: absent } ]
+        - [ If-None-Match, { value: '"s1"', as: equal } ]
+
+    server-response:
+      status: 503
+      reason: Service Unavailable
+      headers:
+        fields:
+        - [ Content-Length, '0' ]
+
+    proxy-response:
+      status: 412

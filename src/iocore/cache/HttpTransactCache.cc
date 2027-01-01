@@ -1301,14 +1301,17 @@ HttpTransactCache::CalcVariability(const HttpConfigAccessor *http_config_params,
 }
 
 /**
-  If the request has If-modified-since or If-none-match,
-  HTTPStatus::NOT_MODIFIED is returned if both or the existing one
-  (if only one exists) fails; otherwise, the response's status code
-  is returned.
+  Evaluate the client's preconditions against the response selected for it, in
+  the order given by RFC 9110 13.2.2.
 
-  If the request has If-unmodified-since or If-match,
-  HTTPStatus::PRECONDITION_FAILED is returned if one fails; otherwise,
+  If-Match, or If-Unmodified-Since when there is no If-Match, is evaluated
+  first, and HTTPStatus::PRECONDITION_FAILED is returned if it fails.
+  Otherwise HTTPStatus::NOT_MODIFIED is returned if If-None-Match or
+  If-Modified-Since shows that the client's copy is current. In all other cases
   the response's status code is returned.
+
+  Preconditions only apply to a request that would otherwise succeed (RFC 9110
+  13.2.1), so the status code of a response that is not a 2xx is returned as is.
 
   If the request is a RANGE request with If-range, the response's
   status code is returned. This is because in the case of If-range
@@ -1319,7 +1322,8 @@ HttpTransactCache::CalcVariability(const HttpConfigAccessor *http_config_params,
   headers when processing RANGE headers. On other occasions, it's
   easier to treat If-range requests as plain non-conditional ones.
 
-  @return status code: HTTPStatus::NOT_MODIFIED or HTTPStatus::PRECONDITION_FAILED
+  @return HTTPStatus::NOT_MODIFIED, HTTPStatus::PRECONDITION_FAILED, or the
+    status code of @a response.
 
 */
 HTTPStatus
@@ -1328,12 +1332,35 @@ HttpTransactCache::match_response_to_request_conditionals(HTTPHdr *request, HTTP
   HTTPStatus response_code = HTTPStatus::NONE;
 
   ink_assert(response->status_get() != HTTPStatus::NOT_MODIFIED);
-  ink_assert(response->status_get() != HTTPStatus::PRECONDITION_FAILED);
   ink_assert(response->status_get() != HTTPStatus::RANGE_NOT_SATISFIABLE);
 
   if (!(request->presence(MIME_PRESENCE_IF_MODIFIED_SINCE | MIME_PRESENCE_IF_NONE_MATCH | MIME_PRESENCE_IF_UNMODIFIED_SINCE |
                           MIME_PRESENCE_IF_MATCH))) {
     return response->status_get();
+  }
+
+  if (auto const status = static_cast<int>(response->status_get()); status < 200 || status > 299) {
+    return response->status_get();
+  }
+
+  // If-Match: must match strongly //
+  if (request->presence(MIME_PRESENCE_IF_MATCH)) {
+    auto raw_etags{response->value_get(static_cast<std::string_view>(MIME_FIELD_ETAG))};
+    auto comma_sep_tag_list{request->value_get(static_cast<std::string_view>(MIME_FIELD_IF_MATCH))};
+
+    if (!do_strings_match_strongly(raw_etags.data(), static_cast<int>(raw_etags.length()), comma_sep_tag_list.data(),
+                                   static_cast<int>(comma_sep_tag_list.length()))) {
+      return HTTPStatus::PRECONDITION_FAILED;
+    }
+  } else if (request->presence(MIME_PRESENCE_IF_UNMODIFIED_SINCE)) {
+    // A date is zero if it is missing or invalid, and either one means that the
+    // field has to be ignored (RFC 9110 13.1.4).
+    ink_time_t const unmodified_since = request->get_if_unmodified_since();
+    ink_time_t const last_modified    = response->get_last_modified();
+
+    if (unmodified_since != 0 && last_modified != 0 && unmodified_since < last_modified) {
+      return HTTPStatus::PRECONDITION_FAILED;
+    }
   }
 
   // If-None-Match: may match weakly //
@@ -1387,38 +1414,6 @@ HttpTransactCache::match_response_to_request_conditionals(HTTPHdr *request, HTTP
 
   // There is no If-none-match, and If-modified-since failed,
   // so return NOT_MODIFIED
-  if (response_code != HTTPStatus::NONE) {
-    return response_code;
-  }
-
-  // If-Match: must match strongly //
-  if (request->presence(MIME_PRESENCE_IF_MATCH)) {
-    auto raw_etags{response->value_get(static_cast<std::string_view>(MIME_FIELD_ETAG))};
-    auto comma_sep_tag_list{request->value_get(static_cast<std::string_view>(MIME_FIELD_IF_MATCH))};
-
-    if (do_strings_match_strongly(raw_etags.data(), static_cast<int>(raw_etags.length()), comma_sep_tag_list.data(),
-                                  static_cast<int>(comma_sep_tag_list.length()))) {
-      return response->status_get();
-    } else {
-      return HTTPStatus::PRECONDITION_FAILED;
-    }
-  }
-
-  // If-Unmodified-Since //
-  if (request->presence(MIME_PRESENCE_IF_UNMODIFIED_SINCE)) {
-    // lm_value is zero if Last-modified not exists
-    ink_time_t lm_value = response->get_last_modified();
-
-    // Condition fails if Last-modified not exists
-    if ((request->get_if_unmodified_since() < lm_value) || (lm_value == 0)) {
-      return HTTPStatus::PRECONDITION_FAILED;
-    } else {
-      response_code = response->status_get();
-    }
-  }
-
-  // There is no If-match, and If-unmodified-since passed,
-  // so return the original response code
   if (response_code != HTTPStatus::NONE) {
     return response_code;
   }
