@@ -617,6 +617,13 @@ The following :file:`records.yaml` changes have been made:
   per-client limit, those addresses can now also connect when ATS is at the connection limit, and
   they can take ATS past that limit. Review the list before you upgrade.
 
+- :ts:cv:`proxy.config.cache.ram_cache.size` ``0`` disables the RAM cache. It was sized
+  automatically, the same as ``-1``, so a configuration that sets ``0`` now runs with no RAM
+  cache; set ``-1`` to keep automatic sizing. When the per-volume ``ram_cache_size`` allocations
+  in :file:`storage.yaml` use all of a positive :ts:cv:`proxy.config.cache.ram_cache.size`, the
+  other volumes get no RAM cache where they were sized automatically, and a warning names them;
+  give those volumes a ``ram_cache_size`` or raise the global size.
+
 :ts:cv:`proxy.config.net.inactivity_check_frequency` no longer trades load for
 timeout accuracy, and if you raised it you are now paying the accuracy for
 nothing.

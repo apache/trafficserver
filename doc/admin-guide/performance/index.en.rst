@@ -109,9 +109,9 @@ operating system requirements, as well as capacity for the cache directory, and
 any memory cache you wish to use. The default settings allocate roughly 10
 megabytes of RAM cache for every gigabyte of disk cache storage, though this
 setting can be adjusted manually in :file:`records.yaml` using the setting
-:ts:cv:`proxy.config.cache.ram_cache.size`. |TS| will, under the default
-configuration, adjust this automatically if your system does not have enough
-physical memory to accommodate the aforementioned target.
+:ts:cv:`proxy.config.cache.ram_cache.size`. This target follows the size of the
+disk cache, not the memory in the host, so on a host with a large disk cache set
+:ts:cv:`proxy.config.cache.ram_cache.size` to a fixed value that fits in memory.
 
 Aside from the cost of physical memory, and necessary supporting hardware to
 make use of large amounts of RAM, there is little downside to increasing the

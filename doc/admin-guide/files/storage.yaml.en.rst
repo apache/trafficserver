@@ -91,13 +91,13 @@ For :code:`volumes` the keys are
 | ram_cache        | boolean     | Control of ram caching for this volume. Default is ``true``. This may be desirable if you are using     |
 |                  |             | something like ramdisks, to avoid wasting RAM and CPU time on double caching objects.                   |
 +------------------+-------------+---------------------------------------------------------------------------------------------------------+
-| ram_cache_size   | bytes       | Allocate a dedicated RAM cache pool for this volume.                                                    |
-|                  |             | The specified amount is automatically subtracted from the global RAM cache pool; the remainder is       |
-|                  |             | shared among volumes without a private allocation. Setting to ``0`` disables the RAM cache for this     |
-|                  |             | volume (equivalent to ``ram_cache: false``). If the sum of all per-volume allocations exceeds the       |
-|                  |             | global limit, Traffic Server will fail to start with a fatal error. If ``ram_cache: false`` is also     |
-|                  |             | set, this value is ignored with a warning. Only takes effect when the global size is a positive value   |
-|                  |             | (not ``-1`` for automatic sizing).                                                                      |
+| ram_cache_size   | bytes       | Allocate a dedicated RAM cache pool for this volume. The specified amount is automatically subtracted   |
+|                  |             | from the global RAM cache pool; the remainder is shared among volumes without a private allocation.     |
+|                  |             | Setting to ``0`` disables the RAM cache for this volume (equivalent to ``ram_cache: false``). If the    |
+|                  |             | sum of all per-volume allocations exceeds the global limit, Traffic Server will fail to start with a    |
+|                  |             | fatal error. If ``ram_cache: false`` is also set, this value is ignored with a warning. With a global   |
+|                  |             | size of ``-1``, the volume still gets this amount and the other volumes are sized automatically. With a |
+|                  |             | global size of ``0``, any positive value stops Traffic Server from starting.                            |
 +------------------+-------------+---------------------------------------------------------------------------------------------------------+
 | ram_cache_cutoff | bytes       | Overrides the global :ts:cv:`proxy.config.cache.ram_cache_cutoff` configuration for this volume.        |
 |                  |             | Objects larger than this size will not be placed in the RAM cache for this volume. Use a larger         |
