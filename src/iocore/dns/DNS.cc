@@ -22,6 +22,7 @@
  */
 
 #include "P_DNSProcessor.h"
+#include "P_DNSQuestion.h"
 #include "iocore/dns/SplitDNSProcessor.h"
 #include "iocore/eventsystem/Event.h"
 #include "iocore/eventsystem/EventProcessor.h"
@@ -57,7 +58,7 @@ int           dns_failover_period             = DEFAULT_FAILOVER_PERIOD;
 int           dns_failover_try_period         = DEFAULT_FAILOVER_TRY_PERIOD;
 int           dns_max_dns_in_flight           = MAX_DNS_IN_FLIGHT;
 int           dns_max_tcp_continuous_failures = MAX_DNS_TCP_CONTINUOUS_FAILURES;
-int           dns_validate_qname              = 0;
+int           dns_validate_qname              = 1;
 unsigned int  dns_handler_initialized         = 0;
 int           dns_ns_rr                       = 0;
 int           dns_ns_rr_init_down             = 1;
@@ -1538,6 +1539,17 @@ DNSEntry::postOneEvent(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
   return EVENT_DONE;
 }
 
+/// Check whether the response in @a buf has the question that was sent for @a e.
+static bool
+is_response_to(DNSHandler *handler, DNSEntry *e, HostEnt *buf, int len)
+{
+  unsigned char query[MAX_DNS_REQUEST_LEN];
+  int const     query_len = _ink_res_mkquery(handler->m_res, e->qname, e->qtype, query);
+
+  // TODO: At some point, we might want to send random upper case characters in the name, and compare it with case sensitivity.
+  return query_len > 0 && dns_question_matches(reinterpret_cast<unsigned char *>(buf->buf), len, query, query_len);
+}
+
 /** Decode the reply from "named". */
 static bool
 dns_process(DNSHandler *handler, HostEnt *buf, int len)
@@ -1573,6 +1585,14 @@ dns_process(DNSHandler *handler, HostEnt *buf, int len)
   if (!e || !e->written_flag) {
     Dbg(dbg_ctl_dns, "unknown DNS id = %u", static_cast<uint16_t>(ntohs(h->id)));
     return false; // cannot count this as a success
+  }
+  //
+  // Is it a response to our question? If not, it may be forged, and the real response can still arrive.
+  //
+  if (dns_validate_qname && !is_response_to(handler, e, buf, len)) {
+    SiteThrottledWarning("ignoring DNS response with id = %u, it does not match the query for '%s'",
+                         static_cast<uint16_t>(ntohs(h->id)), e->qname);
+    return false;
   }
   //
   // It is no longer in flight
@@ -1642,7 +1662,6 @@ dns_process(DNSHandler *handler, HostEnt *buf, int len)
     ink_assert(buf->srv_hosts.hosts.size() == 0 && buf->srv_hosts.srv_hosts_length == 0);
     buf->srv_hosts.hosts.clear();
     buf->srv_hosts.srv_hosts_length = 0;
-    int rname_len                   = -1;
 
     Dbg(dbg_ctl_dns, "Got %d DNS records for [%s]", ancount, e->qname);
     //
@@ -1652,37 +1671,9 @@ dns_process(DNSHandler *handler, HostEnt *buf, int len)
       goto Lerror;
     }
 
-    // Should we validate the query name?
-    if (dns_validate_qname) {
-      int qlen = e->qname_len;
-      int rlen = strlen(reinterpret_cast<char *>(bp));
-
-      rname_len = rlen; // Save for later use
-      if ((qlen > 0) && ('.' == e->qname[qlen - 1])) {
-        --qlen;
-      }
-      if ((rlen > 0) && ('.' == bp[rlen - 1])) {
-        --rlen;
-      }
-      // TODO: At some point, we might want to care about the case here, and use an algorithm
-      // to randomly pick upper case characters in the query, and validate the response with
-      // case sensitivity.
-      if ((qlen != rlen) || (strncasecmp(e->qname, reinterpret_cast<const char *>(bp), qlen) != 0)) {
-        // Bad mojo, forged?
-        Warning("received DNS response with query name of '%s', but response query name is '%s'", e->qname, bp);
-        goto Lerror;
-      } else {
-        Dbg(dbg_ctl_dns, "query name validated properly for %s", e->qname);
-      }
-    }
-
     cp += n + QFIXEDSZ;
     if (is_addr_query(e->qtype)) {
-      if (-1 == rname_len) {
-        n = strlen(reinterpret_cast<char *>(bp)) + 1;
-      } else {
-        n = rname_len + 1;
-      }
+      n                = strlen(reinterpret_cast<char *>(bp)) + 1;
       buf->ent.h_name  = reinterpret_cast<char *>(bp);
       bp              += n;
       buflen          -= n;

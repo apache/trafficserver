@@ -205,6 +205,12 @@ Changed Defaults
   default ``routable:follow`` a redirect to either form was followed
   (CVE-2026-150579).
 
+* :ts:cv:`proxy.config.dns.validate_query_name` is now enabled by default, so a
+  DNS response is only used if its question is the one that |TS| asked. The type
+  and the class are compared too, and a response that does not match is ignored
+  instead of failing the lookup. Set it to ``0`` for a name server that does not
+  copy the question into its responses.
+
 Stricter Request and Response Validation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
