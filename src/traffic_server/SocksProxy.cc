@@ -341,12 +341,13 @@ SocksProxy::state_read_socks4_client_request([[maybe_unused]] int event, [[maybe
 
   unsigned char *p = (unsigned char *)reader->start();
   int            i;
-  // Skip UserID
+  // Skip UserID. p + n is block->end(), so the NUL has to be found before the
+  // scan runs out of readable bytes.
   for (i = 8; i < n && p[i] != 0; i++) {
     ;
   }
 
-  if (p[i] == 0) {
+  if (i < n) {
     port                      = p[2] * 256 + p[3];
     clientVC->socks_addr.type = SOCKS_ATYPE_IPV4;
     reader->consume(i + 1);
