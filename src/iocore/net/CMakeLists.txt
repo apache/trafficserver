@@ -150,6 +150,7 @@ if(BUILD_TESTING)
     NetVCTest.cc
     unit_tests/ConnectClient.cc
     unit_tests/TLSTestServer.cc
+    unit_tests/test_BIOFastopen.cc
     unit_tests/test_BoringSSLUtils.cc
     unit_tests/test_ConnectionTracker.cc
     unit_tests/test_EventIO.cc

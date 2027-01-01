@@ -111,10 +111,9 @@ void
 SSLNetVConnection::_make_ssl_connection(SSL_CTX *ctx)
 {
   if (likely(this->ssl = SSL_new(ctx))) {
-    // Only set up the bio stuff for the server side
+    // Outbound: ATS socket BIO for TCP Fast Open
     if (this->get_context() == NET_VCONNECTION_OUT) {
-      BIO *bio = BIO_new(const_cast<BIO_METHOD *>(BIO_s_fastopen()));
-      BIO_set_fd(bio, this->get_socket(), BIO_NOCLOSE);
+      BIO *bio = BIO_fastopen_new_for_ssl(this->ssl, this->get_socket());
 
       BIO_fastopen_set_dest_addr(bio,
                                  this->options.f_tcp_fastopen ? this->get_remote_addr() : static_cast<const sockaddr *>(nullptr));

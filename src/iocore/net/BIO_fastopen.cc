@@ -263,13 +263,26 @@ fastopen_bread(BIO *bio, char *out, int outsz)
   return err < 0 ? -1 : err;
 }
 
-#ifndef HAVE_BIO_METH_NEW
+#ifdef SSL_OP_ENABLE_KTLS
+// OpenSSL's internal BIO_CTRL_SET_KTLS, which <openssl/bio.h> reserves but does not define.
+constexpr int FASTOPEN_BIO_CTRL_SET_KTLS = 72;
+#endif
+
+static long (*const fastopen_socket_ctrl)(BIO *, int, long, void *) = BIO_meth_get_ctrl(const_cast<BIO_METHOD *>(BIO_s_socket()));
 
 static long
 fastopen_ctrl(BIO *bio, int cmd, long larg, void *ptr)
 {
-  return BIO_meth_get_ctrl(const_cast<BIO_METHOD *>(BIO_s_socket()))(bio, cmd, larg, ptr);
+#ifdef SSL_OP_ENABLE_KTLS
+  // Refuse library kTLS: this BIO's reads and writes ignore kTLS record types.
+  if (cmd == FASTOPEN_BIO_CTRL_SET_KTLS) {
+    return 0;
+  }
+#endif
+  return fastopen_socket_ctrl(bio, cmd, larg, ptr);
 }
+
+#ifndef HAVE_BIO_METH_NEW
 
 static const BIO_METHOD fastopen_methods[] = {
   {
@@ -290,7 +303,7 @@ static const BIO_METHOD *fastopen_methods = [] {
   BIO_METHOD *methods = BIO_meth_new(BIO_TYPE_SOCKET, "fastopen");
   BIO_meth_set_write(methods, fastopen_bwrite);
   BIO_meth_set_read(methods, fastopen_bread);
-  BIO_meth_set_ctrl(methods, BIO_meth_get_ctrl(const_cast<BIO_METHOD *>(BIO_s_socket())));
+  BIO_meth_set_ctrl(methods, fastopen_ctrl);
   BIO_meth_set_create(methods, fastopen_create);
   BIO_meth_set_destroy(methods, fastopen_destroy);
   return methods;
@@ -301,6 +314,20 @@ const BIO_METHOD *
 BIO_s_fastopen()
 {
   return fastopen_methods;
+}
+
+BIO *
+BIO_fastopen_new_for_ssl(SSL *ssl, int fd)
+{
+  BIO *bio = BIO_new(const_cast<BIO_METHOD *>(BIO_s_fastopen()));
+  BIO_set_fd(bio, fd, BIO_NOCLOSE);
+#ifdef SSL_OP_ENABLE_KTLS
+  // Stops OpenSSL attempting library kTLS, which fastopen_ctrl refuses.
+  SSL_clear_options(ssl, SSL_OP_ENABLE_KTLS);
+#else
+  (void)ssl;
+#endif
+  return bio;
 }
 
 void
