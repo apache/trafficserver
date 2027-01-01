@@ -192,6 +192,13 @@ Changed Defaults
   built with. A deployment that relied on that should list the algorithms it
   wants.
 
+* The defaults of :ts:cv:`proxy.config.ssl.server.cipher_suite` and
+  :ts:cv:`proxy.config.ssl.client.cipher_suite` no longer contain cipher suites
+  with RSA or finite field Diffie-Hellman (DHE) key exchange, which RFC 10015
+  forbids in TLS 1.2. Only ECDHE is left. If a client or an origin server supports
+  neither ECDHE nor TLS 1.3, add the cipher suites that it needs, for example
+  ``AES256-GCM-SHA384:AES128-GCM-SHA256``.
+
 * Log fields whose values are supplied by a peer -- ``cssn``, the client SNI
   (CVE-2026-150530), and the PROXY protocol fields ``ppa`` (CVE-2026-63717),
   ``pptc``, ``pptv`` and ``pptg`` -- are now written with ``hex`` escaping when a

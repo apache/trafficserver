@@ -67,6 +67,8 @@ Configuration
   lag by one turn, and code that increments a counter and reads it back on the
   same thread no longer sees its own increment immediately. Set it to ``0`` to
   update counters directly.
+* The default cipher suites for TLS 1.2, :ts:cv:`proxy.config.ssl.server.cipher_suite`
+  and :ts:cv:`proxy.config.ssl.client.cipher_suite`, now only contain ECDHE.
 * A log format's ``escape`` accepts ``hex``, and the peer-supplied fields
   ``cssn``, ``ppa``, ``pptc``, ``pptv`` and ``pptg`` are ``hex`` escaped by default.
   See :ref:`admin-logging-defining-format`.

@@ -93,6 +93,8 @@ def test_tls_signature_algorithms(ats_factory: ATSFactory, services: ServiceFact
         {
             "proxy.config.ssl.server.session_ticket.enable": 1,
             "proxy.config.ssl.server.session_ticket.number": 2,
+            # The default has no static RSA, which the last case needs.
+            "proxy.config.ssl.server.cipher_suite": "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:AES128-GCM-SHA256",
             "proxy.config.log.max_secs_per_buffer": 1,
         }
     )
