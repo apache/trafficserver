@@ -21,11 +21,43 @@
   limitations under the License.
  */
 
+#include <string>
+#include <string_view>
+
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "iocore/net/ProxyProtocol.h"
 
 using namespace std::literals;
+
+namespace
+{
+/// One call of set_additional_data() on an object that already parsed a PP2_TYPE_AUTHORITY TLV.
+struct ReparseCase {
+  char const *description; ///< What the case exercises.
+  uint8_t     second_type; ///< TLV type the second header carries.
+};
+
+/** Serialize one PROXY protocol v2 TLV.
+ *
+ * @param[in] type The TLV type byte.
+ * @param[in] value The TLV value, whose length the serialized form carries as a 16 bit field.
+ * @return The bytes @c ProxyProtocol::set_additional_data() expects.
+ */
+std::string
+make_tlv(uint8_t type, std::string_view value)
+{
+  std::string tlv;
+
+  tlv.push_back(static_cast<char>(type));
+  tlv.push_back(static_cast<char>((value.size() >> 8) & 0xFF));
+  tlv.push_back(static_cast<char>(value.size() & 0xFF));
+  tlv.append(value);
+
+  return tlv;
+}
+} // anonymous namespace
 
 TEST_CASE("PROXY Protocol v1 Parser", "[ProxyProtocol][ProxyProtocolv1]")
 {
@@ -833,8 +865,11 @@ TEST_CASE("ProxyProtocol Rule of 5", "[ProxyProtocol]")
     copy.version   = ProxyProtocolVersion::V2;
     copy.ip_family = AF_INET6;
 
-    // Set properly formatted TLV data for copy: type=0x02, length=0x0004, value="copy"
-    std::string_view copy_tlv_data("\x02\x00\x04copy", 7);
+    // Set properly formatted TLV data for copy: type=0x02, length=0x0004, value="copy".
+    // The length byte is spelled in its own literal because \x consumes every following hex digit.
+    std::string_view copy_tlv_data("\x02\x00\x04"
+                                   "copy",
+                                   7);
     copy.set_additional_data(copy_tlv_data);
 
     // coverity[copy_instead_of_move] - intentionally testing copy assignment
@@ -979,6 +1014,36 @@ TEST_CASE("ProxyProtocol Rule of 5", "[ProxyProtocol]")
     REQUIRE(orig_tlv.has_value());
     CHECK(orig_tlv.value() == "original");
   }
+}
+
+TEST_CASE("ProxyProtocol reparse drops the previous TLVs", "[ProxyProtocol][ProxyProtocolv2]")
+{
+  auto const test = GENERATE(values<ReparseCase>({
+    {"second header repeats the type",   PP2_TYPE_AUTHORITY},
+    {"second header carries a new type", PP2_TYPE_UNIQUE_ID},
+  }));
+  CAPTURE(test.description);
+
+  // The second value is long enough that assign() has to reallocate, so an entry left over from the first
+  // parse views freed bytes rather than merely stale ones.
+  std::string const first_value(16, 'a');
+  std::string const second_value(4096, 'b');
+
+  ProxyProtocol pp_info;
+  pp_info.version = ProxyProtocolVersion::V2; // get_tlv() only answers for v2.
+
+  REQUIRE(pp_info.set_additional_data(make_tlv(PP2_TYPE_AUTHORITY, first_value)) == 0);
+  auto const first_tlv = pp_info.get_tlv(PP2_TYPE_AUTHORITY);
+  REQUIRE(first_tlv.has_value());
+  REQUIRE(first_tlv.value() == first_value);
+
+  REQUIRE(pp_info.set_additional_data(make_tlv(test.second_type, second_value)) == 0);
+
+  // Only the second header is on offer, and its entry views the current additional_data.
+  CHECK(pp_info.tlv.size() == 1);
+  auto const second_tlv = pp_info.get_tlv(test.second_type);
+  REQUIRE(second_tlv.has_value());
+  CHECK(second_tlv.value() == second_value);
 }
 
 TEST_CASE("ProxyProtocol reset", "[ProxyProtocol]")
