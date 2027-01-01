@@ -498,7 +498,8 @@ public:
     URL             *parent_selection_url = nullptr;
     URL              parent_selection_url_storage;
 
-    const CacheHostRecord *volume_host_rec = nullptr;
+    const CacheHostRecord *volume_host_rec     = nullptr;
+    bool                   response_returnable = false; ///< Whether the cached response can be served after a failed revalidation.
 
     // Digest of the buffered request content, mixed into the cache key for
     // methods such as QUERY whose content is part of the resource identity.
@@ -680,6 +681,7 @@ public:
     Arena arena;
 
     bool force_dns                          = false;
+    bool pending_parent_reverse_lookup      = false; ///< Parent hostname rules need a PTR lookup before upstream selection.
     bool is_upgrade_request                 = false;
     bool is_websocket                       = false;
     bool did_upgrade_succeed                = false;
@@ -1031,6 +1033,8 @@ public:
   static void HandleCacheOpenRead(State *s);
   static void HandleCacheOpenReadHitFreshness(State *s);
   static void HandleCacheOpenReadHit(State *s);
+  static void HandleCacheOpenReadHitRevalidate(State *s);
+  static void HandleCacheOpenReadHitServe(State *s, bool server_up);
   static void HandleCacheOpenReadMiss(State *s);
   static void HandleCacheOpenReadMissGoToOrigin(State *s);
   static void set_cache_prepare_write_action_for_new_request(State *s);

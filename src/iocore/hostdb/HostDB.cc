@@ -888,6 +888,9 @@ HostDBContinuation::dnsEvent(int event, HostEnt *e)
     if (!failed) {
       if (hash.is_srv()) {
         valid_records = e->srv_hosts.hosts.size();
+      } else if (hash.is_reverse()) {
+        // PTR replies contain a hostname, not an address list.
+        failed = !e->ent.h_name || !*e->ent.h_name;
       } else {
         void *ptr; // tmp for current entry.
         for (int total_records = 0;
