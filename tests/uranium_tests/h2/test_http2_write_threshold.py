@@ -17,10 +17,14 @@
 from pathlib import Path
 import sys
 
+import pytest
+
 from tools.uranium.services import ATS, ATSFactory, DNSServer, ProcessService, ServiceFactory
 
 TEST_DIRECTORY = Path(__file__).parent
 TEST_SSL = TEST_DIRECTORY.parents[1] / "tools" / "ssl"
+
+WRITE_BUFFER_BLOCK_SIZE = 16384
 
 
 def configure_dns(services: ServiceFactory) -> DNSServer:
@@ -32,11 +36,12 @@ def configure_dns(services: ServiceFactory) -> DNSServer:
     return services.dns("dns", default=["127.0.0.1"])
 
 
-def configure_server(services: ServiceFactory, *, _server_port: int, _write_timeout: int) -> ProcessService:
+def configure_server(services: ServiceFactory, *, _server_port: int, _trigger: str, _threshold: int) -> ProcessService:
     """Create the TLS HTTP/2 server that trickles frames.
 
     :param _server_port: Test-local server port configured by the test.
-    :param _write_timeout: Test-local write timeout configured by the test.
+    :param _trigger: The threshold that is expected to cause the flushes.
+    :param _threshold: The value of that threshold, in milliseconds or bytes.
     :param services: Factory owning support services and their cleanup.
     """
 
@@ -48,21 +53,22 @@ def configure_server(services: ServiceFactory, *, _server_port: int, _write_time
             str(_server_port),
             TEST_SSL / "server.pem",
             TEST_SSL / "server.key",
-            str(_write_timeout),
+            _trigger,
+            str(_threshold),
         ),
         ready_port=_server_port,
     )
 
 
 def configure_ats(
-    ats_factory: ATSFactory, *, _dns: DNSServer, _server_port: int, _write_threshold: float, _write_timeout: int
+    ats_factory: ATSFactory, *, _dns: DNSServer, _server_port: int, _size_threshold: int, _time_threshold: int
 ) -> ATS:
     """Configure outbound H2 and the selected write thresholds.
 
     :param _dns: Test-local dns configured by the test.
     :param _server_port: Test-local server port configured by the test.
-    :param _write_threshold: Test-local write threshold configured by the test.
-    :param _write_timeout: Test-local write timeout configured by the test.
+    :param _size_threshold: Pending bytes that trigger a flush.
+    :param _time_threshold: Milliseconds after which pending bytes are flushed.
     :param ats_factory: Factory for isolated Traffic Server instances.
     """
 
@@ -84,8 +90,9 @@ def configure_ats(
             "proxy.config.ssl.client.verify.server.policy": "PERMISSIVE",
             "proxy.config.dns.nameservers": f"127.0.0.1:{_dns.port}",
             "proxy.config.dns.resolv_conf": "NULL",
-            "proxy.config.http2.write_size_threshold": _write_threshold,
-            "proxy.config.http2.write_time_threshold": _write_timeout,
+            "proxy.config.http2.write_buffer_block_size": WRITE_BUFFER_BLOCK_SIZE,
+            "proxy.config.http2.write_size_threshold": _size_threshold / WRITE_BUFFER_BLOCK_SIZE,
+            "proxy.config.http2.write_time_threshold": _time_threshold,
             "proxy.config.diags.debug.enabled": 0,
             "proxy.config.diags.debug.tags": "http",
         }
@@ -93,11 +100,12 @@ def configure_ats(
     return ats
 
 
-def configure_client(services: ServiceFactory, *, _ats: ATS, _write_timeout: int) -> ProcessService:
+def configure_client(services: ServiceFactory, *, _ats: ATS, _trigger: str, _threshold: int) -> ProcessService:
     """Create the HTTP/2 client that measures frame delivery timing.
 
     :param _ats: Test-local ats configured by the test.
-    :param _write_timeout: Test-local write timeout configured by the test.
+    :param _trigger: The threshold that is expected to cause the flushes.
+    :param _threshold: The value of that threshold, in milliseconds or bytes.
     :param services: Factory owning support services and their cleanup.
     """
 
@@ -109,29 +117,45 @@ def configure_client(services: ServiceFactory, *, _ats: ATS, _write_timeout: int
             "example.com",
             str(_ats.https_port),
             TEST_SSL / "server.pem",
-            str(_write_timeout),
+            _trigger,
+            str(_threshold),
         ),
     )
 
 
-def test_http2_write_threshold(ats_factory: ATSFactory, services: ServiceFactory) -> None:
-    """proxy.config.http2.write_size_threshold flushes by size or timeout.
+@pytest.mark.parametrize("trigger", ("time", "size"))
+def test_http2_write_threshold(ats_factory: ATSFactory, services: ServiceFactory, trigger: str) -> None:
+    """ATS flushes small DATA frames to both peers by time or by size.
+
+    Each case puts the other threshold out of reach. The expected flushes then
+    show that the threshold under test works, and its absence leaves no flush
+    before the end of the stream.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
+    :param trigger: The threshold under test.
     """
-    write_threshold = 0.5
-    write_timeout = 10
+    if trigger == "time":
+        # Larger than the 100 ms default, so that ignoring the configured value flushes too early.
+        time_threshold = threshold = 200
+        # Larger than the framed body.
+        size_threshold = WRITE_BUFFER_BLOCK_SIZE
+    else:
+        size_threshold = threshold = 512
+        # Longer than the test.
+        time_threshold = 120_000
+
     _server_port = services.allocate_port()
     _dns = configure_dns(services)
-    _server = configure_server(services, _server_port=_server_port, _write_timeout=write_timeout)
+    _server = configure_server(services, _server_port=_server_port, _trigger=trigger, _threshold=threshold)
     _ats = configure_ats(
-        ats_factory, _dns=_dns, _server_port=_server_port, _write_threshold=write_threshold, _write_timeout=write_timeout
+        ats_factory, _dns=_dns, _server_port=_server_port, _size_threshold=size_threshold, _time_threshold=time_threshold
     )
-    _client = configure_client(services, _ats=_ats, _write_timeout=write_timeout)
+    _client = configure_client(services, _ats=_ats, _trigger=trigger, _threshold=threshold)
 
     _dns.start()
     _server.start()
     _ats.start()
-    result = _client.run(timeout=20)
-    assert result.returncode == 0, result.output
+    # run() and wait() raise if the peer exits with an error.
+    _client.run(timeout=60)
+    _server.wait(timeout=10)

@@ -19,8 +19,6 @@ Implement an HTTP/2 server that monitors DATA frame statistics.
 
 import argparse
 import logging
-import math
-import statistics
 import sys
 import threading
 import time
@@ -35,6 +33,8 @@ from h2.errors import ErrorCodes as H2ErrorCodes
 from h2.exceptions import StreamClosedError, StreamIDTooLowError
 
 from typing import Dict, List, Optional, Set
+
+from trickle_flushes import FlushRecorder, TRICKLE_DELAY_SECONDS, add_threshold_arguments
 
 
 def get_body_text() -> bytes:
@@ -82,10 +82,7 @@ class Http2ConnectionManager:
         self.completed_stream_ids: Set[int] = set()
         self._sent_response = False
 
-        # Delay times in ms between each data frame.
-        self._data_delays: List[int] = []
-        # The last time in ms since epoch that a packet was received.
-        self.last_packet_time: int = 0
+        self.flushes = FlushRecorder()
 
     def _send_responses(self, responses: Dict[int, ResponseInfo]) -> None:
         """Send any responses that have been generated.
@@ -104,7 +101,7 @@ class Http2ConnectionManager:
                     raise ValueError(
                         f'We do not have a big enough window: body size of {body_size} bytes vs {send_window} byte window'
                     )
-                # Send one byte at a time, every millisecond.
+                # Send one byte at a time.
                 bytes_sent = 0
                 while bytes_to_send > 0:
                     chunk_size = 1
@@ -114,7 +111,7 @@ class Http2ConnectionManager:
                     self.sock.sendall(self.listening_conn.data_to_send())
                     bytes_sent += chunk_size
                     bytes_to_send -= chunk_size
-                    time.sleep(0.001)
+                    time.sleep(TRICKLE_DELAY_SECONDS)
 
                 self.listening_conn.send_data(stream_id, response.body_bytes, end_stream=False if response.trailers else True)
                 if response.trailers is not None:
@@ -169,7 +166,6 @@ class Http2ConnectionManager:
         :param events: The events to process.
         :param responses: A dictionary of stream IDs to responses that have accumulated.
         """
-        have_counted_data_delay = False
         for event in events:
             if hasattr(event, 'stream_id'):
                 stream_id = event.stream_id
@@ -184,18 +180,10 @@ class Http2ConnectionManager:
                     logging.debug(f'Got data for stream {stream_id}: {event.data.decode()}')
                     request_info.body_bytes += event.data
 
-                    if not have_counted_data_delay:
-                        ms_since_last_packet = (time.perf_counter_ns() - self.last_packet_time) / (1000 * 1000)
-                        logging.debug(f'Counting data delay for stream {stream_id}: {ms_since_last_packet} ms')
-                        self._data_delays.append(ms_since_last_packet)
-                        self.last_packet_time = time.perf_counter_ns()
-                        have_counted_data_delay = True
-
                 if isinstance(event, RequestReceived):
                     logging.info(f'Incoming request received for stream {event.stream_id}.')
                     logging.debug(f'Headers received: {event.headers}')
                     request_info.headers = event.headers
-                    self.last_packet_time = time.perf_counter_ns()
 
                 if isinstance(event, StreamReset):
                     self.completed_stream_ids.add(stream_id)
@@ -251,6 +239,7 @@ class Http2ConnectionManager:
 
             logging.debug(f'Giving {len(data)} bytes to the h2 connection')
             events = self.listening_conn.receive_data(data)
+            self.flushes.record(len(data), events)
             self._process_events(events, responses)
             self._cleanup_closed_stream_ids()
             self._send_responses(responses)
@@ -263,13 +252,6 @@ class Http2ConnectionManager:
                 pass
             if self._sent_response:
                 return
-
-    def get_data_delays(self) -> List[int]:
-        """Get the DATA frame timing list.
-
-        :return: The list of DATA frame timings.
-        """
-        return self._data_delays
 
     def sent_response(self) -> bool:
         """Return whether a response was sent on this connection."""
@@ -340,14 +322,14 @@ def servername_callback(conn):
     logging.info(f"Got SNI from client: {sni}")
 
 
-def run_server(listen_port, https_pem, ca_pem) -> List[int]:
+def run_server(listen_port, https_pem, ca_pem) -> Optional[FlushRecorder]:
     """Run the HTTP/2 server.
 
     :param listen_port: The port to listen on.
     :param https_pem: The path to the certificate key.
     :param ca_pem: The path to the CA certificate.
 
-    :return: The list of DATA frame delays.
+    :return: The flushes seen on the measured connection, if there was one.
     """
     options = SSL.OP_NO_COMPRESSION | SSL.OP_NO_SSLv2 | SSL.OP_NO_SSLv3 | SSL.OP_NO_TLSv1 | SSL.OP_NO_TLSv1_1
     context = SSL.Context(SSL.TLSv1_2_METHOD)
@@ -372,16 +354,13 @@ def run_server(listen_port, https_pem, ca_pem) -> List[int]:
             manager.cert_file = https_pem
             manager.ca_file = ca_pem
             manager.run_forever()
-            data_delays = manager.get_data_delays()
-            if data_delays or manager.sent_response():
-                return data_delays
+            if manager.sent_response():
+                return manager.flushes
         except KeyboardInterrupt as e:
             logging.debug("Handling KeyboardInterrupt")
-            if manager is not None:
-                return manager.get_data_delays()
-            return []
+            return manager.flushes if manager is not None else None
         except SystemExit:
-            break
+            return None
 
 
 def parse_args() -> argparse.Namespace:
@@ -390,7 +369,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('listen_port', type=int, help='Port to listen on.')
     parser.add_argument('cert_key', type=str, help='Path to the certificate key.')
     parser.add_argument('ca_cert', type=str, help='Path to the CA certificate.')
-    parser.add_argument('write_timeout', type=int, help='The timeout between sending frames.')
+    add_threshold_arguments(parser)
     parser.add_argument('-v', '--verbose', action='store_true', help='Enable verbose logging.')
     return parser.parse_args()
 
@@ -402,20 +381,11 @@ def main() -> int:
     log_level = logging.DEBUG if args.verbose else logging.INFO
     logging.basicConfig(level=log_level, format='%(asctime)s - %(levelname)s - %(message)s')
 
-    data_delays = run_server(args.listen_port, args.cert_key, args.ca_cert)
-    if not data_delays:
-        logging.error('No data delays were recorded')
+    flushes = run_server(args.listen_port, args.cert_key, args.ca_cert)
+    if flushes is None:
+        logging.error('No request was received')
         return 1
-    logging.info(f'Smallest delay: {min(data_delays)} ms')
-    logging.info(f'Largest delay: {max(data_delays)} ms')
-    average = statistics.mean(data_delays)
-    logging.info(f'Average delay over {len(data_delays)} reads: {average} ms')
-    isclose = math.isclose(average, args.write_timeout, rel_tol=0.2)
-    if isclose:
-        logging.info(f'Average delay of {average} is within 20% of the expected delay: {args.write_timeout} ms')
-    else:
-        logging.info(f'Average delay of {average} is not within 20% of the expected delay: {args.write_timeout} ms')
-    return 0 if isclose else 1
+    return 0 if flushes.verify(args.trigger, args.threshold) else 1
 
 
 if __name__ == '__main__':

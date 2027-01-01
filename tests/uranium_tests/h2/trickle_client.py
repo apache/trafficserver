@@ -18,13 +18,11 @@
 
 import argparse
 import logging
-import math
 import socket
 import sys
 import ssl
 from OpenSSL.SSL import Error as SSLError
 from OpenSSL.SSL import SysCallError as SSLSysCallError
-import statistics
 import traceback
 import time
 
@@ -34,6 +32,8 @@ import eventlet
 from h2.connection import H2Connection
 from h2.events import StreamEnded, ResponseReceived, DataReceived, TrailersReceived, StreamReset, ConnectionTerminated
 from h2.exceptions import StreamClosedError
+
+from trickle_flushes import FlushRecorder, TRICKLE_DELAY_SECONDS, add_threshold_arguments
 
 
 def get_body_text() -> bytes:
@@ -119,7 +119,7 @@ class Http2Connection:
         self.sock = sock
         self.conn = h2conn
 
-    def send_request(self, request: RequestInfo) -> Tuple[ResponseInfo, List[int]]:
+    def send_request(self, request: RequestInfo) -> Tuple[ResponseInfo, FlushRecorder]:
         '''
         Sends a request to the h2 connection and returns the response object containing the headers, body, and possible errors.
         '''
@@ -135,12 +135,11 @@ class Http2Connection:
         errors = []
         bytes_sent = 0
         bytes_left = len(request.body_bytes)
-        data_frame_differentials: List[int] = []
-        time_of_last_frame = time.perf_counter_ns()
+        flushes = FlushRecorder()
         while not response_stream_ended:
             send_window = self.conn.local_flow_control_window(request.stream_id)
             bytes_to_send = min(send_window, bytes_left)
-            # Send one byte at a time, every millisecond.
+            # Send one byte at a time.
             while bytes_to_send > 0:
                 chunk_size = 1
                 byte_to_send = request.body_bytes[bytes_sent : bytes_sent + chunk_size]
@@ -150,7 +149,7 @@ class Http2Connection:
                 bytes_left -= chunk_size
                 bytes_sent += chunk_size
                 bytes_to_send -= chunk_size
-                time.sleep(0.001)
+                time.sleep(TRICKLE_DELAY_SECONDS)
 
             if not request_stream_ended and bytes_left == 0:
                 logging.debug('Closing the connection')
@@ -165,25 +164,17 @@ class Http2Connection:
             # Feed raw data into h2 engine, and process resulting events.
             logging.debug('Feeding the data into the connection')
             events = self.conn.receive_data(data)
-            have_counted_data_delay = False
+            flushes.record(len(data), events)
             for event in events:
                 if isinstance(event, ResponseReceived):
                     # Received response headers.
                     response_headers_raw = event.headers
-                    time_of_last_frame = time.perf_counter_ns()
                     logging.info('Received response headers.')
                 if isinstance(event, DataReceived):
                     # Update flow control so the server doesn't starve us.
                     self.conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
                     # Received more response body data.
                     response_body += event.data
-                    current_time = time.perf_counter_ns()
-                    ms_delay = (current_time - time_of_last_frame) / (1000 * 1000)
-                    if not have_counted_data_delay:
-                        data_frame_differentials.append(ms_delay)
-                        time_of_last_frame = time.perf_counter_ns()
-                        logging.debug(f"Received {len(event.data)} bytes of data after {ms_delay} ms")
-                        have_counted_data_delay = True
                 if isinstance(event, TrailersReceived):
                     # Received trailer headers.
                     trailers = event.headers
@@ -212,7 +203,7 @@ class Http2Connection:
         # Decode the header fields.
         status_code = next((t[1] for t in response_headers_raw if t[0].decode() == ':status'), None)
         status_code = int(status_code) if status_code else 0
-        return ResponseInfo(status_code, response_headers_raw, response_body, trailers, errors), data_frame_differentials
+        return ResponseInfo(status_code, response_headers_raw, response_body, trailers, errors), flushes
 
     def close(self):
         """Tell the server we are closing the h2 connection."""
@@ -235,15 +226,16 @@ def create_ssl_context(cert):
     return ctx
 
 
-def send_http2_request_to_server(hostname: str, port: int, cert_file: str, write_timeout: int) -> int:
+def send_http2_request_to_server(hostname: str, port: int, cert_file: str, trigger: str, threshold: int) -> int:
     """Establish a connection with the server and send a request.
 
     :param hostname: The hostname to use for the :authority header.
     :param port: The port to connect to.
     :param cert_file: The TLS certificate file.
-    :param write_timeout: The expected maximum amount of time frames should be delivered.
+    :param trigger: The write threshold that is expected to cause the flushes.
+    :param threshold: The value of that threshold.
 
-    :return: 0 if the request was successful, 1 otherwise.
+    :return: 0 if the request was successful and flushed as expected, 1 otherwise.
     """
 
     request_headers = {':method': 'GET', ':path': '/some/path', ':authority': hostname, ':scheme': 'https'}
@@ -279,7 +271,7 @@ def send_http2_request_to_server(hostname: str, port: int, cert_file: str, write
         # Initial SETTINGS frame, etc.
         sock.sendall(http2_connection.data_to_send())
         client = Http2Connection(sock, http2_connection)
-        response, data_delays = client.send_request(request)
+        response, flushes = client.send_request(request)
         if response.errors:
             try:
                 if 'StreamReset' in response.errors:
@@ -297,17 +289,7 @@ def send_http2_request_to_server(hostname: str, port: int, cert_file: str, write
         return 1
 
     print_transaction(request, response)
-    logging.info(f'Smallest delay: {min(data_delays)} ms')
-    logging.info(f'Largest delay: {max(data_delays)} ms')
-    average = statistics.mean(data_delays)
-    logging.info(f'Average delay over {len(data_delays)} reads: {average} ms')
-    isclose = math.isclose(average, write_timeout, rel_tol=0.2)
-    if isclose:
-        logging.info(f'Average delay of {average} is within 20% of the expected delay: {write_timeout} ms')
-    else:
-        logging.info(f'Average delay of {average} is not within 20% of the expected delay: {write_timeout} ms')
-
-    return 0 if isclose else 1
+    return 0 if flushes.verify(trigger, threshold) else 1
 
 
 def parse_args() -> argparse.Namespace:
@@ -319,7 +301,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('hostname', type=str, help='The hostname to use for the :authority header.')
     parser.add_argument('port', type=int, help='The port to connect to.')
     parser.add_argument('cert', type=str, help='The TLS certificate file.')
-    parser.add_argument('write_timeout', type=int, help='The expected maximum amount of time frames should be delivered.')
+    add_threshold_arguments(parser)
     parser.add_argument('-v', '--verbose', action='store_true', help='Enable verbose logging.')
     return parser.parse_args()
 
@@ -331,7 +313,7 @@ def main() -> int:
     log_level = logging.DEBUG if args.verbose else logging.INFO
     logging.basicConfig(level=log_level, format='%(asctime)s - %(levelname)s - %(message)s')
 
-    return send_http2_request_to_server(args.hostname, args.port, args.cert, args.write_timeout)
+    return send_http2_request_to_server(args.hostname, args.port, args.cert, args.trigger, args.threshold)
 
 
 if __name__ == '__main__':
