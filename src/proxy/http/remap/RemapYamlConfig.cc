@@ -40,6 +40,7 @@
 #include "tscore/ink_string.h"
 #include "tsutil/ts_errata.h"
 #include "tsutil/PostScript.h"
+#include "tsutil/YamlCfg.h"
 #include "swoc/bwf_base.h"
 #include "swoc/bwf_ex.h"
 #include "swoc/swoc_file.h"
@@ -101,7 +102,7 @@ parse_yaml_url(const YAML::Node &node, URL &url, bool host_check, std::string_vi
 }
 
 swoc::Errata
-remap_validate_yaml_filter_args(acl_filter_rule **rule_pp, const YAML::Node &node, ACLBehaviorPolicy behavior_policy)
+remap_validate_yaml_filter_args(acl_filter_rule **rule_pp, const YAML::Node &filter, ACLBehaviorPolicy behavior_policy)
 {
   acl_filter_rule *rule;
   int              j;
@@ -113,7 +114,7 @@ remap_validate_yaml_filter_args(acl_filter_rule **rule_pp, const YAML::Node &nod
   }
 
   Dbg(dbg_ctl_url_rewrite, "validate_filter_args: ");
-  for (const auto &rule : node) {
+  for (const auto &rule : filter) {
     Dbg(dbg_ctl_url_rewrite, "\"%s\" \n", rule.first.as<std::string>().c_str());
   }
 
@@ -134,9 +135,18 @@ remap_validate_yaml_filter_args(acl_filter_rule **rule_pp, const YAML::Node &nod
     Dbg(dbg_ctl_url_rewrite, "[validate_filter_args] new acl_filter_rule class was created during remap rule processing");
   }
 
-  if (!node || !node.IsMap()) {
+  if (!filter || !filter.IsMap()) {
     return swoc::Errata("filters must be a map");
   }
+
+  // A list without entries would count as no list, and the filter would match every request.
+  for (auto const &field : filter) {
+    if (field.second.IsSequence() && field.second.size() == 0) {
+      return swoc::Errata("Empty list for {} in ACL filter", field.first.as<std::string>());
+    }
+  }
+
+  ts::Yaml::Map node{filter};
 
   // Parse method
   auto parse_method = [&](const std::string &method_str) {
@@ -357,6 +367,8 @@ remap_validate_yaml_filter_args(acl_filter_rule **rule_pp, const YAML::Node &nod
   if (node["internal"] && node["internal"].as<bool>()) {
     rule->internal = 1;
   }
+
+  node.done(); // Refuse unknown keys.
 
   if (dbg_ctl_url_rewrite.on()) {
     rule->print();
@@ -585,6 +597,9 @@ process_yaml_filter_opt(url_mapping *mp, const YAML::Node &node, const BUILD_TAB
   if (unlikely(!mp || !bti)) {
     Dbg(dbg_ctl_url_rewrite, "[process_yaml_filter_opt] Invalid argument(s)");
     return swoc::Errata("[process_yaml_filter_opt] Invalid argument(s)");
+  }
+  if (node["acl_filters"]) {
+    return swoc::Errata("acl_filters defines named filters at the top level, the filter of a rule is acl_filter");
   }
   // ACLs are processed in this order:
   // 1. A remap.config ACL line for an individual remap rule.

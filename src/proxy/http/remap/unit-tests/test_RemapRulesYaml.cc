@@ -42,6 +42,7 @@
 #include <memory>
 
 #include <catch2/catch_test_macros.hpp> /* catch unit-test framework */
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/reporters/catch_reporter_event_listener.hpp>
 #include <catch2/reporters/catch_reporter_registrars.hpp>
 #include <catch2/interfaces/catch_interfaces_config.hpp>
@@ -262,4 +263,50 @@ SCENARIO("Parsing UrlRewrite", "[proxy][remap]")
       REQUIRE(urlrw->forwardMappingWithRecvPortLookup(&url.url, 0, host, strlen(host), urlmap) == false);
     }
   }
+}
+
+namespace
+{
+constexpr bool IS_LOADED  = true;  ///< The configuration loads.
+constexpr bool IS_REFUSED = false; ///< The configuration is refused.
+
+struct AclFilterCase {
+  char const *description; ///< What the case exercises.
+  char const *key;         ///< The key of the rule that holds the filter.
+  char const *filter;      ///< The filter, as a YAML flow mapping.
+  bool        loads;       ///< Whether the configuration loads.
+};
+} // namespace
+
+TEST_CASE("The ACL filter of a rule refuses what it does not evaluate", "[proxy][remap]")
+{
+  auto const test = GENERATE(values<AclFilterCase>({
+    {"every key",                     "acl_filter",
+     "{action: allow, method: [GET, HEAD], src_ip: [192.0.2.1], src_ip_invert: 192.0.2.2, src_ip_category: A, "
+     "src_ip_category_invert: B, in_ip: 192.0.2.3, in_ip_invert: [192.0.2.4], internal: false}",           IS_LOADED },
+    {"address key of ip_allow.yaml",  "acl_filter",  "{action: allow, ip_addrs: 192.0.2.1}",               IS_REFUSED},
+    {"category key of ip_allow.yaml", "acl_filter",  "{action: allow, ip_categories: A}",                  IS_REFUSED},
+    {"method key of ip_allow.yaml",   "acl_filter",  "{action: allow, src_ip: 192.0.2.1, methods: [GET]}", IS_REFUSED},
+    {"empty address list",            "acl_filter",  "{action: allow, src_ip: []}",                        IS_REFUSED},
+    {"empty method list",             "acl_filter",  "{action: allow, src_ip: 192.0.2.1, method: []}",     IS_REFUSED},
+    {"key of the named filters",      "acl_filters", "{action: allow, src_ip: 192.0.2.1}",                 IS_REFUSED},
+  }));
+  CAPTURE(test.description, test.key, test.filter);
+
+  std::string config = R"RMCFG(
+      remap:
+        - type: map
+          from:
+            url: https://h1.example.com
+          to:
+            url: https://h2.example.com
+          )RMCFG";
+  config.append(test.key).append(": ").append(test.filter).append("\n");
+
+  auto           cpath = write_test_remap(config, "acl-filter-keys");
+  ts::PostScript file_cleanup([&]() -> void { std::filesystem::remove(cpath.c_str()); });
+
+  UrlRewrite rewrite{};
+  rewrite.set_remap_yaml(true);
+  CHECK((rewrite.BuildTable(cpath.c_str()) == TS_SUCCESS) == test.loads);
 }
