@@ -33,6 +33,7 @@
 #include <sstream>
 
 #include <string>
+#include <algorithm>
 #include <filesystem>
 #include <getopt.h>
 
@@ -105,8 +106,12 @@ struct StaticHitConfig {
           TSHandleMLocRelease(reqp, hdr_loc, url_loc);
           TSHandleMLocRelease(reqp, TS_NULL_MLOC, hdr_loc);
 
-          if (std::equal(dirPath.begin(), dirPath.end(), requested_file_path.begin()) &&
-              std::filesystem::is_regular_file(requested_file_path)) {
+          // The resolved path can hold fewer components than the document root, since a request for
+          // "/.." resolves to the root's parent. Bound both ranges so the comparison cannot run off
+          // the shorter one.
+          auto const root = std::mismatch(dirPath.begin(), dirPath.end(), requested_file_path.begin(), requested_file_path.end());
+
+          if (root.first == dirPath.end() && std::filesystem::is_regular_file(requested_file_path)) {
             output = requested_file_path.string();
             ret    = {output.c_str(), output.size()};
           }
