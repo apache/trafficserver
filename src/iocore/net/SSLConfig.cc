@@ -372,8 +372,8 @@ SSLConfigParams::initialize(ConfigContext ctx)
       ssl_ctx_options |= SSL_OP_NO_TLSv1;
     } else {
       // This is disabled by default. It's used if it's enabled.
-      Warning("proxy.config.ssl.client.TLSv1 is deprecated. Use proxy.config.ssl.client.version.min and "
-              "proxy.config.ssl.client.version.max instead.");
+      Warning("proxy.config.ssl.TLSv1 is deprecated. Use proxy.config.ssl.server.version.min and "
+              "proxy.config.ssl.server.version.max instead.");
     }
 
     option = RecGetRecordInt("proxy.config.ssl.TLSv1_1").value_or(0);
@@ -381,16 +381,16 @@ SSLConfigParams::initialize(ConfigContext ctx)
       ssl_ctx_options |= SSL_OP_NO_TLSv1_1;
     } else {
       // This is disabled by default. It's used if it's enabled.
-      Warning("proxy.config.ssl.client.TLSv1_1 is deprecated. Use proxy.config.ssl.client.version.min and "
-              "proxy.config.ssl.client.version.max instead.");
+      Warning("proxy.config.ssl.TLSv1_1 is deprecated. Use proxy.config.ssl.server.version.min and "
+              "proxy.config.ssl.server.version.max instead.");
     }
 
     option = RecGetRecordInt("proxy.config.ssl.TLSv1_2").value_or(0);
     if (!option) {
       ssl_ctx_options |= SSL_OP_NO_TLSv1_2;
       // This is enabled by default. It's used if it's disabled.
-      Warning("proxy.config.ssl.client.TLSv1_2 is deprecated. Use proxy.config.ssl.client.version.min and "
-              "proxy.config.ssl.client.version.max instead.");
+      Warning("proxy.config.ssl.TLSv1_2 is deprecated. Use proxy.config.ssl.server.version.min and "
+              "proxy.config.ssl.server.version.max instead.");
     }
 
 #ifdef SSL_OP_NO_TLSv1_3
@@ -398,8 +398,8 @@ SSLConfigParams::initialize(ConfigContext ctx)
     if (!option) {
       ssl_ctx_options |= SSL_OP_NO_TLSv1_3;
       // This is enabled by default. It's used if it's disabled.
-      Warning("proxy.config.ssl.client.TLSv1_3.enabled is deprecated. Use proxy.config.ssl.client.version.min and "
-              "proxy.config.ssl.client.version.max instead.");
+      Warning("proxy.config.ssl.TLSv1_3.enabled is deprecated. Use proxy.config.ssl.server.version.min and "
+              "proxy.config.ssl.server.version.max instead.");
     }
 #endif
   }
