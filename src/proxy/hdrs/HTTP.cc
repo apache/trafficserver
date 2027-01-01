@@ -826,7 +826,8 @@ http_parser_init(HTTPParser *parser)
 void
 http_parser_clear(HTTPParser *parser)
 {
-  parser->m_parsing_http = true;
+  parser->m_parsing_http    = true;
+  parser->m_length_conflict = false;
   mime_parser_clear(&parser->m_mime_parser);
 }
 
@@ -957,7 +958,7 @@ http_parser_parse_req(HTTPParser *parser, HdrHeap *heap, HTTPHdrImpl *hh, const 
         ret = validate_hdr_host(hh); // check HOST header
       }
       if (ret == ParseResult::DONE) {
-        ret = validate_hdr_content_length(heap, hh);
+        ret = validate_hdr_content_length(heap, hh, &parser->m_length_conflict);
       }
       return ret;
     }
@@ -1116,7 +1117,7 @@ http_parser_parse_req(HTTPParser *parser, HdrHeap *heap, HTTPHdrImpl *hh, const 
     ret = validate_hdr_host(hh); // check HOST header
   }
   if (ret == ParseResult::DONE) {
-    ret = validate_hdr_content_length(heap, hh);
+    ret = validate_hdr_content_length(heap, hh, &parser->m_length_conflict);
   }
   return ret;
 }
@@ -1238,7 +1239,7 @@ validate_hdr_host(HTTPHdrImpl *hh)
 }
 
 ParseResult
-validate_hdr_content_length(HdrHeap *heap, HTTPHdrImpl *hh)
+validate_hdr_content_length(HdrHeap *heap, HTTPHdrImpl *hh, bool *length_conflict)
 {
   MIMEField *content_length_field =
     mime_hdr_field_find(hh->m_fields_impl, static_cast<std::string_view>(MIME_FIELD_CONTENT_LENGTH));
@@ -1252,6 +1253,9 @@ validate_hdr_content_length(HdrHeap *heap, HTTPHdrImpl *hh)
       // Delete all Content-Length headers
       Dbg(dbg_ctl_http, "Transfer-Encoding header and Content-Length headers the request, removing all Content-Length headers");
       mime_hdr_field_delete(heap, hh->m_fields_impl, content_length_field, true);
+      if (length_conflict) {
+        *length_conflict = true;
+      }
       return ParseResult::DONE;
     }
 

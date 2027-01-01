@@ -117,8 +117,11 @@ def handle_connection(sock: socket.socket) -> None:
                     content_length = int(value.strip())
                 except ValueError:
                     content_length = 0
+            elif name.strip().lower() == 'transfer-encoding':
+                # The test sends only an empty chunked body.
+                content_length = len(b'0\r\n\r\n')
 
-        # Read the body, if any, according to Content-Length.
+        # Read the body, if any, according to its length.
         body = rest
         timed_out = False
         try:

@@ -219,6 +219,10 @@ The common theme is framing that can be read two ways.
   any ``Transfer-Encoding`` appearing in HTTP/2 or HTTP/3 request headers, where
   the field has no meaning.
 
+* After an HTTP/1.1 request with both ``Transfer-Encoding`` and
+  ``Content-Length``, the client connection is closed, as :rfc:`9112` demands.
+  As before, |TS| uses ``Transfer-Encoding`` and removes ``Content-Length``.
+
 * Chunked parsing is stricter in two further ways: a bare ``LF`` terminating a
   chunked trailer is rejected under strict parsing, and a chunk extension
   quoted-string value containing ``CR`` or ``LF`` is rejected (CVE-2026-24033).
