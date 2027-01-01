@@ -5915,6 +5915,17 @@ HttpTransact::check_request_validity(State *s, HTTPHdr *incoming_hdr)
     return RequestError_t::BAD_HTTP_HEADER_SYNTAX;
   }
 
+  if (s->client_info.transfer_encoding == TransferEncoding_t::CHUNKED && incoming_hdr->version_get() < HTTP_1_1) {
+    // Per spec, Transfer-Encoding is only supported in HTTP/1.1. For earlier
+    // versions, we must reject Transfer-Encoding rather than interpret it
+    // since downstream proxies may ignore the chunk header and rely upon the
+    // Content-Length, or interpret the body some other way. These
+    // differences in interpretation may open up the door to compatibility
+    // issues. To protect against this, we reply with a 4xx if the client
+    // uses Transfer-Encoding with HTTP versions that do not support it.
+    return RequestError_t::UNACCEPTABLE_TE_REQUIRED;
+  }
+
   int scheme = incoming_url->scheme_get_wksidx();
   int method = incoming_hdr->method_get_wksidx();
 
@@ -5935,17 +5946,6 @@ HttpTransact::check_request_validity(State *s, HTTPHdr *incoming_hdr)
         (!is_port_in_range(incoming_hdr->url_get()->port_get(), s->http_config_param->connect_ports))) {
       TxnDbg(dbg_ctl_http_trans, "Rejected a CONNECT to port %d not in connect_ports", incoming_hdr->url_get()->port_get());
       return RequestError_t::BAD_CONNECT_PORT;
-    }
-
-    if (s->client_info.transfer_encoding == TransferEncoding_t::CHUNKED && incoming_hdr->version_get() < HTTP_1_1) {
-      // Per spec, Transfer-Encoding is only supported in HTTP/1.1. For earlier
-      // versions, we must reject Transfer-Encoding rather than interpret it
-      // since downstream proxies may ignore the chunk header and rely upon the
-      // Content-Length, or interpret the body some other way. These
-      // differences in interpretation may open up the door to compatibility
-      // issues. To protect against this, we reply with a 4xx if the client
-      // uses Transfer-Encoding with HTTP versions that do not support it.
-      return RequestError_t::UNACCEPTABLE_TE_REQUIRED;
     }
 
     // RFC 9110 § 9.3.2: "A client SHOULD NOT send content in a HEAD request."
