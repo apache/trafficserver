@@ -493,6 +493,48 @@ Disk Storage Optimization
 Cache Partitioning
 ~~~~~~~~~~~~~~~~~~
 
+.. _admin-performance-stripe-locks:
+
+Stripe Lock Contention
+~~~~~~~~~~~~~~~~~~~~~~
+
+Each :term:`cache stripe` has one lock, which protects its directory, its share of the RAM cache and
+its write position. Every cache lookup takes it, including one that the RAM cache answers. By default
+a disk holds a single stripe, so on a machine with many CPUs and few disks the threads can spend their
+time waiting for the same lock. The metric
+``proxy.process.cache.stripe.lock_contention`` counts the retries of operations that found the lock
+busy. If it grows quickly compared to the number of requests, there are two settings to consider.
+
+:ts:cv:`proxy.config.cache.mutex_spin_time` sets how long a thread waits for a busy lock before it
+gives up and tries again milliseconds later. It is on by default, and can be changed while |TS| runs.
+
+Dividing each disk into several volumes gives it several stripes, each with its own lock. List the
+volumes in :file:`storage.yaml` without a size, and do not assign them to hosts in
+:file:`hosting.config`; |TS| then spreads all objects over them:
+
+.. code-block:: yaml
+
+   cache:
+     spans:
+       - name: disk
+         path: "/dev/nvme0n1"
+     volumes:
+       - id: 1
+       - id: 2
+       - id: 3
+       - id: 4
+
+Start with 4 to 8 volumes and measure. Before you do this, consider that:
+
+*  Changing the volumes almost always clears the cache, so this is best done on a new server.
+*  Every volume has a stripe on every disk it uses. With several disks there are already several
+   stripes, and fewer volumes are needed.
+*  Each stripe writes at its own position on the disk. That suits solid state drives, but makes a
+   mechanical drive seek more.
+*  The RAM cache is divided among the stripes.
+*  An object is always in the same stripe, so more stripes do not help when most requests are for one
+   object. A spin time does.
+
 Network Tuning
 --------------
 

@@ -59,12 +59,18 @@ struct EvacuationBlock;
   CACHE_MUTEX_RELEASE(_l)
 #endif
 
+extern int cache_config_mutex_spin_time;
+
 /** Try-lock for a stripe mutex.
 
   A NonOwningMutexTryLock, which skips the reference count increment and decrement MutexTryLock does on every try. On a
   hot stripe that count is the most contended cache line. A stripe and its mutex live until shutdown, so a raw pointer
   is safe here. The constructor takes the stripe, not a mutex, so the compiler keeps this lock to a stripe's own mutex;
   another mutex could be freed while the lock still pointed at it.
+
+  If another thread holds the mutex, the constructor keeps trying for up to proxy.config.cache.mutex_spin_time. Stripe
+  locks are mostly held for a few microseconds, while a caller that gives up waits for a timed event, which takes
+  milliseconds. The limit keeps a long hold, such as a directory sync, from stalling the event loop.
  */
 class StripeTryLock final : public NonOwningMutexTryLock
 {
@@ -80,7 +86,22 @@ public:
 #endif
         s->mutex.get(), t)
   {
+    if (!is_locked() && cache_config_mutex_spin_time > 0) {
+      spin(
+#ifdef DEBUG
+        location, ahandler,
+#endif
+        t);
+    }
   }
+
+private:
+  /// Keep trying for the mutex until it is locked or the configured spin time has passed.
+  void spin(
+#ifdef DEBUG
+    const SourceLocation &location, const char *ahandler,
+#endif
+    EThread *t);
 };
 
 #ifdef DEBUG

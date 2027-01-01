@@ -30,6 +30,8 @@
 
 #include "../P_CacheInternal.h"
 
+#include <catch2/generators/catch_generators.hpp>
+
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -601,6 +603,78 @@ TEST_CASE("StripeTryLock contention")
     CHECK(lock.is_locked());
     CHECK(m->nthread_holding == 1);
   }
+  CHECK(lockable_elsewhere(m));
+}
+
+namespace
+{
+constexpr bool GETS_LOCK   = true;  ///< The try ends with the lock held.
+constexpr bool MISSES_LOCK = false; ///< The try gives up.
+
+constexpr std::chrono::milliseconds HOLD_TIME{100}; ///< How long a holder that lets go keeps the mutex.
+
+struct SpinCase {
+  char const *description;   ///< What the case exercises.
+  int         spin_us;       ///< The value of proxy.config.cache.mutex_spin_time.
+  bool        holder_leaves; ///< Whether the holder lets go HOLD_TIME after the try starts, or outlasts it.
+  bool        is_locked;     ///< Whether the try ends with the lock held.
+};
+
+/** Sets the spin time for a scope. */
+class SpinTime
+{
+public:
+  explicit SpinTime(int us) : _saved(cache_config_mutex_spin_time) { cache_config_mutex_spin_time = us; }
+  ~SpinTime() { cache_config_mutex_spin_time = _saved; }
+
+private:
+  int _saved;
+};
+} // namespace
+
+TEST_CASE("StripeTryLock spins for a busy stripe")
+{
+  auto const test = GENERATE(values<SpinCase>({
+    {"off, the holder lets go later",      0,        true,  MISSES_LOCK},
+    {"the holder outlasts the spin",       2000,     false, MISSES_LOCK},
+    {"the holder lets go during the spin", 30000000, true,  GETS_LOCK  },
+  }));
+  CAPTURE(test.description, test.spin_us, test.holder_leaves);
+
+  EThread       *t = this_ethread();
+  TestStripe     stripe;
+  ProxyMutex    *m = stripe.mutex();
+  SpinTime const spin_time(test.spin_us);
+  Holder         holder(m);
+  REQUIRE(holder.held());
+
+  std::thread leave;
+  if (test.holder_leaves) {
+    leave = std::thread([&holder] {
+      std::this_thread::sleep_for(HOLD_TIME);
+      holder.release();
+    });
+  }
+
+  auto const start = std::chrono::steady_clock::now();
+  {
+    StripeTryLock lock(LOCK_SITE stripe.get(), t);
+    auto const    waited = std::chrono::steady_clock::now() - start;
+
+    CHECK(lock.is_locked() == test.is_locked);
+    if (test.is_locked) {
+      CHECK(m->thread_holding == t);
+      CHECK(m->nthread_holding == 1);
+      CHECK(waited < std::chrono::microseconds(test.spin_us));
+    } else {
+      CHECK(waited >= std::chrono::microseconds(test.spin_us));
+    }
+  }
+  if (leave.joinable()) {
+    leave.join();
+  }
+  holder.release();
+  CHECK(m->nthread_holding == 0);
   CHECK(lockable_elsewhere(m));
 }
 

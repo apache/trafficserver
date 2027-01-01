@@ -683,6 +683,26 @@ protected:
 
   ~BasicMutexTryLock() { release(); }
 
+  /** Try once more for the mutex, after a try that failed.
+
+    @return Whether the lock is now held.
+   */
+  bool
+  try_again(
+#ifdef DEBUG
+    const SourceLocation &location, const char *ahandler,
+#endif // DEBUG
+    EThread *t)
+  {
+    ink_assert(!lock_acquired);
+    lock_acquired = Mutex_trylock(
+#ifdef DEBUG
+      location, ahandler,
+#endif // DEBUG
+      raw(m), t);
+    return lock_acquired;
+  }
+
   /** Exchange mutex and hold with @a other. A hold this lock had passes to @a other, which releases it in turn. For
       MutexTryLock's move-assign. */
   void

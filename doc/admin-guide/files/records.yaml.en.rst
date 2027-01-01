@@ -3718,6 +3718,21 @@ Cache Control
    used from the asynchronous IO threads when IO finishes and the ``CacheVC`` lock or stripe lock is
    required.
 
+.. ts:cv:: CONFIG proxy.config.cache.mutex_spin_time INT 10
+   :reloadable:
+   :units: microseconds
+
+   How long a thread keeps trying for the lock of a busy :term:`cache stripe` before it gives up and
+   retries after :ts:cv:`proxy.config.cache.mutex_retry_delay`. The range is ``0`` to ``1000``, and
+   ``0`` turns this off.
+
+   Stripe locks are mostly held for a few microseconds, so a short wait usually gets the lock and
+   saves the request a delay of milliseconds. The thread does no other work while it waits. If |TS|
+   runs more threads than there are CPUs available to it, the thread that holds the lock may not be
+   running, and a lower value or ``0`` may perform better.
+
+   See :ref:`admin-performance-stripe-locks` for this and other ways to reduce lock contention.
+
 .. ts:cv:: CONFIG proxy.config.cache.max_disk_errors INT 5
 
    Cache disks sometimes fail due to hardware problems.  |TS| keeps count of
