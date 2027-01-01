@@ -87,7 +87,7 @@ def request(hostname: str, version: str, expected_code: int | None, *, _ats: ATS
     :param _curl: Test-local curl configured by the test.
     """
 
-    protocol_option = {"1.0": "--tlsv1", "1.1": "--tlsv1.1", "1.2": "--tlsv1.2"}[version]
+    protocol_option = {"1.0": "--tlsv1", "1.1": "--tlsv1.1", "1.2": "--tlsv1.2", "1.3": "--tlsv1.3"}[version]
     ciphers = "DEFAULT@SECLEVEL=0" if _curl.accepts_seclevel() else "DEFAULT"
     result = _curl.run_for(
         _ats,
@@ -127,3 +127,22 @@ def test_tls_client_versions_minmax(ats_factory: ATSFactory, curl: Curl) -> None
     if _supports_tls_1_0:
         request("bar.com", "1.0", 35, _ats=_ats, _curl=curl)
     request("bar.com", "1.2", 0, _ats=_ats, _curl=curl)
+
+
+def test_tls_client_version_max_keeps_global_min(ats_factory: ATSFactory, curl: Curl) -> None:
+    """A maximum alone in sni.yaml does not lift the global minimum.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param curl: Transport-aware curl command runner.
+    """
+    if curl.uses_uds:
+        pytest.skip("TLS version negotiation requires a TCP listener")
+    if not curl.supports_tls13():
+        pytest.skip("curl with TLS 1.3 support is required")
+    ats = configure_ats(ats_factory)
+    ats.records.update({"proxy.config.ssl.server.version.min": 3, "proxy.config.ssl.server.version.max": 3})
+    ats.write_config_file("sni.yaml", "sni:\n- fqdn: foo.com\n  valid_tls_version_max_in: TLSv1_3\n")
+
+    ats.start()
+    request("foo.com", "1.2", 35, _ats=ats, _curl=curl)
+    request("foo.com", "1.3", 0, _ats=ats, _curl=curl)
