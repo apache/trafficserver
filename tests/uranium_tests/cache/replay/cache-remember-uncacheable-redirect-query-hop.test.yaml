@@ -1,0 +1,252 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# /q/start answers 302 to /q/mid, which answers 302 to /q/target. The first two
+# requests get no-store from the target, which remembers /q/start, so the third
+# request's first leg defers its write lock and saves its key. Its second leg,
+# for /q/mid, has no memo entry, so it is set to lock under that saved key. A
+# Lua script turns that leg into a QUERY at its cache lookup complete hook. The
+# miss still prepares to write, since it reads the method parsed with the
+# request, which stays GET, but the write lock reads the header's method, and a
+# QUERY without a cache key takes no lock. The leg goes to the origin with no
+# cache write, and the flag that marked its lock as one under the saved key must
+# not outlive it: the third leg starts by asserting it is clear. That assert is
+# compiled only into debug builds, so only a debug build fails without the fix.
+# The third leg inherits the QUERY with no body, which ATS answers with 411
+# before it reaches the origin; that answer is not what this test is about.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'A redirect leg that becomes a QUERY without a cache key leaves no saved key lock behind'
+  requires: {plugins: [tslua.so]}
+
+  server:
+    name: 'server'
+    process_config:
+      other_args: '--format "{url}{field.uuid}"'
+
+  dns: {name: 'dns', process_config: {default: 127.0.0.1}}
+
+  client:
+    name: 'client'
+    process_config:
+      keys: "/q/start-r1 /q/start-r2 /q/start-r3"
+      other_args: '--format "{url}{field.uuid}"'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache|http_cache_write|http_redirect|ts_lua'
+      proxy.config.http.cache.remember_uncacheable: 60
+      proxy.config.http.redirect.actions: self:follow
+      proxy.config.http.number_of_redirections: 2
+    copy_to_config_dir: ["remember_uncacheable_query_hop.lua"]
+    remap_config:
+      - "map http://oof.com/ http://oof.backend.com:{SERVER_HTTP_PORT}/ @plugin=tslua.so @pparam={CONFIG_DIR}/remember_uncacheable_query_hop.lua"
+
+    # Only the third request's first leg skips the write lock.
+    metric_checks:
+      - metric: proxy.process.http.cache.remember_uncacheable.hits
+        value: 1
+    file_checks:
+      - path: "{LOG_DIR}/traffic.out"
+        contains: 'cache lookup complete hook set the method to QUERY for /q/mid'
+        matches:
+          - expression: 'cache lookup complete hook set the method to QUERY for /q/mid'
+            min: 1
+            max: 1
+          - expression: 'redirect leg locks under the saved write URL \S+/q/start(\s|$)'
+            min: 1
+            max: 1
+          - expression: 'QUERY without a cache key, no cache write'
+            min: 1
+            max: 1
+          # Zero with or without the fix: a leg that takes no lock never swaps
+          # in the saved URL.
+          - expression: 'the saved write URL replaces'
+            min: 0
+            max: 0
+          # The third leg of each request starts, and only the third request's
+          # gets the 411.
+          - expression: 'redirect url: /q/target'
+            min: 3
+            max: 3
+          - expression: 'post request without content length'
+            min: 1
+            max: 1
+
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /q/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /q/mid]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r1, as: equal}]
+  - client-request:
+      method: GET
+      url: /q/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /q/mid]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: target-r2, as: equal}]
+  - client-request:
+      method: GET
+      url: /q/start
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r3]
+        - [X-Query-At, /q/mid]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /q/mid]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 411
+
+# The client never sends these; they give the origin its /q/mid and /q/target
+# answers on the redirect legs. The third request never reaches /q/target.
+- transactions:
+  - client-request:
+      method: GET
+      url: /q/mid
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /q/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+  - client-request:
+      method: GET
+      url: /q/mid
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /q/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+  - client-request:
+      method: GET
+      url: /q/mid
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r3]
+    server-response:
+      status: 302
+      reason: Found
+      headers:
+        fields:
+        - [Location, /q/target]
+        - [Content-Length, "0"]
+    proxy-response:
+      status: 200
+  - client-request:
+      method: GET
+      url: /q/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, target-r1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+  - client-request:
+      method: GET
+      url: /q/target
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -r2]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, target-r2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200

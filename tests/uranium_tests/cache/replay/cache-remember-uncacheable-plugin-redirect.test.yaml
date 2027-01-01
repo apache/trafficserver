@@ -1,0 +1,177 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# A plugin redirect is followed whatever the status, so the first leg's answer
+# is not the one the client gets and is not counted. The escalate plugin sends
+# the first leg's 200 to the same path on another host, and both legs get
+# no-store. Escalate rewrites the request URL in place before it sets the
+# redirect, so the first leg's key must be the one its miss looked up.
+#
+# One request for /memo/one notes both of its URLs once and remembers neither.
+# Counting the first leg's answer as well would remember a URL after that one
+# request, which only the admits count shows. Then the first request for
+# /memo/plug notes both URLs once, the second remembers both, and the third
+# skips the write lock on both legs. A first leg's key taken from the rewritten
+# URL would never be remembered, so the third request's first leg would take
+# the lock and its redirect leg would reuse it, and nothing would count a hit.
+# The client checks cannot see which leg answered, so the redirect count shows
+# that escalate fired.
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'A plugin redirect counts one uncacheable answer per request'
+
+  server:
+    name: 'server'
+    process_config:
+      other_args: '--format "{url}{field.uuid}"'
+
+  dns: {name: 'dns', process_config: {default: 127.0.0.1}}
+
+  client:
+    name: 'client'
+    process_config:
+      other_args: '--format "{url}{field.uuid}"'
+
+  ats:
+    name: 'ts'
+    process_config:
+      enable_cache: true
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_trans|http_cache|http_redirect|escalate'
+      proxy.config.http.cache.remember_uncacheable: 60
+      proxy.config.http.redirect.actions: self:follow
+      proxy.config.http.number_of_redirections: 1
+    remap_config:
+      - from: "http://oof.com/"
+        to: "http://oof.backend.com:{SERVER_HTTP_PORT}/"
+        plugins:
+          - name: escalate.so
+            args: ["200:failover.oof.com:{SERVER_HTTP_PORT}"]
+
+    # Only the third /memo/plug request's two legs skip the write lock, only its
+    # second request remembers anything, and escalate redirects each request once.
+    metric_checks:
+      - metric: proxy.process.http.cache.remember_uncacheable.hits
+        value: 2
+      - metric: proxy.process.http.cache.remember_uncacheable.admits
+        value: 2
+      - metric: proxy.process.http.total_x_redirect_count
+        value: 4
+
+# Both legs send the same path and uuid, so the replay server answers both from
+# one entry.
+sessions:
+- transactions:
+  - client-request:
+      method: GET
+      url: /memo/one
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -o1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, one-o1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: one-o1, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/plug
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -p1]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, plug-p1]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: plug-p1, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/plug
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -p2]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, plug-p2]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: plug-p2, as: equal}]
+  - client-request:
+      method: GET
+      url: /memo/plug
+      version: '1.1'
+      headers:
+        fields:
+        - [Host, oof.com]
+        - [uuid, -p3]
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [Content-Length, "3"]
+        - [Cache-Control, "no-store"]
+        - [X-Response, plug-p3]
+      content:
+        encoding: plain
+        data: xxx
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [X-Response, {value: plug-p3, as: equal}]
