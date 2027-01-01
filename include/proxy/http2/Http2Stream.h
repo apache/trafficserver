@@ -201,6 +201,7 @@ public:
   void             reset_send_headers();
   void             set_sent_request_method(int method);
   MIOBuffer       *read_vio_writer() const;
+  Ptr<ProxyMutex>  read_vio_mutex() const;
   int64_t          read_vio_read_avail();
   bool             is_read_enabled() const;
 
@@ -559,6 +560,17 @@ Http2Stream::read_vio_writer() const
   return this->read_vio.get_writer();
 }
 
+/** The mutex the read VIO's consumer holds while it changes the VIO.
+
+  Anything that reads or updates the read VIO (its buffer, @c ndone, @c nbytes) must hold it as well. For an inbound
+  stream it is the stream's own mutex, which HttpSM adopts; for an outbound stream it is the HttpSM's mutex.
+ */
+inline Ptr<ProxyMutex>
+Http2Stream::read_vio_mutex() const
+{
+  return this->read_vio.mutex;
+}
+
 /** Whether @a event ends the read side, so it must go through signal_final_read_event() rather than be dropped. */
 inline bool
 Http2Stream::_is_final_read_event(int event)
@@ -588,12 +600,14 @@ Http2Stream::_clear_timers()
 inline void
 Http2Stream::update_read_length(int count)
 {
+  ink_assert(read_vio.mutex && read_vio.mutex->thread_holding == this_ethread());
   read_vio.ndone += count;
 }
 
 inline void
 Http2Stream::set_read_done()
 {
+  ink_assert(read_vio.mutex && read_vio.mutex->thread_holding == this_ethread());
   if (!this->_read_event_paused) {
     read_vio.nbytes = read_vio.ndone;
   }

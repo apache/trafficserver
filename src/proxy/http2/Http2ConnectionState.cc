@@ -254,6 +254,15 @@ Http2ConnectionState::rcv_data_frame(const Http2Frame &frame)
                      this->get_local_rwnd(), session_window, stream->get_local_rwnd(), stream_window);
   }
 
+  // The consumer (HttpSM) changes the read VIO while it holds the VIO mutex, so write the data and advance the VIO
+  // under that mutex too. It is set together with the VIO's buffer, so without it there is no writer either.
+  Ptr<ProxyMutex> read_vio_mutex = stream->read_vio_mutex();
+  if (read_vio_mutex == nullptr) {
+    this->_top_up_window_after_discard(payload_length);
+    return Http2Error(Http2ErrorClass::HTTP2_ERROR_CLASS_STREAM, Http2ErrorCode::HTTP2_ERROR_INTERNAL_ERROR, "no writer");
+  }
+  SCOPED_MUTEX_LOCK(read_vio_lock, read_vio_mutex, this_ethread());
+
   MIOBuffer *writer = stream->read_vio_writer();
   if (writer == nullptr) {
     this->_top_up_window_after_discard(payload_length);

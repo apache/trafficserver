@@ -240,7 +240,8 @@ Http2Stream::main_event_handler(int event, void *edata)
     }
     break;
   case VC_EVENT_READ_COMPLETE:
-    if (!this->_read_event_paused) {
+    if (!this->_read_event_paused && read_vio.mutex) {
+      SCOPED_MUTEX_LOCK(lock, read_vio.mutex, this_ethread());
       read_vio.nbytes = read_vio.ndone;
     }
     /* fall through */
@@ -949,20 +950,25 @@ Http2Stream::update_write_request(bool call_update)
 void
 Http2Stream::signal_read_event(int event)
 {
-  if (this->_sm == nullptr || this->read_vio.cont == nullptr || this->read_vio.cont->mutex == nullptr ||
-      this->read_vio.op == VIO::NONE || this->_is_read_gated() || this->read_vio.is_disabled() || this->terminate_stream) {
+  // The VIO mutex is the consumer's mutex (VIO::set_continuation and do_io_read set them together). The consumer
+  // changes the VIO's continuation, op and disabled flag under it, so check those only once it is held.
+  Ptr<ProxyMutex> vio_mutex = this->read_vio.mutex;
+  if (this->_sm == nullptr || vio_mutex == nullptr || this->terminate_stream) {
     return;
   }
 
   reentrancy_count++;
-  MUTEX_TRY_LOCK(lock, read_vio.cont->mutex, this_ethread());
+  MUTEX_TRY_LOCK(lock, vio_mutex, this_ethread());
   if (lock.is_locked()) {
-    if (read_event) {
-      read_event->cancel();
-      read_event = nullptr;
+    if (this->read_vio.cont != nullptr && this->read_vio.op != VIO::NONE && !this->_is_read_gated() &&
+        !this->read_vio.is_disabled()) {
+      if (read_event) {
+        read_event->cancel();
+        read_event = nullptr;
+      }
+      _timeout.update_inactivity();
+      this->read_vio.cont->handleEvent(event, &this->read_vio);
     }
-    _timeout.update_inactivity();
-    this->read_vio.cont->handleEvent(event, &this->read_vio);
   } else {
     if (this->_read_vio_event) {
       this->_read_vio_event->cancel();
@@ -996,35 +1002,40 @@ Http2Stream::signal_final_read_event(int event)
 void
 Http2Stream::signal_write_event(int event, bool call_update)
 {
-  // Don't signal a write event if in fact nothing was written
-  if (this->_sm == nullptr || this->write_vio.cont == nullptr || this->write_vio.cont->mutex == nullptr ||
-      this->write_vio.op == VIO::NONE || this->terminate_stream) {
+  // As in signal_read_event(), the VIO mutex is the consumer's mutex, and the VIO's continuation and op are checked
+  // only once it is held.
+  Ptr<ProxyMutex> vio_mutex = this->write_vio.mutex;
+  if (this->_sm == nullptr || vio_mutex == nullptr || this->terminate_stream) {
     return;
   }
 
   reentrancy_count++;
   if (call_update) {
-    MUTEX_TRY_LOCK(lock, write_vio.cont->mutex, this_ethread());
+    MUTEX_TRY_LOCK(lock, vio_mutex, this_ethread());
     if (lock.is_locked()) {
-      if (write_event) {
-        write_event->cancel();
-        write_event = nullptr;
+      // Don't signal a write event if in fact nothing was written
+      if (this->write_vio.cont != nullptr && this->write_vio.op != VIO::NONE) {
+        if (write_event) {
+          write_event->cancel();
+          write_event = nullptr;
+        }
+        _timeout.update_inactivity();
+        if (event == VC_EVENT_WRITE_COMPLETE) {
+          // HttpSM owns the write buffer and may release it while handling this
+          // event. Drop the unowned alias before transferring control.
+          _send_reader = nullptr;
+        }
+        this->write_vio.cont->handleEvent(event, &this->write_vio);
       }
-      _timeout.update_inactivity();
-      if (event == VC_EVENT_WRITE_COMPLETE) {
-        // HttpSM owns the write buffer and may release it while handling this
-        // event. Drop the unowned alias before transferring control.
-        _send_reader = nullptr;
-      }
-      this->write_vio.cont->handleEvent(event, &this->write_vio);
     } else {
       if (this->_write_vio_event) {
         this->_write_vio_event->cancel();
       }
       this->_write_vio_event = this_ethread()->schedule_in(this, retry_delay, event, &write_vio);
     }
-  } else {
-    // Called from do_io_write. Might still be setting up state. Send an event to let the dust settle
+  } else if (this->write_vio.cont != nullptr && this->write_vio.op != VIO::NONE) {
+    // Called from do_io_write, by the consumer, which holds the VIO mutex. Might still be setting up state. Send an
+    // event to let the dust settle
     write_event = send_tracked_event(write_event, event, &write_vio);
   }
   reentrancy_count--;
@@ -1302,6 +1313,12 @@ Http2Stream::get_transaction_priority_dependence() const
 int64_t
 Http2Stream::read_vio_read_avail()
 {
+  // The consumer reads from this buffer under the VIO mutex.
+  Ptr<ProxyMutex> vio_mutex = this->read_vio.mutex;
+  if (vio_mutex == nullptr) {
+    return 0;
+  }
+  SCOPED_MUTEX_LOCK(lock, vio_mutex, this_ethread());
   MIOBuffer *writer = this->read_vio.get_writer();
   if (writer) {
     return writer->max_read_avail();
