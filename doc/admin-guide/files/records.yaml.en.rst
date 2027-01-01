@@ -4215,11 +4215,11 @@ DNS
    contention on the first worker thread (which otherwise takes on the burden of
    all DNS lookups).
 
-.. ts:cv:: CONFIG proxy.config.dns.validate_query_name INT 0
+.. ts:cv:: CONFIG proxy.config.dns.validate_query_name INT 1
 
-   When enabled (1) provides additional resilience against DNS forgery (for instance
-   in DNS Injection attacks), particularly in forward or transparent proxies, but
-   requires that the resolver populates the queries section of the response properly.
+   When enabled (1), |TS| ignores DNS responses whose question is not the one that it
+   asked, which makes DNS forgery harder. This requires that the resolver populates the
+   queries section of the response properly.
 
 .. ts:cv:: CONFIG proxy.config.dns.connection_mode INT 0
 

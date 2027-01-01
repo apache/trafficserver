@@ -57,6 +57,7 @@ Configuration
   :ts:cv:`proxy.config.hostdb.round_robin_max_count` are now range checked, at
   ``0`` to ``65535`` and ``1`` to ``1024`` respectively. Their defaults are
   unchanged, but a value outside the range is no longer accepted.
+* :ts:cv:`proxy.config.dns.validate_query_name` is now enabled by default.
 * :file:`ip_allow.yaml` ships default outbound rules denying ``CONNECT`` tunnels
   to unspecified, loopback, private, link-local and IPv4-mapped IPv6 destinations.
 * :file:`ip_allow.yaml` denies inbound ``CONNECT`` from every client address
