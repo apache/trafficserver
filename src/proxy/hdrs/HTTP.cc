@@ -1480,7 +1480,8 @@ http_parser_parse_resp(HTTPParser *parser, HdrHeap *heap, HTTPHdrImpl *hh, const
 
     HTTPVersion version = http_parse_version(version_start, version_end);
 
-    if (version == HTTP_0_9) {
+    // HTTP_INVALID is how http_parse_version() reports a field too wide for HTTPVersion.
+    if (version == HTTP_0_9 || version == HTTP_INVALID) {
       return ParseResult::ERROR;
     }
 
@@ -1547,15 +1548,15 @@ http_parse_version(const char *start, const char *end)
     maj = 0;
     min = 0;
 
-    // HTTPVersion keeps each field in a uint8_t, so a field that does not fit
-    // cannot reach is_http1_version() as the sender spelled it. A version with
-    // such a field is not one this proxy speaks, so report it the same way as a
-    // token that is not HTTP/<major>.<minor> at all and let the caller reject
-    // the message.
+    // HTTPVersion keeps each field in a uint8_t, so a field that does not fit cannot reach
+    // is_http1_version() as the sender spelled it. Report such a token as HTTP_INVALID, which no
+    // caller reads as a version it speaks. HTTP_0_9 is not usable here: the request path stores the
+    // parsed version before rejecting the message, and a stored HTTP_0_9 suppresses the status line
+    // and the headers of the error response built for the client.
     while ((start != end) && ParseRules::is_digit(*start)) {
       maj = (maj * 10) + (*start - '0');
       if (maj > UINT8_MAX) {
-        return HTTP_0_9;
+        return HTTP_INVALID;
       }
       start += 1;
     }
@@ -1567,7 +1568,7 @@ http_parse_version(const char *start, const char *end)
     while ((start != end) && ParseRules::is_digit(*start)) {
       min = (min * 10) + (*start - '0');
       if (min > UINT8_MAX) {
-        return HTTP_0_9;
+        return HTTP_INVALID;
       }
       start += 1;
     }

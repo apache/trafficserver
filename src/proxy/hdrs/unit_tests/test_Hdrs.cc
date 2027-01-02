@@ -3341,6 +3341,14 @@ struct VersionTokenCase {
   std::string_view token;        ///< The HTTP-version token as the sender spelled it.
   bool             speaks_http1; ///< Whether the parsed version is accepted as HTTP/1.x.
 };
+
+/// The HTTP-version tokens whose fields do not fit in the uint8_t that @c HTTPVersion keeps them in.
+static const std::array<std::string_view, 4> over_wide_version_tokens = {
+  "HTTP/257.1"sv,
+  "HTTP/1.257"sv,
+  "HTTP/513.256"sv,
+  "HTTP/99999999999.1"sv,
+};
 } // anonymous namespace
 
 TEST_CASE("An HTTP version field wider than a byte is not read as its low byte", "[proxy][hdrtest]")
@@ -3359,24 +3367,56 @@ TEST_CASE("An HTTP version field wider than a byte is not read as its low byte",
   HTTPVersion const version = http_parse_version(test.token.data(), test.token.data() + test.token.length());
 
   CHECK(is_http1_hdr_version_supported(version) == test.speaks_http1);
+
+  // A sender that spelled a version is not an HTTP/0.9 sender, and the version the parser reports is
+  // what decides whether the error response for a rejected message carries a status line at all.
+  CHECK(version != HTTP_0_9);
 }
 
 TEST_CASE("A request line whose HTTP version is wider than a byte is rejected", "[proxy][hdrtest]")
 {
+  auto const token = GENERATE(from_range(over_wide_version_tokens));
+  CAPTURE(token);
+
   HTTPHdr    req;
   HTTPParser parser;
 
   http_parser_init(&parser);
   req.create(HTTPType::REQUEST);
 
-  constexpr std::string_view text  = "GET / HTTP/257.1\r\nHost: example.com\r\n\r\n"sv;
-  char const                *start = text.data();
-  char const                *end   = text.data() + text.length();
+  std::string const text  = "GET / " + std::string{token} + "\r\nHost: example.com\r\n\r\n";
+  char const       *start = text.data();
+  char const       *end   = text.data() + text.length();
 
   CHECK(req.parse_req(&parser, &start, end, true) == ParseResult::ERROR);
 
+  // The version the parser stored is what HttpSM reads to frame the 505 it sends for this request,
+  // and an HTTP/0.9 client gets neither a status line nor headers.
+  CHECK(req.version_get() != HTTP_0_9);
+
   http_parser_clear(&parser);
   req.destroy();
+}
+
+TEST_CASE("A status line whose HTTP version is wider than a byte is rejected", "[proxy][hdrtest]")
+{
+  auto const token = GENERATE(from_range(over_wide_version_tokens));
+  CAPTURE(token);
+
+  HTTPHdr    resp;
+  HTTPParser parser;
+
+  http_parser_init(&parser);
+  resp.create(HTTPType::RESPONSE);
+
+  std::string const text  = std::string{token} + " 200 OK\r\nContent-Length: 0\r\n\r\n";
+  char const       *start = text.data();
+  char const       *end   = text.data() + text.length();
+
+  CHECK(resp.parse_resp(&parser, &start, end, true) == ParseResult::ERROR);
+
+  http_parser_clear(&parser);
+  resp.destroy();
 }
 
 TEST_CASE("HTTPInfo::unmarshal rebuilds well-known string indices", "[proxy][hdrtest][wks]")
