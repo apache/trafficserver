@@ -21,11 +21,57 @@
   limitations under the License.
  */
 
+#include <algorithm>
 #include <mutex>
 #include <yaml-cpp/yaml.h>
 
 #include "proxy/http/HttpSM.h"
 #include "proxy/http/remap/NextHopRoundRobin.h"
+
+/// Advance within a transaction's traversal, returning false once every group is exhausted.
+static bool
+advanceNextHop(std::vector<std::vector<std::shared_ptr<HostRecord>>> const &host_groups, uint32_t groups, NHRingMode ring_mode,
+               uint32_t start_parent, uint32_t &cur_grp, uint32_t &cur_hst)
+{
+  auto const cur_size  = host_groups[cur_grp].size();
+  auto const cur_start = cur_grp == 0 ? start_parent : 0;
+
+  if (ring_mode == NHRingMode::ALTERNATE_RING && groups > 1) {
+    // Only the primary group rotates its starting host. Each group contributes at most one host per round.
+    auto   round    = (cur_hst + cur_size - cur_start) % cur_size;
+    size_t max_size = 0;
+
+    for (auto const &group : host_groups) {
+      max_size = std::max(max_size, group.size());
+    }
+    for (;;) {
+      if (++cur_grp >= groups) {
+        cur_grp = 0;
+        if (++round >= max_size) {
+          return false;
+        }
+      }
+      auto const size = host_groups[cur_grp].size();
+
+      if (round < size) {
+        cur_hst = ((cur_grp == 0 ? start_parent : 0) + round) % size;
+        return true;
+      }
+    }
+  }
+
+  cur_hst = (cur_hst + 1) % cur_size;
+  if (cur_hst != cur_start) {
+    return true;
+  }
+  while (++cur_grp < groups) {
+    if (!host_groups[cur_grp].empty()) {
+      cur_hst = 0;
+      return true;
+    }
+  }
+  return false;
+}
 
 NextHopRoundRobin::~NextHopRoundRobin()
 {
@@ -41,26 +87,30 @@ NextHopRoundRobin::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, time_
   int64_t                     sm_id          = sm->sm_id;
   int64_t                     fail_threshold = sm->t_state.txn_conf->parent_fail_threshold;
   int64_t                     retry_time     = sm->t_state.txn_conf->parent_retry_time;
-  time_t                      _now           = now;
-  bool                        firstcall      = true;
+  bool const                  firstcall      = result->line_number == -1 || result->result == ParentResultType::UNDEFINED;
   bool                        parentUp       = false;
   bool                        parentRetry    = false;
-  bool                        wrapped        = result->wrap_around;
-  std::vector<bool>           wrap_around(groups, false);
-  uint32_t                    cur_hst_index = 0;
-  uint32_t                    cur_grp_index = 0;
-  uint32_t                    hst_size      = host_groups[cur_grp_index].size();
-  uint32_t                    start_group   = 0;
-  uint32_t                    start_host    = 0;
+  uint32_t                    cur_hst_index  = 0;
+  uint32_t                    cur_grp_index  = 0;
   std::shared_ptr<HostRecord> cur_host;
   HostStatus                 &pStatus   = HostStatus::instance();
   TSHostStatus                host_stat = TSHostStatus::TS_HOST_STATUS_UP;
 
-  if (result->line_number != -1 && result->result != ParentResultType::UNDEFINED) {
-    firstcall = false;
+  auto exhausted = [this, result]() {
+    result->result      = go_direct ? ParentResultType::DIRECT : ParentResultType::FAIL;
+    result->hostname    = nullptr;
+    result->port        = 0;
+    result->retry       = false;
+    result->wrap_around = true;
+  };
+
+  if (groups == 0 || host_groups[0].empty()) {
+    return exhausted();
   }
 
   if (firstcall) {
+    auto const hst_size = host_groups[0].size();
+
     // distance is the index into the strategies map, this is the equivalent to the old line_number in parent.config.
     result->line_number = distance;
     NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] first call , cur_grp_index: %d, cur_hst_index: %d, distance: %d", sm_id, cur_grp_index,
@@ -68,59 +118,40 @@ NextHopRoundRobin::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, time_
     switch (policy_type) {
     case NHPolicyType::FIRST_LIVE:
       result->start_parent = cur_hst_index = 0;
-      cur_grp_index                        = 0;
       break;
     case NHPolicyType::RR_STRICT: {
       std::lock_guard<std::mutex> lock(_mutex);
       cur_hst_index = result->start_parent = this->hst_index;
-      cur_grp_index                        = 0;
       this->hst_index                      = (this->hst_index + 1) % hst_size;
     } break;
     case NHPolicyType::RR_IP:
-      cur_grp_index = 0;
       if (request_info.get_client_ip() != nullptr) {
         cur_hst_index = result->start_parent = ntohl(ats_ip_hash(request_info.get_client_ip())) % hst_size;
       } else {
-        cur_hst_index = this->hst_index;
+        result->start_parent = cur_hst_index = 0;
       }
       break;
     case NHPolicyType::RR_LATCHED:
-      cur_grp_index = 0;
-      cur_hst_index = result->start_parent = latched_index;
+      cur_hst_index = result->start_parent = latched_index.load(std::memory_order_relaxed);
       break;
     default:
       ink_assert(0);
       break;
     }
-    cur_host = host_groups[cur_grp_index][cur_hst_index];
     NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] first call, cur_grp_index: %d, cur_hst_index: %d", sm_id, cur_grp_index, cur_hst_index);
   } else {
+    cur_grp_index = result->last_group;
+    cur_hst_index = result->last_parent;
+    if (result->wrap_around ||
+        !advanceNextHop(host_groups, groups, ring_mode, result->start_parent, cur_grp_index, cur_hst_index)) {
+      return exhausted();
+    }
     NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] next call, cur_grp_index: %d, cur_hst_index: %d, distance: %d", sm_id, cur_grp_index,
            cur_hst_index, distance);
-    // Move to next parent due to failure
-    latched_index = cur_hst_index = (result->last_parent + 1) % hst_size;
-    cur_host                      = host_groups[cur_grp_index][cur_hst_index];
-
-    // Check to see if we have wrapped around
-    if (static_cast<unsigned int>(cur_hst_index) == result->start_parent) {
-      // We've wrapped around so bypass if we can
-      if (go_direct == true) {
-        result->result = ParentResultType::DIRECT;
-      } else {
-        result->result = ParentResultType::FAIL;
-      }
-      result->hostname    = nullptr;
-      result->port        = 0;
-      result->wrap_around = true;
-      return;
-    }
   }
-  start_group = cur_grp_index;
-  start_host  = cur_hst_index;
 
-  // Verify that the 'cur_hst' is available or retryable, if not loop through the array of parents seeing if any are up or
-  // should be retried
   do {
+    cur_host         = host_groups[cur_grp_index][cur_hst_index];
     HostStatRec *hst = pStatus.getHostStatus(cur_host->hostname.c_str());
     host_stat        = (hst) ? hst->status : TSHostStatus::TS_HOST_STATUS_UP;
     // if the config ignore_self_detect is set to true and the host is down due to SELF_DETECT reason
@@ -147,20 +178,16 @@ NextHopRoundRobin::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, time_
       }
     } else { // if not available, check to see if it can be retried.  If so, set the retry flag and temporarily mark it as
              // available.
-      _now == 0 ? _now = time(nullptr) : _now = now;
+      if (now == 0) {
+        now = time(nullptr);
+      }
       bool retryable = false;
       if (host_stat == TS_HOST_STATUS_UP) {
-        if (result->wrap_around) {
-          // Wrap-around: force a retry of the host regardless of the timer.
+        // Only one transaction can claim the retry slot for this timestamp.
+        time_t observed = cur_host->failedAt.load();
+
+        if ((observed + retry_time) < now && cur_host->failedAt.compare_exchange_strong(observed, now - retry_time)) {
           retryable = true;
-        } else {
-          // Atomically push failedAt to (_now - retry_time) so only one
-          // concurrent transaction with this _now takes the retry slot;
-          // sequential retries with a later _now still pass the window check.
-          time_t observed = cur_host->failedAt.load();
-          if ((observed + retry_time) < _now && cur_host->failedAt.compare_exchange_strong(observed, _now - retry_time)) {
-            retryable = true;
-          }
         }
       }
       if (retryable) {
@@ -185,55 +212,15 @@ NextHopRoundRobin::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, time_
       result->last_parent = cur_hst_index;
       result->last_group  = cur_grp_index;
       result->retry       = parentRetry;
+      if (policy_type == NHPolicyType::RR_LATCHED && cur_grp_index == 0) {
+        latched_index.store(cur_hst_index, std::memory_order_relaxed);
+      }
       ink_assert(result->hostname != nullptr);
       ink_assert(result->port != 0);
       NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] Chosen parent = %s.%d", sm_id, result->hostname, result->port);
       return;
     }
+  } while (advanceNextHop(host_groups, groups, ring_mode, result->start_parent, cur_grp_index, cur_hst_index));
 
-    // only one host group is available, find another host if we have not wrapped.
-    if (groups == 1) {
-      latched_index = cur_hst_index = (cur_hst_index + 1) % hst_size;
-      if (start_host == cur_hst_index) {
-        wrap_around[cur_grp_index] = wrapped = result->wrap_around = true;
-      }
-    } else {                                         // search the fail over groups.
-      if (ring_mode == NHRingMode::ALTERNATE_RING) { // use alternating ring mode.
-        cur_grp_index = (cur_grp_index + 1) % groups;
-        hst_size      = host_groups[cur_grp_index].size();
-        if (cur_grp_index == start_group) {
-          latched_index = cur_hst_index = (cur_hst_index + 1) % hst_size;
-          if (cur_hst_index == start_host) {
-            wrapped = wrap_around[cur_grp_index] = result->wrap_around = true;
-          }
-        }
-      } else { // use the exhaust ring mode.
-        latched_index = cur_hst_index = (cur_hst_index + 1) % hst_size;
-        if (cur_hst_index == start_host) {
-          wrap_around[cur_grp_index] = true;
-          cur_grp_index              = (cur_grp_index + 1) % groups;
-          if (cur_grp_index == start_group) {
-            wrapped = wrap_around[cur_grp_index] = result->wrap_around = true;
-          } else {
-            start_host = cur_hst_index = 0;
-            hst_size                   = host_groups[cur_grp_index].size();
-          }
-        }
-      }
-    }
-    cur_host = host_groups[cur_grp_index][cur_hst_index];
-    NH_Dbg(NH_DBG_CTL,
-           "[%" PRIu64 "] host: %s, groups: %d, cur_grp_index: %d, cur_hst_index: %d, wrapped: %s, start_group: %d, start_host: %d",
-           sm_id, cur_host->hostname.c_str(), groups, cur_grp_index, cur_hst_index, wrapped ? "true" : "false", start_group,
-           start_host);
-  } while (!wrapped);
-
-  if (go_direct == true) {
-    result->result = ParentResultType::DIRECT;
-  } else {
-    result->result = ParentResultType::FAIL;
-  }
-
-  result->hostname = nullptr;
-  result->port     = 0;
+  exhausted();
 }
