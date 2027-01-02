@@ -63,6 +63,7 @@ NextHopConsistentHash::chashLookup(const std::shared_ptr<ATSConsistentHash> &rin
   HostRecord                *host_rec = nullptr;
   ATSConsistentHashIter     *iter     = &result.chashIter[cur_ring];
 
+  *wrapped = false;
   if (result.chash_init[cur_ring] == false) {
     hash_key                    = getHashKey(sm_id, request_info, hash.get());
     host_rec                    = static_cast<HostRecord *>(ring->lookup_by_hashval(hash_key, iter, wrapped));
@@ -380,8 +381,8 @@ NextHopConsistentHash::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, t
         result.last_group = cur_ring = NO_RING_USE_POST_REMAP;
       } else {
         ink_assert(groups == 2);
-        // look for the next parent on the
-        // upstream ring.
+        // Peering retries can only use the upstream ring.
+        wrap_around[0]    = true;
         result.last_group = cur_ring = 1;
       }
       break;
@@ -400,12 +401,15 @@ NextHopConsistentHash::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, t
         pRec = nullptr;
         break;
       }
+      while (wrap_around[cur_ring]) {
+        cur_ring = (cur_ring + 1) % groups;
+      }
 
       // search for available parent
       std::shared_ptr<ATSConsistentHash> r = rings[cur_ring];
       pRec                                 = chashLookup(r, cur_ring, result, request_info, &wrapped, sm_id);
       hst                                  = (pRec) ? pStatus.getHostStatus(pRec->hostname.c_str()) : nullptr;
-      wrap_around[cur_ring]                = wrapped;
+      wrap_around[cur_ring]                = wrap_around[cur_ring] || wrapped;
       lookups++;
 
       // found a parent
@@ -421,10 +425,12 @@ NextHopConsistentHash::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, t
           }
         }
 
+        bool same_host = false;
+
         if (firstcall) {
           result.first_choice_status = (hst) ? hst->status : TSHostStatus::TS_HOST_STATUS_UP;
           // if peering and the selected host is myself, change rings and search for an upstream parent.
-          if (ring_mode == NHRingMode::PEERING_RING && (pRec->self || is_self)) {
+          if (ring_mode == NHRingMode::PEERING_RING && cur_ring == 0 && (pRec->self || is_self)) {
             if (groups == 1) {
               // use host from post-remap URL
               cur_ring = NO_RING_USE_POST_REMAP;
@@ -432,49 +438,48 @@ NextHopConsistentHash::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, t
               break;
             } else {
               // switch to and search the upstream ring.
-              cur_ring = 1;
-              pRec     = nullptr;
+              wrap_around[0] = true;
+              cur_ring       = 1;
+              pRec           = nullptr;
               continue;
             }
           }
-        } else {
-          // not first call, make sure we're not re-using the same parent, search again if we are.
-          if (first_call_host.size() > 0 && first_call_host == pRec->hostname && first_call_port == pRec->getPort(scheme)) {
-            pRec = nullptr;
-            continue;
-          }
-        }
-        // if the parent is not available check to see if the retry window has expired making it available
-        // for retry.
-        if (!pRec->available.load() && host_stat == TS_HOST_STATUS_UP) {
-          _now == 0 ? _now = time(nullptr) : _now = now;
-          // Atomically push failedAt to (_now - retry_time) so only one
-          // concurrent transaction with this _now takes the retry slot;
-          // sequential retries with a later _now still pass the window check.
-          time_t observed = pRec->failedAt.load();
-          if ((observed + retry_time) < _now && pRec->failedAt.compare_exchange_strong(observed, _now - retry_time)) {
-            nextHopRetry       = true;
-            result.last_parent = pRec->host_index;
-            result.last_lookup = pRec->group_index;
-            result.retry       = nextHopRetry;
-            result.result      = ParentResultType::SPECIFIED;
-            NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] next hop %s is now retryable", sm_id, pRec->hostname.c_str());
-            break;
-          }
+        } else if (!first_call_host.empty() && first_call_host == pRec->hostname && first_call_port == pRec->getPort(scheme)) {
+          // A repeated parent still consumes its turn in the ring order.
+          same_host = true;
         }
 
-        // use the available selected parent
-        if (pRec->available.load() && host_stat == TS_HOST_STATUS_UP) {
-          break;
+        if (!same_host) {
+          // if the parent is not available check to see if the retry window has expired making it available
+          // for retry.
+          if (!pRec->available.load() && host_stat == TS_HOST_STATUS_UP) {
+            _now == 0 ? _now = time(nullptr) : _now = now;
+            // Atomically push failedAt to (_now - retry_time) so only one
+            // concurrent transaction with this _now takes the retry slot;
+            // sequential retries with a later _now still pass the window check.
+            time_t observed = pRec->failedAt.load();
+            if ((observed + retry_time) < _now && pRec->failedAt.compare_exchange_strong(observed, _now - retry_time)) {
+              nextHopRetry       = true;
+              result.last_parent = pRec->host_index;
+              result.last_lookup = pRec->group_index;
+              result.retry       = nextHopRetry;
+              result.result      = ParentResultType::SPECIFIED;
+              NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] next hop %s is now retryable", sm_id, pRec->hostname.c_str());
+              break;
+            }
+          }
+
+          // use the available selected parent
+          if (pRec->available.load() && host_stat == TS_HOST_STATUS_UP) {
+            break;
+          }
         }
       }
       // try other rings per the ring mode
       switch (ring_mode) {
       case NHRingMode::ALTERNATE_RING:
-        if (pRec && groups > 0) {
-          cur_ring = (pRec->group_index + 1) % groups;
-        } else {
-          cur_ring = 0;
+        if (groups > 0) {
+          cur_ring = (cur_ring + 1) % groups;
         }
         break;
       case NHRingMode::EXHAUST_RING:
@@ -485,15 +490,11 @@ NextHopConsistentHash::findNextHop(TSHttpTxn txnp, void * /* ih ATS_UNUSED */, t
         break;
       }
 
-      if (pRec) {
-        // if the selected host is down, search again.
-        if (!pRec->available || host_stat == TS_HOST_STATUS_DOWN) {
-          NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] hostname: %s, available: %s, host_stat: %s", sm_id, pRec->hostname.c_str(),
-                 pRec->available ? "true" : "false", HostStatusNames[host_stat]);
-          pRec = nullptr;
-          continue;
-        }
+      if (pRec && (!pRec->available || host_stat == TS_HOST_STATUS_DOWN)) {
+        NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] hostname: %s, available: %s, host_stat: %s", sm_id, pRec->hostname.c_str(),
+               pRec->available ? "true" : "false", HostStatusNames[host_stat]);
       }
+      pRec = nullptr;
     } while (!pRec);
 
     NH_Dbg(NH_DBG_CTL, "[%" PRIu64 "] Initial parent lookups: %d", sm_id, lookups);
