@@ -36,13 +36,15 @@ Enumeration Members
 
 .. enumerator:: TSStatPersistence::TS_STAT_PERSISTENT
 
-   The statistic value should be preserved across :program:`traffic_server` restarts.
+   This value does not enable persistence.
 
 .. enumerator:: TSStatPersistence::TS_STAT_NON_PERSISTENT
 
-   The statistic value should not be preserved across process restarts.
+   |TS| discards the statistic when the process exits.
 
 Description
 ===========
 
-The level of persistence for a statistic value.
+:func:`TSStatCreate` accepts both values but ignores the :arg:`persistence`
+argument. To keep a statistic across :program:`traffic_server` restarts,
+the plugin must save and restore its value.
