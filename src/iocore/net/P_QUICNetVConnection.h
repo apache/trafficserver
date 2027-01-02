@@ -95,6 +95,9 @@ public:
    * @return The SSL_CLIENT_HELLO_* result for the ClientHello callback to return.
    */
   int run_client_hello_hooks(SSL *ssl);
+
+  /// Runs a pass at once, because the listener took in datagrams from this connection's peer.
+  void wake_for_datagrams();
 #elif TS_HAS_QUICHE
   void init(QUICVersion version, QUICConnectionId peer_cid, QUICConnectionId original_cid, UDPConnection *, QUICPacketHandler *);
   void init(QUICVersion version, QUICConnectionId peer_cid, QUICConnectionId original_cid, QUICConnectionId first_cid,
@@ -269,6 +272,8 @@ private:
   // pass, leaving out streams whose sending side was reset or whose connection closed. They
   // split the connection limit between them. Valid only during a pass.
   size_t _openssl_streams_with_data = 0;
+  // Whether _packet_write_ready runs the next pass at once rather than at the end of the interval.
+  bool _openssl_event_immediate = false;
 #elif TS_HAS_QUICHE
   UDPConnection *_udp_con    = nullptr;
   quiche_conn   *_quiche_con = nullptr;

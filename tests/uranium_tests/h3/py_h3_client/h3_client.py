@@ -331,13 +331,25 @@ def verify_response(request_case: RequestCase, response: ResponseState) -> None:
         raise AssertionError(f"{request_case.name}: large body suffix mismatch")
 
 
-async def run_requests(host: str, port: int, authority: str, server_name: str, request_cases: list[RequestCase]) -> None:
-    """Run a sequence of request cases on one HTTP/3 connection."""
+async def run_requests(
+    host: str, port: int, authority: str, server_name: str, request_cases: list[RequestCase], settle_before_close: float = 0
+) -> None:
+    """Run a sequence of request cases on one HTTP/3 connection.
+
+    :param host: Host to connect to.
+    :param port: UDP port to connect to.
+    :param authority: HTTP/3 request authority.
+    :param server_name: TLS SNI server name.
+    :param request_cases: Requests to send, one after another.
+    :param settle_before_close: Seconds to keep the connection open after the last response, so that the client has
+        acknowledged every response before it closes.
+    """
     async with await connect_h3(host, port, server_name) as client:
         for request_case in request_cases:
             response = await client.request(authority, request_case)
             verify_response(request_case, response)
             print(f"ok {request_case.name}")
+        await asyncio.sleep(settle_before_close)
 
 
 async def run_concurrent_requests(host: str, port: int, authority: str, server_name: str, request_cases: list[RequestCase]) -> None:
@@ -575,6 +587,12 @@ async def async_main() -> None:
         help="Only send this many small GETs, one after another, on one connection",
     )
     parser.add_argument(
+        "--settle-before-close",
+        type=float,
+        default=0,
+        help="With --sequential-requests, seconds to wait after the last response before closing the connection",
+    )
+    parser.add_argument(
         "--scenario",
         choices=(
             "interop",
@@ -614,7 +632,9 @@ async def async_main() -> None:
 
     if args.sequential_requests > 0:
         small_get = RequestCase("py-get-small", b"GET", "/py-get-small", response_size=100)
-        await run_requests(host, port, args.authority, args.server_name, [small_get] * args.sequential_requests)
+        await run_requests(
+            host, port, args.authority, args.server_name, [small_get] * args.sequential_requests, args.settle_before_close
+        )
         print(f"completed {args.sequential_requests} sequential HTTP/3 requests")
         return
     if args.scenario == "send-buffer-windows":
