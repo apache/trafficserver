@@ -350,7 +350,14 @@ def launch_container(source_root: Path, arguments: Sequence[str]) -> int:
             f"{CONTAINER_MARKER}=1",
         ]
     )
-    for variable in ("ATS_URTEST_BUILD_JOBS", "ATS_URTEST_SANDBOX", "RUN_CACHE_CONTENTION_TEST", "SHARD", "SHARDCNT"):
+    for variable in (
+        "ATS_URTEST_BUILD_JOBS",
+        "ATS_URTEST_EXPECT_OPENSSL_KTLS",
+        "ATS_URTEST_SANDBOX",
+        "RUN_CACHE_CONTENTION_TEST",
+        "SHARD",
+        "SHARDCNT",
+    ):
         if variable in os.environ:
             command.extend(["--env", f"{variable}={os.environ[variable]}"])
     if extra_arguments := os.environ.get("ATS_URTEST_CONTAINER_ARGS", os.environ.get("ATS_URTEST_DOCKER_ARGS")):

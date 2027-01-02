@@ -47,6 +47,15 @@ def wait_for_file_lines(path: Path, expression: str, count: int, timeout: float 
     raise AssertionError(f"Expected {count} matches for {expression!r} in {path}.\n{content}")
 
 
+def offset_body(length: int) -> str:
+    """Return a body of 8-byte lines, each its own offset in hex, so a lost, repeated or moved range changes it.
+
+    :param length: Body length in bytes; the last line is cut short to fit.
+    """
+
+    return "".join(f"{offset:07x}\n" for offset in range(0, length, 8))[:length]
+
+
 def send_tcp(port: int, data: str | bytes, *, address: str = "127.0.0.1", timeout: float = 10) -> str:
     """Send bytes to a TCP listener and return its response.
 

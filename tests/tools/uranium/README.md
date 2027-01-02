@@ -130,7 +130,10 @@ mode as its first argument.
 1. **Picks an environment.** It runs directly, or relaunches inside the CI
    image (`ci.trafficserver.apache.org/ats/fedora:44`) with Apple container,
    Podman, or Docker. `--no-run-in-container` forces the host, and the
-   `ATS_URTEST_IN_CONTAINER` marker prevents nested launches.
+   `ATS_URTEST_IN_CONTAINER` marker prevents nested launches. It passes
+   `ATS_URTEST_EXPECT_OPENSSL_KTLS` into the container: set to `1`, it makes
+   `tls/test_tls_openssl_ktls.py` fail, not skip, where OpenSSL kTLS cannot
+   run.
 2. **Translates arguments.** Wrapper options are separated from pytest
    options, and CI shard environment variables become
    `--urtest-shard-index`/`--urtest-shard-count`.
