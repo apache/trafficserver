@@ -1726,11 +1726,21 @@ HttpConfig::parse_ports_list(char *ports_string)
 swoc::IPAddr
 RedirectEnabled::classified_address(swoc::IPAddr const &addr)
 {
-  if (addr.is_ip6() && addr.ip6().is_mapped_ip4()) {
+  if (addr.is_ip6()) {
     in6_addr const a6 = addr.ip6().network_order();
-    in_addr_t      a4;
-    std::memcpy(&a4, &a6.s6_addr[12], sizeof(a4));
-    return swoc::IPAddr{swoc::IP4Addr{ntohl(a4)}};
+    // IPv4-mapped (::ffff:0:0/96) and the NAT64 well-known prefix
+    // (64:ff9b::/96) both embed an IPv4 address in the last 32 bits, so
+    // classify them by that address, as the ESI include validator does.
+    // Otherwise a redirect to 64:ff9b::a9fe:a9fe would be routable even
+    // though it embeds the link-local metadata address 169.254.169.254.
+    bool const is_nat64 = a6.s6_addr[0] == 0x00 && a6.s6_addr[1] == 0x64 && a6.s6_addr[2] == 0xff && a6.s6_addr[3] == 0x9b &&
+                          a6.s6_addr[4] == 0 && a6.s6_addr[5] == 0 && a6.s6_addr[6] == 0 && a6.s6_addr[7] == 0 &&
+                          a6.s6_addr[8] == 0 && a6.s6_addr[9] == 0 && a6.s6_addr[10] == 0 && a6.s6_addr[11] == 0;
+    if (addr.ip6().is_mapped_ip4() || is_nat64) {
+      in_addr_t a4;
+      std::memcpy(&a4, &a6.s6_addr[12], sizeof(a4));
+      return swoc::IPAddr{swoc::IP4Addr{ntohl(a4)}};
+    }
   }
   return addr;
 }
@@ -1794,6 +1804,25 @@ HttpConfig::parse_redirect_actions(char *input_string, RedirectEnabled::Action &
   ret->mark(swoc::IP4Range("172.16.0.0/12"), action);
   ret->mark(swoc::IP4Range("192.168.0.0/16"), action);
   ret->mark(swoc::IP6Range("fc00::/7"), action);
+  // Special-purpose ranges that are not publicly routable, mirroring the ESI
+  // include validator. Without these marks they would inherit the routable
+  // action from the fill below, contradicting the documented meaning of
+  // "routable" as all publicly routable addresses.
+  ret->mark(swoc::IP4Range("192.0.0.0/24"), action);    // IETF protocol assignments
+  ret->mark(swoc::IP4Range("192.0.2.0/24"), action);    // TEST-NET-1
+  ret->mark(swoc::IP4Range("192.88.99.0/24"), action);  // deprecated 6to4 relay anycast
+  ret->mark(swoc::IP4Range("198.18.0.0/15"), action);   // benchmarking
+  ret->mark(swoc::IP4Range("198.51.100.0/24"), action); // TEST-NET-2
+  ret->mark(swoc::IP4Range("203.0.113.0/24"), action);  // TEST-NET-3
+  ret->mark(swoc::IP4Range("240.0.0.0/4"), action);     // reserved, incl. broadcast
+  ret->mark(swoc::IP6Range("64:ff9b:1::/48"), action);  // local-use NAT64
+  ret->mark(swoc::IP6Range("100::/64"), action);        // discard-only
+  ret->mark(swoc::IP6Range("2001::/32"), action);       // Teredo
+  ret->mark(swoc::IP6Range("2001:2::/48"), action);     // benchmarking
+  ret->mark(swoc::IP6Range("2001:20::/28"), action);    // ORCHIDv2
+  ret->mark(swoc::IP6Range("2001:db8::/32"), action);   // documentation
+  ret->mark(swoc::IP6Range("2002::/16"), action);       // 6to4
+  ret->mark(swoc::IP6Range("fec0::/10"), action);       // site-local (deprecated)
 
   // LOOPBACK
   action = configMapping.find(AddressClass::LOOPBACK) != configMapping.end() ? configMapping[AddressClass::LOOPBACK] :
@@ -1803,6 +1832,7 @@ HttpConfig::parse_redirect_actions(char *input_string, RedirectEnabled::Action &
   // rather than left to the routable fill.
   ret->mark(swoc::IP4Range("0.0.0.0/8"), action);
   ret->mark(swoc::IP4Range("127.0.0.0/8"), action);
+  ret->mark(swoc::IP6Addr("::"), action); // unspecified, like 0.0.0.0
   ret->mark(swoc::IP6Addr("::1"), action);
 
   // MULTICAST

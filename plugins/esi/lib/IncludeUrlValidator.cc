@@ -143,6 +143,20 @@ namespace
     if (a.s6_addr[0] == 0xff) {
       return true;
     }
+    // fec0::/10 site-local (deprecated, still non-global)
+    if (a.s6_addr[0] == 0xfe && (a.s6_addr[1] & 0xc0) == 0xc0) {
+      return true;
+    }
+    // 2002::/16 6to4 — embeds an IPv4 address in bits 16-48 and is only
+    // reachable through a tunnel relay, so it is not a public destination.
+    if (a.s6_addr[0] == 0x20 && a.s6_addr[1] == 0x02) {
+      return true;
+    }
+    // 2001:0000::/32 Teredo — embeds server and obfuscated client IPv4
+    // addresses and is likewise tunnel-only.
+    if (a.s6_addr[0] == 0x20 && a.s6_addr[1] == 0x01 && a.s6_addr[2] == 0x00 && a.s6_addr[3] == 0x00) {
+      return true;
+    }
     // ::ffff:0:0/96 IPv4-mapped — fall through to IPv4 check
     bool is_v4_mapped = true;
     for (int i = 0; i < 10; ++i) {
