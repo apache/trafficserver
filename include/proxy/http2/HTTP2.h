@@ -387,6 +387,20 @@ http2_continuation_length_would_overflow(uint32_t current_length, uint32_t paylo
   return current_length > UINT32_MAX - payload_length;
 }
 
+// RFC 9113 6.9.2: moving a stream window by an INITIAL_WINDOW_SIZE change must not take it past 2^31-1.
+static inline bool
+http2_initial_window_change_would_overflow(int64_t window, int64_t delta)
+{
+  return window + delta > HTTP2_MAX_WINDOW_SIZE;
+}
+
+// A flow-control window reopens when it rises from <= 0 to > 0.
+static inline bool
+http2_window_was_reopened(int64_t before, int64_t after)
+{
+  return before <= 0 && after > 0;
+}
+
 // The limit on the total length of the header blocks of one stream, which is
 // double @a max_header_list_size and saturates at UINT32_MAX.
 static inline uint32_t

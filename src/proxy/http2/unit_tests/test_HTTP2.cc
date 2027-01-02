@@ -22,6 +22,7 @@
 */
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 
@@ -344,6 +345,76 @@ TEST_CASE("CONTINUATION header_blocks_length overflow guard", "[HTTP2]")
     CHECK(http2_continuation_length_would_overflow(UINT32_MAX - max_frame_payload + 1u, max_frame_payload));
     CHECK_FALSE(http2_continuation_length_would_overflow(UINT32_MAX - max_frame_payload, max_frame_payload));
   }
+}
+
+namespace
+{
+constexpr int64_t MAX_WINDOW     = HTTP2_MAX_WINDOW_SIZE;     ///< The largest window RFC 9113 allows, 2^31-1.
+constexpr int64_t INITIAL_WINDOW = HTTP2_INITIAL_WINDOW_SIZE; ///< The window a stream starts with by default.
+
+constexpr bool OVERFLOWS = true;  ///< The change takes the window past 2^31-1.
+constexpr bool FITS      = false; ///< The window stays within 2^31-1.
+
+struct InitialWindowChangeCase {
+  char const *description;    ///< What the case exercises.
+  int64_t     window;         ///< The stream window before the change.
+  int64_t     delta;          ///< The INITIAL_WINDOW_SIZE change: new value less old.
+  bool        would_overflow; ///< Whether the change must be rejected.
+};
+} // namespace
+
+TEST_CASE("INITIAL_WINDOW_SIZE change stream window overflow", "[HTTP2]")
+{
+  auto const test = GENERATE(values<InitialWindowChangeCase>({
+    {"raising the initial window to the maximum",        INITIAL_WINDOW,              MAX_WINDOW - INITIAL_WINDOW,     FITS     },
+    {"raising the initial window one past the maximum",  INITIAL_WINDOW,              MAX_WINDOW - INITIAL_WINDOW + 1, OVERFLOWS},
+    {"raising a window already at the maximum",          MAX_WINDOW,                  1,                               OVERFLOWS},
+    {"raising a negative window",                        -INITIAL_WINDOW,             MAX_WINDOW,                      FITS     },
+    {"raising the most negative window",                 -MAX_WINDOW,                 MAX_WINDOW,                      FITS     },
+    {"lowering a window at the maximum by one",          MAX_WINDOW,                  -1,                              FITS     },
+    {"lowering a window at the maximum by the default",  MAX_WINDOW,                  -INITIAL_WINDOW,                 FITS     },
+    {"the full-range raise from an empty window",        0,                           MAX_WINDOW,                      FITS     },
+    {"the full-range raise from a one-byte window",      1,                           MAX_WINDOW,                      OVERFLOWS},
+    {"the full-range lowering from the maximum",         MAX_WINDOW,                  -MAX_WINDOW,                     FITS     },
+    {"a window updated to the maximum, then raised",     MAX_WINDOW,                  MAX_WINDOW - INITIAL_WINDOW,     OVERFLOWS},
+    {"a window updated near the maximum, one past it",   MAX_WINDOW - INITIAL_WINDOW, INITIAL_WINDOW + 1,              OVERFLOWS},
+    {"a window updated near the maximum, exactly to it", MAX_WINDOW - INITIAL_WINDOW, INITIAL_WINDOW,                  FITS     },
+  }));
+  CAPTURE(test.description, test.window, test.delta);
+
+  CHECK(http2_initial_window_change_would_overflow(test.window, test.delta) == test.would_overflow);
+}
+
+namespace
+{
+constexpr bool REOPENS         = true;  ///< The window rose from <= 0 to > 0.
+constexpr bool DOES_NOT_REOPEN = false; ///< The window was open before, or is still <= 0.
+
+struct WindowReopenCase {
+  char const *description;  ///< What the case exercises.
+  int64_t     before;       ///< The window before the change.
+  int64_t     after;        ///< The window after the change.
+  bool        was_reopened; ///< Whether the change must re-drive sending.
+};
+} // namespace
+
+TEST_CASE("A flow-control window reopens on rising from <= 0 to > 0", "[HTTP2]")
+{
+  auto const test = GENERATE(values<WindowReopenCase>({
+    {"an empty window raised by one",                  0,               1,          REOPENS        },
+    {"an empty window raised to the maximum",          0,               MAX_WINDOW, REOPENS        },
+    {"a negative window raised past 0",                -INITIAL_WINDOW, 1,          REOPENS        },
+    {"the most negative window raised to the maximum", -MAX_WINDOW,     MAX_WINDOW, REOPENS        },
+    {"an empty window left empty",                     0,               0,          DOES_NOT_REOPEN},
+    {"a negative window raised but still negative",    -INITIAL_WINDOW, -1,         DOES_NOT_REOPEN},
+    {"a negative window raised to 0",                  -INITIAL_WINDOW, 0,          DOES_NOT_REOPEN},
+    {"an open window raised",                          1,               2,          DOES_NOT_REOPEN},
+    {"an open window raised to the maximum",           INITIAL_WINDOW,  MAX_WINDOW, DOES_NOT_REOPEN},
+    {"an open window lowered to 0",                    1,               0,          DOES_NOT_REOPEN},
+  }));
+  CAPTURE(test.description, test.before, test.after);
+
+  CHECK(http2_window_was_reopened(test.before, test.after) == test.was_reopened);
 }
 
 TEST_CASE("The header blocks limit is double the header list size", "[HTTP2]")
