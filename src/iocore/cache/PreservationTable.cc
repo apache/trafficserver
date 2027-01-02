@@ -169,18 +169,18 @@ PreservationTable::scan_for_pinned_documents(Stripe const *stripe)
   if (cache_config_permit_pinning) {
     // we can't evacuate anything between header->write_pos and
     // header->write_pos + AGG_SIZE.
-    int ps = stripe->offset_to_vol_offset(stripe->directory.header->write_pos + AGG_SIZE);
-    int pe =
+    off_t ps = stripe->offset_to_vol_offset(stripe->directory.header->write_pos + AGG_SIZE);
+    off_t pe =
       stripe->offset_to_vol_offset(stripe->directory.header->write_pos + 2 * EVACUATION_SIZE + (stripe->len / PIN_SCAN_EVERY));
-    int vol_end_offset    = stripe->offset_to_vol_offset(stripe->len + stripe->skip);
+    off_t vol_end_offset  = stripe->offset_to_vol_offset(stripe->len + stripe->skip);
     int before_end_of_vol = pe < vol_end_offset;
-    DDbg(dbg_ctl_cache_evac, "scan %d %d", ps, pe);
+    DDbg(dbg_ctl_cache_evac, "scan %" PRId64 " %" PRId64, ps, pe);
     for (int i = 0; i < stripe->directory.entries(); i++) {
       // is it a valid pinned object?
       if (!dir_is_empty(&stripe->directory.dir[i]) && dir_pinned(&stripe->directory.dir[i]) &&
           dir_head(&stripe->directory.dir[i])) {
         // select objects only within this PIN_SCAN region
-        int o = dir_offset(&stripe->directory.dir[i]);
+        off_t o = static_cast<off_t>(dir_offset(&stripe->directory.dir[i]));
         if (dir_phase(&stripe->directory.dir[i]) == stripe->directory.header->phase) {
           if (before_end_of_vol || o >= (pe - vol_end_offset)) {
             continue;
